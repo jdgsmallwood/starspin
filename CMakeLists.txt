@@ -179,7 +179,11 @@ FetchContent_Declare(
   SOURCE_DIR ${PROJECT_SOURCE_DIR}/extern/libpcap
   EXCLUDE_FROM_ALL
 )
-FetchContent_MakeAvailable(pcap)
+block()
+  # An older libpcap policy lets option() override the static build setting.
+  set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
+  FetchContent_MakeAvailable(pcap)
+endblock()
 # With BUILD_SHARED_LIBS=OFF, libpcap only creates pcap_static, not pcap.
 # Alias it so our code can keep linking against the target named "pcap".
 if(NOT TARGET pcap)
