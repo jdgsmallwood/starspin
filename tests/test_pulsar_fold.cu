@@ -89,17 +89,16 @@ BeamWeightsT<Config> make_small_beam_weights() {
 
 // Beam weights that are exactly zero -- the control that proves the non-zero
 // assertions below are meaningful (this run must come out all zeros).
-BeamWeightsT<Config> make_zero_beam_weights() {
-  return BeamWeightsT<Config>{};
-}
+BeamWeightsT<Config> make_zero_beam_weights() { return BeamWeightsT<Config>{}; }
 
 // Runs one synthetic correlation buffer through a real pulsar-fold pipeline and
 // returns the device beam_output copied to host. `output = nullptr` keeps
 // output_ null so the (already PSRDADA-guarded) streaming block is skipped; the
 // beams are read straight from the device buffer instead.
 std::vector<float> run_and_capture_beams(BeamWeightsT<Config> &weights) {
-  auto pipeline = test_support::pipeline_factories::make_pulsar_fold_pipeline<
-      Config>(&weights);
+  auto pipeline =
+      test_support::pipeline_factories::make_pulsar_fold_pipeline<Config>(
+          &weights);
   test_support::SyntheticPipelineRun<Config> driver(*pipeline,
                                                     /*output=*/nullptr);
   driver.run_uniform(constant_sample, unit_scale);
@@ -212,28 +211,4 @@ TEST_F(PulsarFoldPipelineTest, TrackingWeightsAreAppliedWithoutRFIMitigate) {
          "path is not re-permuting b.weights into b.weights_permuted after "
          "the tracking update, so the GEMM still runs on the zero "
          "initial weights";
-}
-
-// Directly refutes the "__half flushes the weights to zero" hypothesis: the
-// observed ~1e-3 weight magnitudes survive float -> __half -> float storage
-// with only small rounding error, nowhere near being zeroed. (This is a pure
-// numeric check; no GPU/pipeline involved.)
-TEST(PulsarFoldHalfWeights, SurviveRoundTrip) {
-  // Representative values straight from the user's weight dump.
-  const float observed[] = {0.00136937f, 0.00194905f, 0.00242769f,
-                            0.0001777f,  -0.000766621f, 0.00261356f,
-                            -0.00458948f, 0.000291622f, 0.00399739f};
-  for (float w : observed) {
-    const float back = __half2float(__float2half(w));
-    // Not flushed to zero...
-    EXPECT_NE(back, 0.0f) << "weight " << w << " flushed to zero by __half";
-    // ...and preserved to within half's ~2^-11 relative precision.
-    EXPECT_NEAR(back, w, std::fabs(w) * 1.0e-3f + 1.0e-9f)
-        << "weight " << w << " lost too much precision in __half";
-  }
-
-  // For contrast, show where half *does* start losing values: the smallest
-  // normal half is ~6.1e-5; values well below the subnormal floor (~6e-8) do
-  // flush to zero. The observed weights are far above this regime.
-  EXPECT_EQ(__half2float(__float2half(1.0e-9f)), 0.0f);
 }

@@ -19,7 +19,8 @@ TEST(CodifPacketTests, StandardMetadataKeepsSamplesScalesAndIpRouting) {
     for (auto format : {PacketFormat::Auto, PacketFormat::Codif}) {
       auto entry = captured_packet();
       const auto count = entry.parse().sample_count;
-      const auto samples = std::vector<uint8_t>(entry.data + 106, entry.data + entry.length);
+      const auto samples =
+          std::vector<uint8_t>(entry.data + 106, entry.data + entry.length);
       test_support::standard_codif_header(entry.data + 42, 2);
       // Routing remains source-IP based, even if a header disagrees.
       entry.sender_addr.sin_addr.s_addr = htonl(0x0a00070a);
@@ -32,11 +33,13 @@ TEST(CodifPacketTests, StandardMetadataKeepsSamplesScalesAndIpRouting) {
       EXPECT_EQ(parsed.sample_count, count);
       EXPECT_EQ(parsed.freq_channel, 110);
       EXPECT_EQ(parsed.fpga_id, 7);
-      EXPECT_EQ(std::memcmp(parsed.sample_data(), samples.data(), samples.size()), 0);
+      EXPECT_EQ(
+          std::memcmp(parsed.sample_data(), samples.data(), samples.size()), 0);
       CodifConfig::PacketScaleStructure scales;
       parsed.copy_scales(scales);
       for (auto &receiver : scales)
-        for (auto scale : receiver) EXPECT_EQ(scale, 128);
+        for (auto scale : receiver)
+          EXPECT_EQ(scale, 128);
     }
   }
 }
@@ -49,7 +52,8 @@ TEST(CodifPacketTests, ValidatesMetadataLayoutAndAbsoluteThreadRange) {
       EXPECT_EQ(entry.parse(format).valid(), id == 0 || id == 0x03bb);
       if (id != 0 && id != 0x03bb) {
         uint64_t original = 0;
-        EXPECT_FALSE(prepare_replay_packet(entry.data, entry.length, 64, original, 3, format));
+        EXPECT_FALSE(prepare_replay_packet(entry.data, entry.length, 64,
+                                           original, 3, format));
       }
     }
     for (uint16_t channel : {0, 511, 512, 65535}) {
@@ -58,7 +62,8 @@ TEST(CodifPacketTests, ValidatesMetadataLayoutAndAbsoluteThreadRange) {
       test_support::codif_u16(entry.data + 42 + 16, channel);
       const auto parsed = entry.parse(format);
       EXPECT_EQ(parsed.valid(), channel < 512);
-      if (parsed.valid()) EXPECT_EQ(parsed.freq_channel, channel);
+      if (parsed.valid())
+        EXPECT_EQ(parsed.freq_channel, channel);
     }
   }
 }
@@ -70,21 +75,26 @@ TEST(CodifPacketTests, StandardReplayKeepsGroupAndSourceIpTogether) {
     test_support::standard_codif_header(header, entry.data[28]);
     test_support::codif_u32(header, codif::frames_per_period - 1);
     const auto count = entry.parse(format).sample_count;
-    const auto metadata_and_samples = std::vector<uint8_t>(header + 44, entry.data + entry.length);
+    const auto metadata_and_samples =
+        std::vector<uint8_t>(header + 44, entry.data + entry.length);
     uint64_t original = 0;
-    ASSERT_TRUE(prepare_replay_packet(entry.data, entry.length, 128, original, 3, format));
+    ASSERT_TRUE(prepare_replay_packet(entry.data, entry.length, 128, original,
+                                      3, format));
     EXPECT_EQ(original, count);
     EXPECT_EQ(codif::u16(header + 18), 3);
     EXPECT_EQ(entry.data[28], 3);
     EXPECT_EQ(codif::u16(header + 20), 0);
     EXPECT_EQ(header[22], 'A');
     EXPECT_EQ(header[23], 't');
-    EXPECT_EQ(std::memcmp(header + 44, metadata_and_samples.data(), metadata_and_samples.size()), 0);
+    EXPECT_EQ(std::memcmp(header + 44, metadata_and_samples.data(),
+                          metadata_and_samples.size()),
+              0);
     std::memcpy(&entry.sender_addr.sin_addr.s_addr, entry.data + 26, 4);
     EXPECT_EQ(entry.parse(format).sample_count, count + 128);
     EXPECT_EQ(entry.parse(format).fpga_id, 3);
     // A regular loop advances time without changing board identity.
-    ASSERT_TRUE(prepare_replay_packet(entry.data, entry.length, 64, original, -1, format));
+    ASSERT_TRUE(prepare_replay_packet(entry.data, entry.length, 64, original,
+                                      -1, format));
     EXPECT_EQ(codif::u16(header + 18), 3);
     EXPECT_EQ(entry.data[28], 3);
   }
@@ -99,17 +109,20 @@ TEST(CodifPacketTests, ParsesSuppliedCaptureWithoutChangingSamples) {
     const auto parsed = entry.parse();
     ASSERT_TRUE(parsed.valid());
     ASSERT_NE(parsed.codif_header, nullptr);
-    if (i == 0) first = parsed.sample_count;
+    if (i == 0)
+      first = parsed.sample_count;
     EXPECT_EQ(parsed.sample_count, first + (i / 8) * 64);
     EXPECT_EQ(parsed.freq_channel, 110 + i % 8);
     EXPECT_EQ(parsed.fpga_id, packets[i][28]);
     EXPECT_EQ(parsed.timestamp, 1234000567);
     EXPECT_EQ(parsed.payload_size, 2560);
-    EXPECT_EQ(std::memcmp(parsed.sample_data(), packets[i].data() + 106, 2560), 0);
+    EXPECT_EQ(std::memcmp(parsed.sample_data(), packets[i].data() + 106, 2560),
+              0);
     CodifConfig::PacketScaleStructure scales;
     parsed.copy_scales(scales);
     for (auto &receiver : scales)
-      for (auto scale : receiver) EXPECT_EQ(scale, 128);
+      for (auto scale : receiver)
+        EXPECT_EQ(scale, 128);
   }
 }
 
@@ -133,7 +146,8 @@ TEST(CodifPacketTests, ExpandsAdcNibblesAndClampsLikeFirmware) {
   auto entry = captured_packet();
   for (int i = 0; i < 10; ++i)
     entry.data[42 + 46 + i] = ((2 * i) % 16) | (((2 * i + 1) % 16) << 4);
-  const auto before = std::vector<uint8_t>(entry.data, entry.data + entry.length);
+  const auto before =
+      std::vector<uint8_t>(entry.data, entry.data + entry.length);
   CodifConfig::PacketScaleStructure scales;
   entry.parse().copy_scales(scales);
   for (int adc = 0; adc < 20; ++adc)
@@ -152,7 +166,8 @@ TEST(CodifPacketTests, RejectsEveryTruncationAndMalformedGeometry) {
     for (int length = 0; length < complete; ++length) {
       entry.length = length;
       entry.processed.store(false);
-      EXPECT_FALSE(entry.parse().valid()) << "bare=" << bare << " length=" << length;
+      EXPECT_FALSE(entry.parse().valid())
+          << "bare=" << bare << " length=" << length;
       EXPECT_TRUE(entry.processed.load());
     }
   }
@@ -189,19 +204,23 @@ TEST(CodifPacketTests, FrameAndReferenceEpochRolloversAdvanceBy64Samples) {
   EXPECT_EQ(entry.parse().sample_count, last + 64);
   EXPECT_EQ(codif::epoch_seconds(0), 0);
   EXPECT_EQ(codif::epoch_seconds(1), 182 * 86400ULL);
-  EXPECT_EQ(codif::epoch_seconds(201) - codif::epoch_seconds(200), 181 * 86400ULL);
+  EXPECT_EQ(codif::epoch_seconds(201) - codif::epoch_seconds(200),
+            181 * 86400ULL);
 }
 
 TEST(CodifPacketTests, ReplayPreservesMetadataAndAdvancesAcrossPeriod) {
   auto entry = captured_packet();
-  // Exercise legacy metadata explicitly; the public fixture uses standard metadata.
+  // Exercise legacy metadata explicitly; the public fixture uses standard
+  // metadata.
   test_support::codif_u16(entry.data + 42 + 44, 0);
   test_support::codif_u16(entry.data + 42 + 18, 0xfeca);
   test_support::codif_u32(entry.data + 42, codif::frames_per_period - 1);
   const auto count = entry.parse().sample_count;
-  const auto data = std::vector<uint8_t>(entry.data + 42 + 46, entry.data + entry.length);
+  const auto data =
+      std::vector<uint8_t>(entry.data + 42 + 46, entry.data + entry.length);
   uint64_t original = 0;
-  ASSERT_TRUE(prepare_replay_packet(entry.data, entry.length, 128, original, 3));
+  ASSERT_TRUE(
+      prepare_replay_packet(entry.data, entry.length, 128, original, 3));
   EXPECT_EQ(original, count);
   EXPECT_EQ(entry.parse().sample_count, count + 128);
   EXPECT_EQ(codif::u16(entry.data + 42 + 18), 0xfeca);
@@ -209,11 +228,14 @@ TEST(CodifPacketTests, ReplayPreservesMetadataAndAdvancesAcrossPeriod) {
   EXPECT_EQ(entry.parse().fpga_id, 3);
   EXPECT_EQ(entry.parse().freq_channel, 110);
   EXPECT_EQ(std::memcmp(entry.data + 42 + 46, data.data(), data.size()), 0);
-  EXPECT_THROW(prepare_replay_packet(entry.data, entry.length, 1, original), std::runtime_error);
+  EXPECT_THROW(prepare_replay_packet(entry.data, entry.length, 1, original),
+               std::runtime_error);
 }
 
 TEST(CodifPacketTests, ExplicitParserAcceptsEpochZeroAndRejectsLegacy) {
-  CodifPacketEntry<CodifConfig::PacketScaleStructure, CodifConfig::PacketDataStructure> entry;
+  CodifPacketEntry<CodifConfig::PacketScaleStructure,
+                   CodifConfig::PacketDataStructure>
+      entry;
   const auto packet = captured_packet();
   entry.length = packet.length;
   entry.timestamp = {};
@@ -229,12 +251,14 @@ TEST(CodifPacketTests, ExplicitParserAcceptsEpochZeroAndRejectsLegacy) {
 
 TEST(CodifPacketTests, LegacyReplayStillUpdatesOnlyCounterAndFpgaId) {
   CodifConfig::PacketEntryType entry;
-  entry.length = 42 + sizeof(CustomHeader) + sizeof(CodifConfig::PacketPayloadType);
+  entry.length =
+      42 + sizeof(CustomHeader) + sizeof(CodifConfig::PacketPayloadType);
   std::memset(entry.data, 0, sizeof(entry.data));
   CustomHeader header{640, 2, 117, {}};
   std::memcpy(entry.data + 42, &header, sizeof(header));
   uint64_t original = 0;
-  ASSERT_TRUE(prepare_replay_packet(entry.data, entry.length, 256, original, 3));
+  ASSERT_TRUE(
+      prepare_replay_packet(entry.data, entry.length, 256, original, 3));
   std::memcpy(&header, entry.data + 42, sizeof(header));
   EXPECT_EQ(original, 640);
   EXPECT_EQ(header.sample_count, 896);
@@ -262,7 +286,8 @@ TEST(CodifPacketTests, FixedModesAcceptOnlySelectedFormatInBothFramings) {
 
     std::memset(entry.data, 0, sizeof(entry.data));
     const size_t offset = bare ? 0 : 42;
-    entry.length = offset + sizeof(CustomHeader) + sizeof(CodifConfig::PacketPayloadType);
+    entry.length =
+        offset + sizeof(CustomHeader) + sizeof(CodifConfig::PacketPayloadType);
     const CustomHeader header{640, 2, 117, {}};
     std::memcpy(entry.data + offset, &header, sizeof(header));
     const auto legacy = entry.parse(PacketFormat::Lambda);
@@ -281,23 +306,25 @@ TEST(CodifPacketTests, ReplayUsesSelectedFormatWithoutFallback) {
   auto entry = captured_packet();
   const auto count = entry.parse().sample_count;
   uint64_t original = 0;
-  const auto before = std::vector<uint8_t>(entry.data, entry.data + entry.length);
+  const auto before =
+      std::vector<uint8_t>(entry.data, entry.data + entry.length);
   EXPECT_FALSE(prepare_replay_packet(entry.data, entry.length, 64, original, 3,
-                                    PacketFormat::Lambda));
+                                     PacketFormat::Lambda));
   EXPECT_EQ(std::memcmp(entry.data, before.data(), before.size()), 0);
   ASSERT_TRUE(prepare_replay_packet(entry.data, entry.length, 64, original, 3,
-                                   PacketFormat::Codif));
+                                    PacketFormat::Codif));
   EXPECT_EQ(original, count);
   EXPECT_EQ(entry.parse(PacketFormat::Codif).sample_count, count + 64);
 
   std::memset(entry.data, 0, sizeof(entry.data));
-  entry.length = 42 + sizeof(CustomHeader) + sizeof(CodifConfig::PacketPayloadType);
+  entry.length =
+      42 + sizeof(CustomHeader) + sizeof(CodifConfig::PacketPayloadType);
   const CustomHeader header{640, 2, 117, {}};
   std::memcpy(entry.data + 42, &header, sizeof(header));
   EXPECT_FALSE(prepare_replay_packet(entry.data, entry.length, 64, original, 3,
-                                    PacketFormat::Codif));
+                                     PacketFormat::Codif));
   ASSERT_TRUE(prepare_replay_packet(entry.data, entry.length, 64, original, 3,
-                                   PacketFormat::Lambda));
+                                    PacketFormat::Lambda));
   EXPECT_EQ(original, 640);
   const auto parsed = entry.parse(PacketFormat::Lambda);
   EXPECT_EQ(parsed.sample_count, 704);

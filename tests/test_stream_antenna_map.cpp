@@ -22,10 +22,9 @@ TEST(StreamAntennaMapTest, SuppliedMapIsAuthoritative) {
   // Antenna 7 is on input FPGA slot 1/receiver 0, with X in raw pol 1.
   // Antenna 42 is on input FPGA slot 0/receiver 0.
   EXPECT_EQ(recv, (std::vector<int>{2, 2, 0, 0, -1, -1, -1, -1}));
-  EXPECT_EQ(pol,  (std::vector<int>{1, 0, 0, 1,  0,  0,  0,  0}));
+  EXPECT_EQ(pol, (std::vector<int>{1, 0, 0, 1, 0, 0, 0, 0}));
 
-  auto canonical =
-      map.build_canonical_antenna_mapping(selected_fpgas, 2, 2);
+  auto canonical = map.build_canonical_antenna_mapping(selected_fpgas, 2, 2);
   EXPECT_EQ(canonical.at(0), 7);
   EXPECT_EQ(canonical.at(1), 42);
   EXPECT_EQ(canonical.at(2), -1);

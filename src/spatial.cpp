@@ -38,176 +38,6 @@
 #include <vector>
 
 #include <highfive/highfive.hpp>
-// template <typename T>
-// void eigendecomposition(float *h_eigenvalues, int n, const std::vector<T> *A)
-// {
-//   T *d_A;
-//   cudaMalloc((void **)&d_A, n * n * sizeof(T));
-//   cudaMemcpy(d_A, A->data(), sizeof(T) * n * n, cudaMemcpyHostToDevice);
-//
-//   //// Allocate memory for eigenvalues and eigenvectors
-//   float *d_eigenvalues;
-//   T *d_eigenvectors;
-//   cudaMalloc((void **)&d_eigenvalues, n * sizeof(float));
-//   cudaMalloc((void **)&d_eigenvectors, n * n * sizeof(T));
-//
-//   // float* h_eigenvalues;
-//   // cudaMallocHost((void**)&h_eigenvalues, n * sizeof(float));
-//
-//   //
-//   //// Create cuSOLVER handle
-//   cusolverDnHandle_t solverHandle;
-//   cusolverDnCreate(&solverHandle);
-//   //
-//   //// Compute eigenvalues and eigenvectors
-//   int *d_info = nullptr;
-//   int info = 0;
-//   cudaMalloc(reinterpret_cast<void **>(&d_info), sizeof(int));
-//
-//   cudaDataType data_type = CUDA_C_32F;
-//
-//   cusolverDnParams_t params = NULL;
-//   cusolverDnCreateParams(&params);
-//
-//   size_t workspaceInBytesOnDevice = 0;
-//   size_t workspaceInBytesOnHost = 0;
-//   void *d_work = nullptr;
-//   void *h_work = nullptr;
-//
-//   cusolverEigMode_t jobz = CUSOLVER_EIG_MODE_VECTOR;
-//   cublasFillMode_t uplo = CUBLAS_FILL_MODE_LOWER;
-//
-//   cusolverDnXsyevd_bufferSize(solverHandle, params, jobz, uplo, n, data_type,
-//                               d_A, n, CUDA_R_32F, d_eigenvalues, data_type,
-//                               &workspaceInBytesOnDevice,
-//                               &workspaceInBytesOnHost);
-//
-//   cudaMalloc(reinterpret_cast<void **>(&d_work), workspaceInBytesOnDevice);
-//   h_work = reinterpret_cast<void *>(malloc(workspaceInBytesOnHost));
-//
-//   cusolverDnXsyevd(
-//       solverHandle, params,
-//       jobz, // Mode - CUSOLVER_EIG_MODE_VECTOR = get eigenvalues &
-//       eigenvectors uplo, // cublasFillMode_t n,    // size of symmetric
-//       matrix data_type,  // data type d_A,        // what to decompose n, //
-//       lda CUDA_R_32F, // data type output - should always be real for the
-//       eigenvalue
-//                   // outputs.
-//       d_eigenvalues, // array to store eigenvalues
-//       data_type,     // data type of computation
-//       d_work, workspaceInBytesOnDevice, h_work, workspaceInBytesOnHost,
-//       d_info); //
-//
-//   //// Check for errors
-//   int h_info;
-//   cudaMemcpy(&h_info, d_info, sizeof(int), cudaMemcpyDeviceToHost);
-//   if (h_info != 0) {
-//     std::cerr << "Eigenvalue decomposition failed!" << std::endl;
-//     return;
-//   }
-//
-//   cudaMemcpy(h_eigenvalues, d_eigenvalues, n * sizeof(float),
-//              cudaMemcpyDeviceToHost);
-//   //
-//
-//   printf("Eigenvalues...\n");
-//   for (int i = 0; i < n; i++) {
-//     printf("%f \n", h_eigenvalues[i]);
-//   }
-//
-//   //// Destroy cuSOLVER handle
-//   cusolverDnDestroy(solverHandle);
-//   free(h_work);
-// }
-//
-// template void eigendecomposition<cuComplex>(float *h_eigenvalues, int n,
-//                                             const std::vector<cuComplex> *A);
-//
-// template <typename T>
-// void d_eigendecomposition(float *d_eigenvalues, const int n,
-//                           const int num_channels, const int
-//                           num_polarizations, T *d_A, cudaStream_t stream) {
-//   //// Create cuSOLVER handle
-//   cusolverDnHandle_t solverHandle;
-//   cusolverDnCreate(&solverHandle);
-//   //
-//   //// Compute eigenvalues and eigenvectors
-//   int *d_info = nullptr;
-//   int info = 0;
-//   cudaMalloc(reinterpret_cast<void **>(&d_info), sizeof(int));
-//
-//   cudaDataType data_type = CUDA_C_32F;
-//
-//   cusolverDnParams_t params = NULL;
-//   cusolverDnCreateParams(&params);
-//
-//   size_t workspaceInBytesOnDevice = 0;
-//   size_t workspaceInBytesOnHost = 0;
-//   void *d_work = nullptr;
-//   void *h_work = nullptr;
-//
-//   cusolverEigMode_t jobz = CUSOLVER_EIG_MODE_VECTOR;
-//   cublasFillMode_t uplo = CUBLAS_FILL_MODE_LOWER;
-//
-//   cusolverDnXsyevd_bufferSize(solverHandle, params, jobz, uplo, n, data_type,
-//                               d_A, n, CUDA_R_32F, d_eigenvalues, data_type,
-//                               &workspaceInBytesOnDevice,
-//                               &workspaceInBytesOnHost);
-//
-//   cudaMalloc(reinterpret_cast<void **>(&d_work), workspaceInBytesOnDevice);
-//   h_work = reinterpret_cast<void *>(malloc(workspaceInBytesOnHost));
-//
-//   cusolverDnSetStream(solverHandle, stream);
-//   for (auto i = 0; i < num_channels; ++i) {
-//     for (auto j = 0; j < num_polarizations; ++j) {
-//       cusolverDnXsyevd(
-//           solverHandle, params,
-//           jobz,      // Mode - CUSOLVER_EIG_MODE_VECTOR = get
-//                      // eigenvalues & eigenvectors
-//           uplo,      // cublasFillMode_t
-//           n,         // size of symmetric matrix
-//           data_type, // data type
-//                      // this is almost certainly not right.
-//           (T *)&d_A[i * num_polarizations * num_polarizations *
-//                         spatial::NR_BASELINES +
-//                     j * n * num_polarizations], // what to decompose
-//           n,                                    // lda
-//           CUDA_R_32F, // data type output - should always be real
-//                       // for the eigenvalue outputs.
-//           // This should be [CHANNEL][POLARIZATION][EIGENVALUES]
-//           // This current index is almost certainly not right.
-//           (float *)&d_eigenvalues[i * n * num_polarizations +
-//                                   j * n], // array to store eigenvalues
-//           data_type,                      // data type of computation
-//           d_work, workspaceInBytesOnDevice, h_work, workspaceInBytesOnHost,
-//           d_info); //
-//     }
-//   }
-//
-//   //// Check for errors
-//   int h_info;
-//   cudaMemcpy(&h_info, d_info, sizeof(int), cudaMemcpyDeviceToHost);
-//   if (h_info != 0) {
-//     std::cerr << "Eigenvalue decomposition failed!" << std::endl;
-//     return;
-//   }
-//   free(h_work);
-//   //// Destroy cuSOLVER handle
-//   cusolverDnDestroy(solverHandle);
-// }
-//
-// template void d_eigendecomposition<cuComplex>(float *h_eigenvalues, const int
-// n,
-//                                               const int num_channels,
-//                                               const int num_polarizations,
-//                                               cuComplex *d_A,
-//                                               cudaStream_t stream);
-//
-// template void d_eigendecomposition<std::complex<float>>(
-//     float *h_eigenvalues, const int n, const int num_channels,
-//     const int num_polarizations, std::complex<float> *d_A, cudaStream_t
-//     stream);
-
 void ccglib_mma(__half *A, __half *B, float *C, const int n_row,
                 const int n_col, const int batch_size, int n_inner) {
   if (n_inner == -1) {
@@ -324,15 +154,12 @@ void ccglib_mma_opt(__half *A, __half *B, float *C, const int n_row,
   CUDA_CHECK(cudaFree(d_C));
 }
 
-KernelSocketPacketCapture::KernelSocketPacketCapture(std::string &ifname,
-                                                     int port, int buffer_size,
-                                                     int recv_buffer_size,
-                                                     int busy_poll_us,
-                                                     int thread_id,
-                                                     int nr_threads)
+KernelSocketPacketCapture::KernelSocketPacketCapture(
+    std::string &ifname, int port, int buffer_size, int recv_buffer_size,
+    int busy_poll_us, int thread_id, int nr_threads)
     : ifname(ifname), port(port), buffer_size(buffer_size),
-      recv_buffer_size(recv_buffer_size),
-      thread_id_(thread_id), nr_threads_(nr_threads) {
+      recv_buffer_size(recv_buffer_size), thread_id_(thread_id),
+      nr_threads_(nr_threads) {
 
   INFO_LOG("UDP Server starting on port {} iface {} thread {}/{} "
            "(recv_buf={} MB, busy_poll={}us)",
@@ -373,7 +200,9 @@ KernelSocketPacketCapture::KernelSocketPacketCapture(std::string &ifname,
   setsockopt(sockfd, SOL_SOCKET, SO_RXQ_OVFL, &one, sizeof(one));
 
   // 1-second receive timeout so the shutdown path isn't stuck in recvmmsg.
-  struct timeval tv { 1, 0 };
+  struct timeval tv {
+    1, 0
+  };
   setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
   if (busy_poll_us > 0) {
@@ -398,8 +227,8 @@ KernelSocketPacketCapture::KernelSocketPacketCapture(std::string &ifname,
   int actual = 0;
   socklen_t optlen = sizeof(actual);
   if (getsockopt(sockfd, SOL_SOCKET, SO_RCVBUF, &actual, &optlen) == 0) {
-    INFO_LOG("SO_RCVBUF granted: {} KB (requested {} MB)",
-             actual / 1024, recv_buffer_size / (1024 * 1024));
+    INFO_LOG("SO_RCVBUF granted: {} KB (requested {} MB)", actual / 1024,
+             recv_buffer_size / (1024 * 1024));
   }
 
   INFO_LOG("Listening on 0.0.0.0:{}", port);
@@ -412,7 +241,6 @@ PCAPPacketCapture::PCAPPacketCapture(const std::string &pcap_filename,
     : filename_(pcap_filename), loop_(loop),
       seq_jump_per_packet_(seq_jump_per_packet) {
 
-  // Verify file exists and can be opened
   char errbuf[PCAP_ERRBUF_SIZE];
   pcap_t *test_handle = pcap_open_offline(filename_.c_str(), errbuf);
   if (!test_handle) {
@@ -441,7 +269,6 @@ PCAPMultiFPGAPacketCapture::PCAPMultiFPGAPacketCapture(
     : filename_(pcap_filename), loop_(loop), num_fpgas(num_fpgas),
       seq_jump_per_packet_(seq_jump_per_packet) {
 
-  // Verify file exists and can be opened
   char errbuf[PCAP_ERRBUF_SIZE];
   pcap_t *test_handle = pcap_open_offline(filename_.c_str(), errbuf);
   if (!test_handle) {

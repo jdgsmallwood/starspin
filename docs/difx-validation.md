@@ -43,7 +43,7 @@ build the existing coarse target:
 ```bash
 cmake -S . -B build_difx -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=89
 cmake --build build_difx --parallel 2 --target starspin_1_8_coarse
-python3 scripts/check_difx_visibility_parity.py \
+python3 tests/tools/check_difx_visibility_parity.py \
   --zerocorr /tmp/starspin-difx-install/bin/zerocorr \
   --difx-source /tmp/starspin-difx-src \
   --binary build_difx/apps/starspin_1_8_coarse \

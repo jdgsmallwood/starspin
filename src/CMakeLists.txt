@@ -28,7 +28,6 @@ ${CMAKE_CURRENT_SOURCE_DIR}/spatial.cu
 ${CMAKE_CURRENT_SOURCE_DIR}/ethernet.cpp
 ${CMAKE_CURRENT_SOURCE_DIR}/tensor.cpp
 ${CMAKE_CURRENT_SOURCE_DIR}/packet_formats.cpp
-${CMAKE_CURRENT_SOURCE_DIR}/pipeline.cpp
 $<TARGET_OBJECTS:pointing>
 )
 

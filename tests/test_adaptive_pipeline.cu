@@ -34,33 +34,34 @@
 
 namespace {
 
-// LambdaConfig for the adaptive pipeline: 64 time steps to match CUFFT_FFT_SIZE.
+// LambdaConfig for the adaptive pipeline: 64 time steps to match
+// CUFFT_FFT_SIZE.
 using AdaptiveConfig =
-    LambdaConfig<1,   // NR_CHANNELS
-                 1,   // NR_FPGA_SOURCES
-                 64,  // NR_TIME_STEPS_PER_PACKET (= CUFFT_FFT_SIZE)
-                 4,   // NR_RECEIVERS
-                 2,   // NR_POLARIZATIONS
-                 4,   // NR_RECEIVERS_PER_PACKET
-                 1,   // NR_PACKETS_FOR_CORRELATION
-                 1,   // NR_BEAMS
-                 32,  // NR_PADDED_RECEIVERS
-                 32,  // NR_PADDED_RECEIVERS_PER_BLOCK
-                 1    // NR_CORRELATED_BLOCKS_TO_ACCUMULATE
+    LambdaConfig<1,  // NR_CHANNELS
+                 1,  // NR_FPGA_SOURCES
+                 64, // NR_TIME_STEPS_PER_PACKET (= CUFFT_FFT_SIZE)
+                 4,  // NR_RECEIVERS
+                 2,  // NR_POLARIZATIONS
+                 4,  // NR_RECEIVERS_PER_PACKET
+                 1,  // NR_PACKETS_FOR_CORRELATION
+                 1,  // NR_BEAMS
+                 32, // NR_PADDED_RECEIVERS
+                 32, // NR_PADDED_RECEIVERS_PER_BLOCK
+                 1   // NR_CORRELATED_BLOCKS_TO_ACCUMULATE
                  >;
 
 using MultiChannelAdaptiveConfig =
-    LambdaConfig<2,   // NR_CHANNELS
-                 1,   // NR_FPGA_SOURCES
-                 64,  // NR_TIME_STEPS_PER_PACKET (= CUFFT_FFT_SIZE)
-                 4,   // NR_RECEIVERS
-                 2,   // NR_POLARIZATIONS
-                 4,   // NR_RECEIVERS_PER_PACKET
-                 1,   // NR_PACKETS_FOR_CORRELATION
-                 1,   // NR_BEAMS
-                 32,  // NR_PADDED_RECEIVERS
-                 32,  // NR_PADDED_RECEIVERS_PER_BLOCK
-                 1    // NR_CORRELATED_BLOCKS_TO_ACCUMULATE
+    LambdaConfig<2,  // NR_CHANNELS
+                 1,  // NR_FPGA_SOURCES
+                 64, // NR_TIME_STEPS_PER_PACKET (= CUFFT_FFT_SIZE)
+                 4,  // NR_RECEIVERS
+                 2,  // NR_POLARIZATIONS
+                 4,  // NR_RECEIVERS_PER_PACKET
+                 1,  // NR_PACKETS_FOR_CORRELATION
+                 1,  // NR_BEAMS
+                 32, // NR_PADDED_RECEIVERS
+                 32, // NR_PADDED_RECEIVERS_PER_BLOCK
+                 1   // NR_CORRELATED_BLOCKS_TO_ACCUMULATE
                  >;
 
 // ---------------------------------------------------------------------------
@@ -68,8 +69,7 @@ using MultiChannelAdaptiveConfig =
 // SingleHostMemoryOutput<T> allocates NR_BEAMS beams, but the adaptive pipeline
 // writes 2*NR_BEAMS (original + RFI-mitigated), so we need a custom output.
 // ---------------------------------------------------------------------------
-template <typename T>
-class AdaptiveTestOutput : public Output {
+template <typename T> class AdaptiveTestOutput : public Output {
   static constexpr int NR_FINE_REMOVE = 5;
   static constexpr int NR_TIMES =
       T::NR_PACKETS_FOR_CORRELATION * T::NR_TIME_STEPS_PER_PACKET;
@@ -79,8 +79,7 @@ class AdaptiveTestOutput : public Output {
 public:
   using BeamOut = std::complex<__half>[T::NR_CHANNELS][T::NR_POLARIZATIONS]
                                       [2 * T::NR_BEAMS][NR_TIMES];
-  using EigVals =
-      float[T::NR_CHANNELS][T::NR_POLARIZATIONS][T::NR_RECEIVERS];
+  using EigVals = float[T::NR_CHANNELS][T::NR_POLARIZATIONS][T::NR_RECEIVERS];
   using EigVecs = std::complex<float>[T::NR_CHANNELS][T::NR_POLARIZATIONS]
                                      [T::NR_RECEIVERS][T::NR_RECEIVERS];
   using NullCounts = int32_t[T::NR_CHANNELS][T::NR_POLARIZATIONS];
@@ -89,12 +88,12 @@ public:
   using ArrivalsT = bool[T::NR_CHANNELS][T::NR_PACKETS_FOR_CORRELATION + 2]
                         [T::NR_FPGA_SOURCES];
 
-  BeamOut    *beam_data;
-  EigVals    *eigenvalues;
-  EigVecs    *eigenvectors;
+  BeamOut *beam_data;
+  EigVals *eigenvalues;
+  EigVecs *eigenvectors;
   NullCounts *nulled_eigenmode_counts;
-  FFTOut     *fft_output;
-  ArrivalsT  *arrivals;
+  FFTOut *fft_output;
+  ArrivalsT *arrivals;
 
   AdaptiveTestOutput() {
     beam_data = new BeamOut[1]{};
@@ -156,8 +155,8 @@ double rfi_beam_total_power(const AdaptiveTestOutput<T> &out) {
   double total = 0.0;
   for (size_t c = 0; c < T::NR_CHANNELS; ++c)
     for (size_t p = 0; p < T::NR_POLARIZATIONS; ++p)
-      for (size_t t = 0; t < T::NR_PACKETS_FOR_CORRELATION *
-                                  T::NR_TIME_STEPS_PER_PACKET;
+      for (size_t t = 0;
+           t < T::NR_PACKETS_FOR_CORRELATION * T::NR_TIME_STEPS_PER_PACKET;
            ++t) {
         // beam index 1 = the RFI-mitigated beam
         const auto &s = out.beam_data[0][c][p][1][t];
@@ -185,9 +184,9 @@ std::vector<uint16_t> beam_bits(const BeamT &beam_data) {
 }
 
 template <typename Config>
-std::complex<int8_t> tagged_single_receiver_sample(size_t channel, size_t,
-                                                   int, int time,
-                                                   int receiver, int pol) {
+std::complex<int8_t> tagged_single_receiver_sample(size_t channel, size_t, int,
+                                                   int time, int receiver,
+                                                   int pol) {
   if (receiver != 0) {
     return {0, 0};
   }
@@ -227,7 +226,8 @@ std::complex<int8_t> constant_sample(size_t, size_t, int, int, int, int) {
 }
 int16_t constant_scale(size_t, size_t, int, int, int) { return 1; }
 
-TEST_F(AdaptivePipelineTest, WeightsOnlyProducesTwoIdenticalWeightedVoltageBeams) {
+TEST_F(AdaptivePipelineTest,
+       WeightsOnlyProducesTwoIdenticalWeightedVoltageBeams) {
   auto output = std::make_shared<AdaptiveTestOutput<AdaptiveConfig>>();
   auto weights = test_support::make_unity_beam_weights<AdaptiveConfig>();
   BeamSteering<AdaptiveConfig> steering({}, {}, {}, FrequencyPlan{}, 0,
@@ -246,20 +246,24 @@ TEST_F(AdaptivePipelineTest, WeightsOnlyProducesTwoIdenticalWeightedVoltageBeams
       }
 }
 
-TEST_F(AdaptivePipelineTest, RankOneProtectionPreservesSolarVoltagesWithComplexUnequalGains) {
+TEST_F(AdaptivePipelineTest,
+       RankOneProtectionPreservesSolarVoltagesWithComplexUnequalGains) {
   auto output = std::make_shared<AdaptiveTestOutput<AdaptiveConfig>>();
   auto weights = test_support::make_unity_beam_weights<AdaptiveConfig>();
   BeamSteering<AdaptiveConfig> steering({}, {}, {}, FrequencyPlan{}, 0,
                                         ArrayLocation{}, 1.0, 1);
-  AdaptiveBeamPipeline<AdaptiveConfig> pipeline(
-      1, &weights, {{0, 3}}, 0, std::move(steering));
-  pipeline.set_protected_signatures({{1, 0}, {0, 2}, {-3, 0}, {0, -4},
-                                     {1, 0}, {0, 2}, {-3, 0}, {0, -4}});
+  AdaptiveBeamPipeline<AdaptiveConfig> pipeline(1, &weights, {{0, 3}}, 0,
+                                                std::move(steering));
+  pipeline.set_protected_signatures(
+      {{1, 0}, {0, 2}, {-3, 0}, {0, -4}, {1, 0}, {0, 2}, {-3, 0}, {0, -4}});
   test_support::SyntheticPipelineRun<AdaptiveConfig> driver(pipeline, output);
-  driver.run([](size_t, size_t, int, int, int receiver, int) {
-    const std::complex<int8_t> signal[] = {{2, -2}, {4, 4}, {-6, 6}, {-8, -8}};
-    return signal[receiver];
-  }, constant_scale);
+  driver.run(
+      [](size_t, size_t, int, int, int receiver, int) {
+        const std::complex<int8_t> signal[] = {
+            {2, -2}, {4, 4}, {-6, 6}, {-8, -8}};
+        return signal[receiver];
+      },
+      constant_scale);
   ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
   for (int pol = 0; pol < 2; ++pol)
     for (int beam = 0; beam < 2; ++beam)
@@ -270,18 +274,23 @@ TEST_F(AdaptivePipelineTest, RankOneProtectionPreservesSolarVoltagesWithComplexU
       }
 }
 
-TEST_F(AdaptivePipelineTest, UnprotectedRankTwoNullsBothModesWithUnequalReceiverPower) {
+TEST_F(AdaptivePipelineTest,
+       UnprotectedRankTwoNullsBothModesWithUnequalReceiverPower) {
   auto output = std::make_shared<AdaptiveTestOutput<AdaptiveConfig>>();
   auto weights = test_support::make_unity_beam_weights<AdaptiveConfig>();
   BeamSteering<AdaptiveConfig> steering({}, {}, {}, FrequencyPlan{}, 0,
                                         ArrayLocation{}, 1.0, 1);
-  AdaptiveBeamPipeline<AdaptiveConfig> pipeline(
-      1, &weights, {{0, 2}}, 0, std::move(steering));
+  AdaptiveBeamPipeline<AdaptiveConfig> pipeline(1, &weights, {{0, 2}}, 0,
+                                                std::move(steering));
   test_support::SyntheticPipelineRun<AdaptiveConfig> driver(pipeline, output);
-  driver.run([](size_t, size_t, int, int time, int receiver, int) {
-    if (time < 32) return std::complex<int8_t>(2, -2);
-    return receiver == 0 ? std::complex<int8_t>(4, 0) : std::complex<int8_t>(0, 0);
-  }, constant_scale);
+  driver.run(
+      [](size_t, size_t, int, int time, int receiver, int) {
+        if (time < 32)
+          return std::complex<int8_t>(2, -2);
+        return receiver == 0 ? std::complex<int8_t>(4, 0)
+                             : std::complex<int8_t>(0, 0);
+      },
+      constant_scale);
   ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
   for (int p = 0; p < 2; ++p)
     for (int t = 0; t < 64; ++t) {
@@ -296,16 +305,20 @@ TEST_F(AdaptivePipelineTest, ProtectedNullingRemovesOrthogonalInterference) {
   auto weights = test_support::make_unity_beam_weights<AdaptiveConfig>();
   BeamSteering<AdaptiveConfig> steering({}, {}, {}, FrequencyPlan{}, 0,
                                         ArrayLocation{}, 1.0, 1);
-  AdaptiveBeamPipeline<AdaptiveConfig> pipeline(
-      1, &weights, {{0, 1}}, 0, std::move(steering));
-  pipeline.set_protected_signatures({{1, 0}, {0, 0}, {0, 0}, {0, 0},
-                                     {1, 0}, {0, 0}, {0, 0}, {0, 0}});
+  AdaptiveBeamPipeline<AdaptiveConfig> pipeline(1, &weights, {{0, 1}}, 0,
+                                                std::move(steering));
+  pipeline.set_protected_signatures(
+      {{1, 0}, {0, 0}, {0, 0}, {0, 0}, {1, 0}, {0, 0}, {0, 0}, {0, 0}});
   test_support::SyntheticPipelineRun<AdaptiveConfig> driver(pipeline, output);
-  driver.run([](size_t, size_t, int, int time, int receiver, int) {
-    if (receiver == 0) return std::complex<int8_t>(8, 2);
-    if (receiver == 1) return std::complex<int8_t>(0, time % 2 ? 20 : -20);
-    return std::complex<int8_t>(0, 0);
-  }, constant_scale);
+  driver.run(
+      [](size_t, size_t, int, int time, int receiver, int) {
+        if (receiver == 0)
+          return std::complex<int8_t>(8, 2);
+        if (receiver == 1)
+          return std::complex<int8_t>(0, time % 2 ? 20 : -20);
+        return std::complex<int8_t>(0, 0);
+      },
+      constant_scale);
   ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
   for (int p = 0; p < 2; ++p)
     for (int t = 0; t < 64; ++t) {
@@ -320,21 +333,27 @@ TEST_F(AdaptivePipelineTest, ProtectedNullingRemovesOrthogonalInterference) {
 TEST_F(AdaptivePipelineTest, ExcludedInputCannotReenterProtectedBeam) {
   auto output = std::make_shared<AdaptiveTestOutput<AdaptiveConfig>>();
   auto weights = test_support::make_unity_beam_weights<AdaptiveConfig>();
-  for (int p = 0; p < 2; ++p) weights.weights[0][p][0][1] = {__float2half(0), __float2half(0)};
+  for (int p = 0; p < 2; ++p)
+    weights.weights[0][p][0][1] = {__float2half(0), __float2half(0)};
   BeamSteering<AdaptiveConfig> steering({}, {}, {}, FrequencyPlan{}, 0,
                                         ArrayLocation{}, 1.0, 1);
-  AdaptiveBeamPipeline<AdaptiveConfig> pipeline(
-      1, &weights, {{0, 1}}, 0, std::move(steering));
+  AdaptiveBeamPipeline<AdaptiveConfig> pipeline(1, &weights, {{0, 1}}, 0,
+                                                std::move(steering));
   pipeline.set_enabled_inputs({1, 0, 1, 1, 1, 0, 1, 1});
-  pipeline.set_protected_signatures({{1, 0}, {0, 0}, {0, 0}, {0, 0},
-                                     {1, 0}, {0, 0}, {0, 0}, {0, 0}});
+  pipeline.set_protected_signatures(
+      {{1, 0}, {0, 0}, {0, 0}, {0, 0}, {1, 0}, {0, 0}, {0, 0}, {0, 0}});
   test_support::SyntheticPipelineRun<AdaptiveConfig> driver(pipeline, output);
-  driver.run([](size_t, size_t, int, int time, int receiver, int) {
-    if (receiver == 0) return std::complex<int8_t>(8, 2);
-    if (receiver == 1) return std::complex<int8_t>(time % 2 ? 90 : -90, 0);
-    if (receiver == 2) return std::complex<int8_t>(0, time % 2 ? 20 : -20);
-    return std::complex<int8_t>(0, 0);
-  }, constant_scale);
+  driver.run(
+      [](size_t, size_t, int, int time, int receiver, int) {
+        if (receiver == 0)
+          return std::complex<int8_t>(8, 2);
+        if (receiver == 1)
+          return std::complex<int8_t>(time % 2 ? 90 : -90, 0);
+        if (receiver == 2)
+          return std::complex<int8_t>(0, time % 2 ? 20 : -20);
+        return std::complex<int8_t>(0, 0);
+      },
+      constant_scale);
   ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
   for (int p = 0; p < 2; ++p)
     for (int t = 0; t < 64; ++t) {
@@ -350,7 +369,7 @@ TEST_F(AdaptivePipelineTest, ExcludedInputCannotReenterProtectedBeam) {
 // receiver 0 gets (4,0). Produces a rank-2 covariance so that the mean of
 // non-RFI eigenvalues λ̄ > 0, making shrink != null.
 std::complex<int8_t> rank2_sample(size_t /*ch*/, size_t /*fpga*/, int /*pkt*/,
-                                   int time, int receiver, int /*pol*/) {
+                                  int time, int receiver, int /*pol*/) {
   if (time < AdaptiveConfig::NR_TIME_STEPS_PER_PACKET / 2)
     return {2, -2}; // all receivers, first half
   return (receiver == 0) ? std::complex<int8_t>{4, 0}
@@ -370,9 +389,8 @@ std::complex<int8_t> multimode_detect_sample(size_t, size_t, int, int time,
 
 template <typename Config> struct SampleDump {
   int8_t data[Config::NR_CHANNELS][Config::NR_POLARIZATIONS]
-            [Config::NR_RECEIVERS]
-            [Config::NR_PACKETS_FOR_CORRELATION *
-             Config::NR_TIME_STEPS_PER_PACKET][2];
+             [Config::NR_RECEIVERS][Config::NR_PACKETS_FOR_CORRELATION *
+                                    Config::NR_TIME_STEPS_PER_PACKET][2];
 };
 
 template <typename Config>
@@ -383,12 +401,12 @@ SampleDump<Config> make_sample_dump(
   for (size_t c = 0; c < Config::NR_CHANNELS; ++c)
     for (size_t p = 0; p < Config::NR_POLARIZATIONS; ++p)
       for (size_t r = 0; r < Config::NR_RECEIVERS; ++r)
-        for (size_t t = 0;
-             t < Config::NR_PACKETS_FOR_CORRELATION *
-                     Config::NR_TIME_STEPS_PER_PACKET;
+        for (size_t t = 0; t < Config::NR_PACKETS_FOR_CORRELATION *
+                                   Config::NR_TIME_STEPS_PER_PACKET;
              ++t) {
-          const auto sample = sample_fn(c, 0, 0, static_cast<int>(t),
-                                        static_cast<int>(r), static_cast<int>(p));
+          const auto sample =
+              sample_fn(c, 0, 0, static_cast<int>(t), static_cast<int>(r),
+                        static_cast<int>(p));
           samples.data[c][p][r][t][0] = sample.real();
           samples.data[c][p][r][t][1] = sample.imag();
         }
@@ -420,7 +438,7 @@ double rfi_beam_power_for_pol(const AdaptiveTestOutput<Config> &out, int pol) {
   double total = 0.0;
   for (size_t c = 0; c < Config::NR_CHANNELS; ++c)
     for (size_t t = 0; t < Config::NR_PACKETS_FOR_CORRELATION *
-                                Config::NR_TIME_STEPS_PER_PACKET;
+                               Config::NR_TIME_STEPS_PER_PACKET;
          ++t) {
       const auto &s = out.beam_data[0][c][pol][1][t];
       const float re = __half2float(s.real());
@@ -436,7 +454,8 @@ double rfi_beam_power_for_pol(const AdaptiveTestOutput<Config> &out, int pol) {
 struct AdaptiveRun {
   std::shared_ptr<AdaptiveTestOutput<AdaptiveConfig>> output;
   BeamWeightsT<AdaptiveConfig> weights;
-  std::unique_ptr<LambdaAdaptiveBeamformedSpectraPipeline<AdaptiveConfig>> pipeline;
+  std::unique_ptr<LambdaAdaptiveBeamformedSpectraPipeline<AdaptiveConfig>>
+      pipeline;
   std::unique_ptr<test_support::SyntheticPipelineRun<AdaptiveConfig>> driver;
 
   explicit AdaptiveRun(bool shrink, int K = 1, bool detect = false,
@@ -444,11 +463,13 @@ struct AdaptiveRun {
     output = std::make_shared<AdaptiveTestOutput<AdaptiveConfig>>();
     weights = test_support::make_unity_beam_weights<AdaptiveConfig>();
     std::unordered_map<int, int> eig_map{{0, K}};
-    pipeline = test_support::pipeline_factories::make_adaptive_beamformed_spectra_pipeline<AdaptiveConfig>(
-        /*num_buffers=*/3, &weights, eig_map, shrink, /*min_freq_channel=*/0,
-        detect, detection_delta);
-    driver = std::make_unique<test_support::SyntheticPipelineRun<AdaptiveConfig>>(
-        *pipeline, output);
+    pipeline = test_support::pipeline_factories::
+        make_adaptive_beamformed_spectra_pipeline<AdaptiveConfig>(
+            /*num_buffers=*/3, &weights, eig_map, shrink,
+            /*min_freq_channel=*/0, detect, detection_delta);
+    driver =
+        std::make_unique<test_support::SyntheticPipelineRun<AdaptiveConfig>>(
+            *pipeline, output);
   }
 
   void run_constant() {
@@ -489,15 +510,6 @@ TEST_F(AdaptivePipelineTest, NullingModePhysicalInvariants) {
   test_support::assert_all_finite(*r.output->fft_output, "fft_output");
 }
 
-// With K=0 (suppress nothing), the filter M = I and the adapted weights equal
-// the input weights; the RFI-mitigated beam must have non-zero power.
-TEST_F(AdaptivePipelineTest, NullingModeK0NoSuppression) {
-  AdaptiveRun r(/*shrink=*/false, /*K=*/0);
-  r.run_constant();
-  EXPECT_GT(rfi_beam_total_power(*r.output), 0.0)
-      << "K=0 should leave weights unchanged — RFI beam must have power";
-}
-
 // With K=0 (projection = I) both beams must be bit-identical at every element:
 // they use the same weights (adapted_weights = weights * I = weights) on the
 // same samples. This is the K=0 invariant and a direct regression test for the
@@ -506,9 +518,13 @@ TEST_F(AdaptivePipelineTest, NullingModeK0NoSuppression) {
 // refresh fired after construction but slot 0 was only initialised once), then
 // beam[0] would use a different set of weights than beam[1] and this test would
 // fail even under K=0.
-TEST_F(AdaptivePipelineTest, NullingModeK0OriginalAndMitigatedBeamsAreIdentical) {
+TEST_F(AdaptivePipelineTest,
+       NullingModeK0OriginalAndMitigatedBeamsAreIdentical) {
   AdaptiveRun r(/*shrink=*/false, /*K=*/0);
   r.run_constant();
+
+  EXPECT_GT(rfi_beam_total_power(*r.output), 0.0)
+      << "K=0 should leave weights unchanged and preserve signal power";
 
   const auto &beam = *r.output->beam_data;
   for (size_t c = 0; c < AdaptiveConfig::NR_CHANNELS; ++c)
@@ -555,7 +571,8 @@ TEST_F(AdaptivePipelineTest, NullingModePreservesTaggedBeamLayoutWhenKIsZero) {
          ++time) {
       const auto expected =
           expected_tagged_beam_value<AdaptiveConfig>(/*channel=*/0, pol, time);
-      for (int beam_idx = 0; beam_idx < 2 * static_cast<int>(AdaptiveConfig::NR_BEAMS);
+      for (int beam_idx = 0;
+           beam_idx < 2 * static_cast<int>(AdaptiveConfig::NR_BEAMS);
            ++beam_idx) {
         EXPECT_EQ(__half2float(beam[0][pol][beam_idx][time].real()),
                   expected.real())
@@ -570,13 +587,14 @@ TEST_F(AdaptivePipelineTest, NullingModePreservesTaggedBeamLayoutWhenKIsZero) {
   }
 }
 
-TEST_F(AdaptivePipelineTest, NullingModePreservesTaggedChannelLayoutWhenKIsZero) {
+TEST_F(AdaptivePipelineTest,
+       NullingModePreservesTaggedChannelLayoutWhenKIsZero) {
   using Config = MultiChannelAdaptiveConfig;
   auto output = std::make_shared<AdaptiveTestOutput<Config>>();
   auto weights = test_support::make_unity_beam_weights<Config>();
   std::unordered_map<int, int> eig_map{{0, 0}, {1, 0}};
-  auto pipeline =
-      test_support::pipeline_factories::make_adaptive_beamformed_spectra_pipeline<Config>(
+  auto pipeline = test_support::pipeline_factories::
+      make_adaptive_beamformed_spectra_pipeline<Config>(
           /*num_buffers=*/3, &weights, eig_map, /*shrink_eigenvalues=*/false);
   test_support::SyntheticPipelineRun<Config> driver(*pipeline, output);
   driver.run(tagged_single_receiver_sample<Config>,
@@ -587,12 +605,12 @@ TEST_F(AdaptivePipelineTest, NullingModePreservesTaggedChannelLayoutWhenKIsZero)
   for (int channel = 0; channel < static_cast<int>(Config::NR_CHANNELS);
        ++channel) {
     for (int pol = 0; pol < static_cast<int>(Config::NR_POLARIZATIONS); ++pol) {
-      for (int time = 0; time < static_cast<int>(Config::NR_TIME_STEPS_PER_PACKET);
-           ++time) {
+      for (int time = 0;
+           time < static_cast<int>(Config::NR_TIME_STEPS_PER_PACKET); ++time) {
         const auto expected =
             expected_tagged_beam_value<Config>(channel, pol, time);
-        for (int beam_idx = 0; beam_idx < 2 * static_cast<int>(Config::NR_BEAMS);
-             ++beam_idx) {
+        for (int beam_idx = 0;
+             beam_idx < 2 * static_cast<int>(Config::NR_BEAMS); ++beam_idx) {
           EXPECT_EQ(__half2float(beam[channel][pol][beam_idx][time].real()),
                     expected.real())
               << "channel-mapped beam real mismatch at channel=" << channel
@@ -607,7 +625,8 @@ TEST_F(AdaptivePipelineTest, NullingModePreservesTaggedChannelLayoutWhenKIsZero)
   }
 }
 
-TEST_F(AdaptivePipelineTest, NullingModeKeepsOriginalBeamAndZerosMitigatedBeam) {
+TEST_F(AdaptivePipelineTest,
+       NullingModeKeepsOriginalBeamAndZerosMitigatedBeam) {
   AdaptiveRun r(/*shrink=*/false, /*K=*/1);
   r.run_constant();
 
@@ -685,34 +704,36 @@ TEST_F(AdaptivePipelineTest, ShrinkingModeK0PreservesTaggedBeamLayout) {
   }
 }
 
-TEST_F(AdaptivePipelineTest, WritesAdaptiveBeamOutputToHDF5WithSameLogicalLayout) {
+TEST_F(AdaptivePipelineTest,
+       WritesAdaptiveBeamOutputToHDF5WithSameLogicalLayout) {
   using BeamOut = AdaptiveTestOutput<AdaptiveConfig>::BeamOut;
   using ArrivalsT = AdaptiveConfig::ArrivalsOutputType;
 
   AdaptiveRun reference(/*shrink=*/false, /*K=*/0);
-  reference.driver->run(tagged_single_receiver_sample<AdaptiveConfig>,
-                        [](size_t, size_t, int, int, int) -> int16_t {
-                          return 1;
-                        });
+  reference.driver->run(
+      tagged_single_receiver_sample<AdaptiveConfig>,
+      [](size_t, size_t, int, int, int) -> int16_t { return 1; });
   cudaDeviceSynchronize();
 
   const std::string filename = make_temp_hdf5_file();
   {
     HighFive::File file(filename, HighFive::File::Truncate);
-    auto beam_writer = std::make_unique<HDF5BeamWriter<BeamOut, ArrivalsT>>(file);
-    auto output = std::make_shared<
-        BufferedOutput<AdaptiveConfig, typename AdaptiveConfig::FFTOutputType,
-                       typename AdaptiveConfig::EigenvalueOutputType,
-                       typename AdaptiveConfig::EigenvectorOutputType, BeamOut>>(
+    auto beam_writer =
+        std::make_unique<HDF5BeamWriter<BeamOut, ArrivalsT>>(file);
+    auto output = std::make_shared<BufferedOutput<
+        AdaptiveConfig, typename AdaptiveConfig::FFTOutputType,
+        typename AdaptiveConfig::EigenvalueOutputType,
+        typename AdaptiveConfig::EigenvectorOutputType, BeamOut>>(
         std::move(beam_writer), nullptr, nullptr, nullptr);
     output->start_writer_loop();
 
     auto weights = test_support::make_unity_beam_weights<AdaptiveConfig>();
     std::unordered_map<int, int> eig_map{{0, 0}};
-    auto pipeline =
-        test_support::pipeline_factories::make_adaptive_beamformed_spectra_pipeline<AdaptiveConfig>(
+    auto pipeline = test_support::pipeline_factories::
+        make_adaptive_beamformed_spectra_pipeline<AdaptiveConfig>(
             /*num_buffers=*/3, &weights, eig_map, /*shrink_eigenvalues=*/false);
-    test_support::SyntheticPipelineRun<AdaptiveConfig> driver(*pipeline, output);
+    test_support::SyntheticPipelineRun<AdaptiveConfig> driver(*pipeline,
+                                                              output);
     driver.run(tagged_single_receiver_sample<AdaptiveConfig>,
                [](size_t, size_t, int, int, int) -> int16_t { return 1; });
     cudaDeviceSynchronize();
@@ -730,8 +751,7 @@ TEST_F(AdaptivePipelineTest, WritesAdaptiveBeamOutputToHDF5WithSameLogicalLayout
                          AdaptiveConfig::NR_TIME_STEPS_PER_PACKET);
   EXPECT_EQ(dims[5], 2u);
 
-  std::vector<uint16_t> stored_bits(
-      sizeof(BeamOut) / sizeof(uint16_t));
+  std::vector<uint16_t> stored_bits(sizeof(BeamOut) / sizeof(uint16_t));
   beam_ds.read_raw(stored_bits.data());
   EXPECT_EQ(stored_bits, beam_bits(*reference.output->beam_data));
 }
@@ -745,7 +765,8 @@ TEST_F(AdaptivePipelineTest, ShrinkingWithRankOneInputMatchesNulling) {
   const double power = rfi_beam_total_power(*r_shrink.output);
   EXPECT_LT(power, 1.0)
       << "Shrink K=1 + rank-1 input: λ̄=0 → scale=0 → should behave like "
-         "nulling (power=" << power << ")";
+         "nulling (power="
+      << power << ")";
 }
 
 // With rank-2 input, λ̄ = mean(λ_0, λ_1, λ_2) > 0 (at least λ_2 > 0), so
@@ -772,7 +793,8 @@ TEST_F(AdaptivePipelineTest, ShrinkingWithRankTwoInputDiffersFromNulling) {
 
   EXPECT_GT(shrink_power, null_power + 1e-6)
       << "Shrink mode should produce more power than null mode with rank-2 "
-         "input (null=" << null_power << ", shrink=" << shrink_power << ")";
+         "input (null="
+      << null_power << ", shrink=" << shrink_power << ")";
 }
 
 TEST_F(AdaptivePipelineTest, DetectionModeTracksPerPolarizationCounts) {
@@ -799,8 +821,7 @@ TEST_F(AdaptivePipelineTest, DetectionModeWritesParityFixtureToHDF5) {
   }
 
   const float detection_delta = 0.5f;
-  AdaptiveRun run(/*shrink=*/false, /*K=*/0, /*detect=*/true,
-                  detection_delta);
+  AdaptiveRun run(/*shrink=*/false, /*K=*/0, /*detect=*/true, detection_delta);
   auto sample_dump = make_sample_dump<AdaptiveConfig>(multimode_detect_sample);
   auto weight_dump = make_weight_dump<AdaptiveConfig>(run.weights);
   run.driver->run(multimode_detect_sample,
@@ -812,8 +833,7 @@ TEST_F(AdaptivePipelineTest, DetectionModeWritesParityFixtureToHDF5) {
     file.createAttribute<std::string>("adaptive_projection_mode", "null");
     file.createAttribute<std::string>("adaptive_detection_mode", "threshold");
     file.createAttribute<float>("adaptive_detection_delta", detection_delta);
-    file.createAttribute<std::string>("synthetic_case",
-                                      "rank2_pol0_zero_pol1");
+    file.createAttribute<std::string>("synthetic_case", "rank2_pol0_zero_pol1");
     auto eigenvalues_ds = file.createDataSet<float>(
         "eigenvalues", HighFive::DataSpace::From(*run.output->eigenvalues));
     eigenvalues_ds.write(*run.output->eigenvalues);
@@ -821,8 +841,8 @@ TEST_F(AdaptivePipelineTest, DetectionModeWritesParityFixtureToHDF5) {
     std::vector<size_t> eigenvector_dims = {
         AdaptiveConfig::NR_CHANNELS, AdaptiveConfig::NR_POLARIZATIONS,
         AdaptiveConfig::NR_RECEIVERS, AdaptiveConfig::NR_RECEIVERS, 2};
-    auto eigenvectors_ds =
-        file.createDataSet<float>("eigenvectors", HighFive::DataSpace(eigenvector_dims));
+    auto eigenvectors_ds = file.createDataSet<float>(
+        "eigenvectors", HighFive::DataSpace(eigenvector_dims));
     eigenvectors_ds.write_raw(
         reinterpret_cast<const float *>(run.output->eigenvectors));
 
@@ -837,9 +857,10 @@ TEST_F(AdaptivePipelineTest, DetectionModeWritesParityFixtureToHDF5) {
         AdaptiveConfig::NR_PACKETS_FOR_CORRELATION *
             AdaptiveConfig::NR_TIME_STEPS_PER_PACKET,
         2};
-    auto beam_ds =
-        file.createDataSet<uint16_t>("beam_data", HighFive::DataSpace(beam_dims));
-    beam_ds.write_raw(reinterpret_cast<const uint16_t *>(run.output->beam_data));
+    auto beam_ds = file.createDataSet<uint16_t>("beam_data",
+                                                HighFive::DataSpace(beam_dims));
+    beam_ds.write_raw(
+        reinterpret_cast<const uint16_t *>(run.output->beam_data));
     auto input_ds = file.createDataSet<int8_t>(
         "input_samples", HighFive::DataSpace::From(sample_dump.data));
     input_ds.write(sample_dump.data);
@@ -875,19 +896,17 @@ TEST_F(AdaptivePipelineTest, ScaleKernelScalesColumnsCorrectly) {
       for (int row = 0; row < N; ++row) {
         // column-major: element (row, col) at flat index col*N + row
         int idx = batch * N * N + col * N + row;
-        h_V[idx] = {static_cast<float>(col + 1),
-                    -static_cast<float>(row + 1)};
+        h_V[idx] = {static_cast<float>(col + 1), -static_cast<float>(row + 1)};
       }
   for (int b = 0; b < BATCHES; ++b)
     for (int k = 0; k < N; ++k)
       h_d[b * N + k] = (k + 1) * 0.5f;
 
-  // Allocate device buffers
   float2 *d_V = nullptr, *d_Vs = nullptr;
   float *d_d = nullptr;
-  CUDA_CHECK(cudaMalloc(&d_V,  sizeof(float2) * BATCHES * N * N));
+  CUDA_CHECK(cudaMalloc(&d_V, sizeof(float2) * BATCHES * N * N));
   CUDA_CHECK(cudaMalloc(&d_Vs, sizeof(float2) * BATCHES * N * N));
-  CUDA_CHECK(cudaMalloc(&d_d,  sizeof(float)  * BATCHES * N));
+  CUDA_CHECK(cudaMalloc(&d_d, sizeof(float) * BATCHES * N));
   CUDA_CHECK(cudaMemcpy(d_V, h_V.data(), sizeof(float2) * BATCHES * N * N,
                         cudaMemcpyHostToDevice));
   CUDA_CHECK(cudaMemcpy(d_d, h_d.data(), sizeof(float) * BATCHES * N,
@@ -909,11 +928,11 @@ TEST_F(AdaptivePipelineTest, ScaleKernelScalesColumnsCorrectly) {
         int idx = batch * N * N + col * N + row;
         float scale = h_d[batch * N + col];
         EXPECT_NEAR(h_Vs[idx].x, h_V[idx].x * scale, 1e-5f)
-            << "real part mismatch at batch=" << batch
-            << " col=" << col << " row=" << row;
+            << "real part mismatch at batch=" << batch << " col=" << col
+            << " row=" << row;
         EXPECT_NEAR(h_Vs[idx].y, h_V[idx].y * scale, 1e-5f)
-            << "imag part mismatch at batch=" << batch
-            << " col=" << col << " row=" << row;
+            << "imag part mismatch at batch=" << batch << " col=" << col
+            << " row=" << row;
       }
 }
 
@@ -927,7 +946,7 @@ TEST_F(AdaptivePipelineTest, ScaleKernelMultiBatchIndexingIsCorrect) {
 
   std::vector<float2> h_V(BATCHES * N * N);
   std::vector<float2> h_Vs(BATCHES * N * N, {0.0f, 0.0f});
-  std::vector<float>  h_d(BATCHES * N);
+  std::vector<float> h_d(BATCHES * N);
 
   // Give each batch a distinguishably different input and scale vector
   for (int batch = 0; batch < BATCHES; ++batch)
@@ -942,13 +961,13 @@ TEST_F(AdaptivePipelineTest, ScaleKernelMultiBatchIndexingIsCorrect) {
       h_d[b * N + k] = static_cast<float>(b + 1) * (k + 1) * 0.5f;
 
   float2 *d_V = nullptr, *d_Vs = nullptr;
-  float  *d_d = nullptr;
-  CUDA_CHECK(cudaMalloc(&d_V,  sizeof(float2) * BATCHES * N * N));
+  float *d_d = nullptr;
+  CUDA_CHECK(cudaMalloc(&d_V, sizeof(float2) * BATCHES * N * N));
   CUDA_CHECK(cudaMalloc(&d_Vs, sizeof(float2) * BATCHES * N * N));
-  CUDA_CHECK(cudaMalloc(&d_d,  sizeof(float)  * BATCHES * N));
+  CUDA_CHECK(cudaMalloc(&d_d, sizeof(float) * BATCHES * N));
   CUDA_CHECK(cudaMemcpy(d_V, h_V.data(), sizeof(float2) * BATCHES * N * N,
                         cudaMemcpyHostToDevice));
-  CUDA_CHECK(cudaMemcpy(d_d, h_d.data(), sizeof(float)  * BATCHES * N,
+  CUDA_CHECK(cudaMemcpy(d_d, h_d.data(), sizeof(float) * BATCHES * N,
                         cudaMemcpyHostToDevice));
 
   scaleEigenvectorColumns(d_V, d_Vs, d_d, N, BATCHES, /*stream=*/nullptr);
@@ -966,11 +985,11 @@ TEST_F(AdaptivePipelineTest, ScaleKernelMultiBatchIndexingIsCorrect) {
         int idx = batch * N * N + col * N + row;
         float scale = h_d[batch * N + col];
         EXPECT_NEAR(h_Vs[idx].x, h_V[idx].x * scale, 1e-5f)
-            << "real mismatch at batch=" << batch
-            << " col=" << col << " row=" << row;
+            << "real mismatch at batch=" << batch << " col=" << col
+            << " row=" << row;
         EXPECT_NEAR(h_Vs[idx].y, h_V[idx].y * scale, 1e-5f)
-            << "imag mismatch at batch=" << batch
-            << " col=" << col << " row=" << row;
+            << "imag mismatch at batch=" << batch << " col=" << col
+            << " row=" << row;
       }
 }
 
@@ -1027,7 +1046,7 @@ TEST_F(AdaptivePipelineTest, DiagonalWhitenProducesUnitDiagonal) {
   }
 
   float2 *d_V = nullptr;
-  float  *d_sqrt_diag = nullptr;
+  float *d_sqrt_diag = nullptr;
   CUDA_CHECK(cudaMalloc(&d_V, sizeof(float2) * BATCHES * N * N));
   CUDA_CHECK(cudaMalloc(&d_sqrt_diag, sizeof(float) * BATCHES * N));
   CUDA_CHECK(cudaMemcpy(d_V, h_V.data(), sizeof(float2) * BATCHES * N * N,
@@ -1063,23 +1082,23 @@ TEST_F(AdaptivePipelineTest, DiagonalWhitenNormalizesOffDiagonal) {
   //      [6+2i, 2+0i, 16]]   (stored column-major)
   const float diag[3] = {9.0f, 4.0f, 16.0f};
   std::vector<float2> h_V(N * N, {0.0f, 0.0f});
-  h_V[0*N+0] = {9,   0};   // (0,0)
-  h_V[1*N+0] = {3,  -1};   // (0,1) col=1, row=0
-  h_V[2*N+0] = {6,  -2};   // (0,2) wait, this is col=2, row=0? No: col*N+row
+  h_V[0 * N + 0] = {9, 0};  // (0,0)
+  h_V[1 * N + 0] = {3, -1}; // (0,1) col=1, row=0
+  h_V[2 * N + 0] = {6, -2}; // (0,2) wait, this is col=2, row=0? No: col*N+row
   // col-major: element (row,col) at col*N+row
   // Let me redo:
-  h_V[0*N+0] = {9,   0};  // (row=0,col=0)
-  h_V[0*N+1] = {3,  +1};  // (row=1,col=0): lower triangle
-  h_V[0*N+2] = {6,  +2};  // (row=2,col=0): lower triangle
-  h_V[1*N+0] = {3,  -1};  // (row=0,col=1): upper triangle
-  h_V[1*N+1] = {4,   0};  // (row=1,col=1)
-  h_V[1*N+2] = {2,   0};  // (row=2,col=1): lower triangle
-  h_V[2*N+0] = {6,  -2};  // (row=0,col=2): upper triangle
-  h_V[2*N+1] = {2,   0};  // (row=1,col=2): upper triangle
-  h_V[2*N+2] = {16,  0};  // (row=2,col=2)
+  h_V[0 * N + 0] = {9, 0};  // (row=0,col=0)
+  h_V[0 * N + 1] = {3, +1}; // (row=1,col=0): lower triangle
+  h_V[0 * N + 2] = {6, +2}; // (row=2,col=0): lower triangle
+  h_V[1 * N + 0] = {3, -1}; // (row=0,col=1): upper triangle
+  h_V[1 * N + 1] = {4, 0};  // (row=1,col=1)
+  h_V[1 * N + 2] = {2, 0};  // (row=2,col=1): lower triangle
+  h_V[2 * N + 0] = {6, -2}; // (row=0,col=2): upper triangle
+  h_V[2 * N + 1] = {2, 0};  // (row=1,col=2): upper triangle
+  h_V[2 * N + 2] = {16, 0}; // (row=2,col=2)
 
   float2 *d_V = nullptr;
-  float  *d_sqrt_diag = nullptr;
+  float *d_sqrt_diag = nullptr;
   CUDA_CHECK(cudaMalloc(&d_V, sizeof(float2) * N * N));
   CUDA_CHECK(cudaMalloc(&d_sqrt_diag, sizeof(float) * N));
   CUDA_CHECK(cudaMemcpy(d_V, h_V.data(), sizeof(float2) * N * N,
@@ -1113,7 +1132,7 @@ TEST_F(AdaptivePipelineTest, DiagonalWhitenHandlesZeroDiagonalSafely) {
 
   std::vector<float2> h_V(N * N, {0.0f, 0.0f});
   float2 *d_V = nullptr;
-  float  *d_sqrt_diag = nullptr;
+  float *d_sqrt_diag = nullptr;
   CUDA_CHECK(cudaMalloc(&d_V, sizeof(float2) * N * N));
   CUDA_CHECK(cudaMalloc(&d_sqrt_diag, sizeof(float) * N));
   CUDA_CHECK(cudaMemcpy(d_V, h_V.data(), sizeof(float2) * N * N,
@@ -1123,7 +1142,7 @@ TEST_F(AdaptivePipelineTest, DiagonalWhitenHandlesZeroDiagonalSafely) {
   CUDA_CHECK(cudaDeviceSynchronize());
 
   std::vector<float2> h_C(N * N);
-  std::vector<float>  h_sqrt(N);
+  std::vector<float> h_sqrt(N);
   CUDA_CHECK(cudaMemcpy(h_C.data(), d_V, sizeof(float2) * N * N,
                         cudaMemcpyDeviceToHost));
   CUDA_CHECK(cudaMemcpy(h_sqrt.data(), d_sqrt_diag, sizeof(float) * N,
@@ -1132,10 +1151,13 @@ TEST_F(AdaptivePipelineTest, DiagonalWhitenHandlesZeroDiagonalSafely) {
   cudaFree(d_sqrt_diag);
 
   for (int i = 0; i < N; ++i)
-    EXPECT_TRUE(std::isfinite(h_sqrt[i])) << "sqrt_diag[" << i << "] is not finite";
+    EXPECT_TRUE(std::isfinite(h_sqrt[i]))
+        << "sqrt_diag[" << i << "] is not finite";
   for (int i = 0; i < N * N; ++i) {
-    EXPECT_TRUE(std::isfinite(h_C[i].x)) << "whitened re[" << i << "] is NaN/Inf";
-    EXPECT_TRUE(std::isfinite(h_C[i].y)) << "whitened im[" << i << "] is NaN/Inf";
+    EXPECT_TRUE(std::isfinite(h_C[i].x))
+        << "whitened re[" << i << "] is NaN/Inf";
+    EXPECT_TRUE(std::isfinite(h_C[i].y))
+        << "whitened im[" << i << "] is NaN/Inf";
   }
 }
 
@@ -1148,7 +1170,8 @@ TEST_F(AdaptivePipelineTest, UnwhitenEigenvectorsProducesUnitNormColumns) {
   constexpr int N = 4;
   constexpr int BATCHES = 2;
 
-  // Arbitrary eigenvector matrix (columns need not be unit norm before the call).
+  // Arbitrary eigenvector matrix (columns need not be unit norm before the
+  // call).
   std::vector<float2> h_V(BATCHES * N * N);
   for (int b = 0; b < BATCHES; ++b)
     for (int col = 0; col < N; ++col)
@@ -1164,7 +1187,7 @@ TEST_F(AdaptivePipelineTest, UnwhitenEigenvectorsProducesUnitNormColumns) {
       h_sqrt_diag[b * N + k] = static_cast<float>(b + 1) * (k + 1) * 0.5f;
 
   float2 *d_V = nullptr;
-  float  *d_sqrt_diag = nullptr;
+  float *d_sqrt_diag = nullptr;
   CUDA_CHECK(cudaMalloc(&d_V, sizeof(float2) * BATCHES * N * N));
   CUDA_CHECK(cudaMalloc(&d_sqrt_diag, sizeof(float) * BATCHES * N));
   CUDA_CHECK(cudaMemcpy(d_V, h_V.data(), sizeof(float2) * BATCHES * N * N,
@@ -1206,12 +1229,12 @@ TEST_F(AdaptivePipelineTest, UnwhitenEigenvectorsIsNopForUniformDiagonal) {
   for (int col = 0; col < N; ++col)
     for (int row = 0; row < N; ++row)
       h_V[col * N + row] = {static_cast<float>(col + 1),
-                             static_cast<float>(-(row + 1))};
+                            static_cast<float>(-(row + 1))};
 
   std::vector<float> h_sqrt_diag(N, uniform_scale);
 
   float2 *d_V = nullptr;
-  float  *d_sqrt_diag = nullptr;
+  float *d_sqrt_diag = nullptr;
   CUDA_CHECK(cudaMalloc(&d_V, sizeof(float2) * N * N));
   CUDA_CHECK(cudaMalloc(&d_sqrt_diag, sizeof(float) * N));
   CUDA_CHECK(cudaMemcpy(d_V, h_V.data(), sizeof(float2) * N * N,
@@ -1249,22 +1272,25 @@ TEST_F(AdaptivePipelineTest, UnwhitenEigenvectorsIsNopForUniformDiagonal) {
 
 } // namespace
 
-class AdaptiveArrivalOrderingOutput : public AdaptiveTestOutput<AdaptiveConfig> {
+class AdaptiveArrivalOrderingOutput
+    : public AdaptiveTestOutput<AdaptiveConfig> {
 public:
   void *get_arrivals_data_landing_pointer(size_t block) override {
     EXPECT_EQ(cudaDeviceSynchronize(), cudaSuccess);
-    return AdaptiveTestOutput<AdaptiveConfig>::get_arrivals_data_landing_pointer(block);
+    return AdaptiveTestOutput<
+        AdaptiveConfig>::get_arrivals_data_landing_pointer(block);
   }
 };
 
 TEST_F(AdaptivePipelineTest, PreservesArrivalFlagsBeforeRelease) {
   auto output = std::make_shared<AdaptiveArrivalOrderingOutput>();
   auto weights = test_support::make_unity_beam_weights<AdaptiveConfig>();
-  auto pipeline = test_support::pipeline_factories::make_adaptive_beamformed_spectra_pipeline<AdaptiveConfig>(1, &weights);
+  auto pipeline = test_support::pipeline_factories::
+      make_adaptive_beamformed_spectra_pipeline<AdaptiveConfig>(1, &weights);
   test_support::SyntheticPipelineRun<AdaptiveConfig> driver(*pipeline, output);
-  driver.run(
-      [](size_t, size_t, int, int, int, int) { return std::complex<int8_t>(2, -2); },
-      [](size_t, size_t, int, int, int) { return int16_t{1}; });
+  driver.run([](size_t, size_t, int, int, int,
+                int) { return std::complex<int8_t>(2, -2); },
+             [](size_t, size_t, int, int, int) { return int16_t{1}; });
   const auto *flags = reinterpret_cast<const bool *>(output->arrivals);
   for (size_t i = 0; i < sizeof(*output->arrivals) / sizeof(bool); ++i)
     EXPECT_TRUE(flags[i]) << "arrival slot " << i;

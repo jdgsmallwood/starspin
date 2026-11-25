@@ -14,12 +14,26 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-          cache-dependency-path: requirements-test.txt
+          cache-dependency-path: |
+            requirements-test.txt
+            requirements-dev.txt
+            requirements-viewer.txt
       - run: sudo apt-get update && sudo apt-get install -y g++ libhiredis-dev nlohmann-json3-dev
-      - run: python -m pip install -r requirements-test.txt
+      - run: python -m pip install -r requirements-dev.txt -r requirements-viewer.txt
+      - name: Check Python formatting
+        run: git ls-files -z '*.py' ':!:extern/*' | xargs -0 python -m black --check
+      - name: Lint Python
+        run: git ls-files -z '*.py' ':!:extern/*' | xargs -0 python -m pyflakes
       - run: python -m pytest -q -ra tests
         env:
           SPATIAL_REQUIRE_MONITOR_TESTS: "1"
+  native-format:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y clang-format-14
+      - name: Check C, C++ and CUDA formatting
+        run: git ls-files -z '*.c' '*.h' '*.cpp' '*.hpp' '*.cu' '*.cuh' ':!:extern/*' | xargs -0 clang-format-14 --dry-run --Werror
   difx-compatibility:
     runs-on: ubuntu-24.04
     steps:

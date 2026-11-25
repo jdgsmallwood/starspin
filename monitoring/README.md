@@ -185,11 +185,11 @@ against the dedicated test stack; it expects the synthetic monitor fixture.
 The numerical correlator replay reuses the existing public CODIF fixture:
 
 ```sh
-python3 scripts/review_starspin.py --binary build/apps/starspin_1_8 \
+python3 tests/tools/review_starspin.py --binary build/apps/starspin_1_8 \
   --output-dir build/monitor-off
-python3 scripts/review_starspin.py --binary build/apps/starspin_1_8 \
+python3 tests/tools/review_starspin.py --binary build/apps/starspin_1_8 \
   --output-dir build/monitor-on --monitor
-python3 scripts/review_starspin.py --binary build/apps/starspin_1_8 \
+python3 tests/tools/review_starspin.py --binary build/apps/starspin_1_8 \
   --output-dir build/monitor-absent --monitor --monitor-port 6399
 ```
 

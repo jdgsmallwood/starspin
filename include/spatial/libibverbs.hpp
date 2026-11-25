@@ -81,7 +81,8 @@ inline void ibname_to_ethname(const char *ibname, char *ethname) {
   closedir(dir);
 }
 
-inline void get_interface_ip(const char *interface_name, struct sockaddr_in *addr) {
+inline void get_interface_ip(const char *interface_name,
+                             struct sockaddr_in *addr) {
   struct ifaddrs *ifaddr;
   if (getifaddrs(&ifaddr) == -1) {
     std::cerr << "Failed to get network interfaces: " << strerror(errno)
@@ -90,7 +91,8 @@ inline void get_interface_ip(const char *interface_name, struct sockaddr_in *add
   }
 
   for (struct ifaddrs *ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next) {
-    if (ifa->ifa_addr == nullptr || strcmp(ifa->ifa_name, interface_name) != 0) {
+    if (ifa->ifa_addr == nullptr ||
+        strcmp(ifa->ifa_name, interface_name) != 0) {
       continue;
     }
     if (ifa->ifa_addr->sa_family == AF_INET) {
@@ -102,21 +104,24 @@ inline void get_interface_ip(const char *interface_name, struct sockaddr_in *add
     }
   }
 
-  std::cerr << "No IPv4 address found for interface: " << interface_name << std::endl;
+  std::cerr << "No IPv4 address found for interface: " << interface_name
+            << std::endl;
   freeifaddrs(ifaddr);
   addr = nullptr;
 }
 
 inline struct ibv_flow *create_udp_flow(ibv_qp *qp, uint16_t udp_dport,
                                         uint32_t src_ip = 0) {
-  size_t flow_size = sizeof(struct ibv_flow_attr) + sizeof(struct ibv_flow_spec_eth) +
-                     sizeof(struct ibv_flow_spec_ipv4) +
-                     sizeof(struct ibv_flow_spec_tcp_udp);
+  size_t flow_size =
+      sizeof(struct ibv_flow_attr) + sizeof(struct ibv_flow_spec_eth) +
+      sizeof(struct ibv_flow_spec_ipv4) + sizeof(struct ibv_flow_spec_tcp_udp);
   void *flow_mem = calloc(1, flow_size);
 
   struct ibv_flow_attr *flow_attr = (struct ibv_flow_attr *)flow_mem;
-  struct ibv_flow_spec_eth *eth_spec = (struct ibv_flow_spec_eth *)(flow_attr + 1);
-  struct ibv_flow_spec_ipv4 *ipv4_spec = (struct ibv_flow_spec_ipv4 *)(eth_spec + 1);
+  struct ibv_flow_spec_eth *eth_spec =
+      (struct ibv_flow_spec_eth *)(flow_attr + 1);
+  struct ibv_flow_spec_ipv4 *ipv4_spec =
+      (struct ibv_flow_spec_ipv4 *)(eth_spec + 1);
   struct ibv_flow_spec_tcp_udp *udp_spec =
       (struct ibv_flow_spec_tcp_udp *)(ipv4_spec + 1);
 
@@ -153,8 +158,8 @@ inline struct ibv_flow *create_udp_flow(ibv_qp *qp, uint16_t udp_dport,
 
   struct ibv_flow *flow = ibv_create_flow(qp, flow_attr);
   if (!flow) {
-    std::cerr << "Failed to create flow: " << strerror(errno) << " (errno: " << errno
-              << ")" << std::endl;
+    std::cerr << "Failed to create flow: " << strerror(errno)
+              << " (errno: " << errno << ")" << std::endl;
     free(flow_mem);
     return nullptr;
   }
@@ -176,8 +181,8 @@ inline ibv_qp *init_qp(ibv_context *context, ibv_pd *pd, ibv_cq *cq,
 
   ibv_qp *qp = ibv_create_qp(pd, &qp_init_attr);
   if (!qp) {
-    std::cerr << "Failed to create QP: " << strerror(errno) << " (errno: " << errno
-              << ")" << std::endl;
+    std::cerr << "Failed to create QP: " << strerror(errno)
+              << " (errno: " << errno << ")" << std::endl;
     exit(1);
   }
 
@@ -221,7 +226,8 @@ inline void print_device_list() {
     const char *ibname = ibv_get_device_name(device_list[i]);
     char ethname[256] = {};
     ibname_to_ethname(ibname, ethname);
-    std::cout << "Device " << i << ": " << ibname << " " << ethname << std::endl;
+    std::cout << "Device " << i << ": " << ibname << " " << ethname
+              << std::endl;
   }
   ibv_free_device_list(device_list);
 }
@@ -267,10 +273,12 @@ inline QpSetup setup_qp(const std::string &ifname, int port, int num_frames,
   QpSetup s;
   s.ctx = ibv_open_device(dev);
   ibv_free_device_list(device_list);
-  if (!s.ctx) throw std::runtime_error("ibv_open_device failed for " + ifname);
+  if (!s.ctx)
+    throw std::runtime_error("ibv_open_device failed for " + ifname);
 
   s.pd = ibv_alloc_pd(s.ctx);
-  if (!s.pd) throw std::runtime_error("ibv_alloc_pd failed for " + ifname);
+  if (!s.pd)
+    throw std::runtime_error("ibv_alloc_pd failed for " + ifname);
 
   // CQ depth is deliberately larger than the WR count (num_frames): if
   // completions arrive faster than the polling thread drains them -- e.g. a
@@ -284,30 +292,38 @@ inline QpSetup setup_qp(const std::string &ifname, int port, int num_frames,
   // packet count early in every run, unaffected by fixes to the downstream
   // WR-repost logic.
   s.cq = ibv_create_cq(s.ctx, num_frames * 4, nullptr, nullptr, 0);
-  if (!s.cq) throw std::runtime_error("ibv_create_cq failed for " + ifname);
+  if (!s.cq)
+    throw std::runtime_error("ibv_create_cq failed for " + ifname);
 
-  s.qp = init_qp(s.ctx, s.pd, s.cq, static_cast<uint32_t>(num_frames), max_recv_sge);
+  s.qp = init_qp(s.ctx, s.pd, s.cq, static_cast<uint32_t>(num_frames),
+                 max_recv_sge);
 
   if (create_flow) {
     s.flow = create_udp_flow(s.qp, static_cast<uint16_t>(port));
-    if (!s.flow) throw std::runtime_error("create_udp_flow failed for " + ifname);
+    if (!s.flow)
+      throw std::runtime_error("create_udp_flow failed for " + ifname);
   }
 
   return s;
 }
 
 inline void stop_qp(QpSetup &s) {
-  if (s.flow) ibv_destroy_flow(s.flow);
-  if (s.qp) ibv_destroy_qp(s.qp);
+  if (s.flow)
+    ibv_destroy_flow(s.flow);
+  if (s.qp)
+    ibv_destroy_qp(s.qp);
   s.flow = nullptr;
   s.qp = nullptr;
 }
 
 inline void teardown_qp(QpSetup &s) {
   stop_qp(s);
-  if (s.cq) ibv_destroy_cq(s.cq);
-  if (s.pd) ibv_dealloc_pd(s.pd);
-  if (s.ctx) ibv_close_device(s.ctx);
+  if (s.cq)
+    ibv_destroy_cq(s.cq);
+  if (s.pd)
+    ibv_dealloc_pd(s.pd);
+  if (s.ctx)
+    ibv_close_device(s.ctx);
 }
 
 } // namespace libibverbs_detail
@@ -365,7 +381,8 @@ public:
         nr_threads_(nr_threads) {
     (void)buffer_size;
 
-    auto s = libibverbs_detail::setup_qp(ifname_, port_, num_frames, /*max_recv_sge=*/2);
+    auto s = libibverbs_detail::setup_qp(ifname_, port_, num_frames,
+                                         /*max_recv_sge=*/2);
     ctx_ = s.ctx;
     pd_ = s.pd;
     cq_ = s.cq;
@@ -405,34 +422,43 @@ public:
   // with the ring slots themselves. This is called after state construction,
   // because the ring does not exist when the capture object is created.
   void arm_zero_copy(ProcessorStateBase &state) override {
-    if (zero_copy_) return;
+    if (zero_copy_)
+      return;
     void *base = state.packet_ring_base_for_thread(thread_id_);
     const size_t bytes = state.packet_ring_bytes_for_thread(thread_id_);
     const size_t stride = state.packet_ring_slot_stride();
     const size_t offset = state.packet_ring_slot_offset();
-    if (!base || bytes == 0 || stride == 0 || state.packet_ring_slot_count() == 0)
-      throw std::runtime_error("ibverbs zero-copy requires a ProcessorState packet ring");
+    if (!base || bytes == 0 || stride == 0 ||
+        state.packet_ring_slot_count() == 0)
+      throw std::runtime_error(
+          "ibverbs zero-copy requires a ProcessorState packet ring");
     if (state.slot_data_capacity() < 64)
-      throw std::runtime_error("ibverbs zero-copy packet ring slot is too small");
+      throw std::runtime_error(
+          "ibverbs zero-copy packet ring slot is too small");
 
     ring_mr_ = ibv_reg_mr(pd_, base, bytes, IBV_ACCESS_LOCAL_WRITE);
     if (!ring_mr_)
-      throw std::runtime_error("ibv_reg_mr failed for the ProcessorState packet ring");
+      throw std::runtime_error(
+          "ibv_reg_mr failed for the ProcessorState packet ring");
 
     direct_slot_bytes_ = state.slot_data_capacity();
     const size_t slots_per_thread =
         state.packet_ring_slot_count() /
         static_cast<size_t>(std::max(1, nr_threads_));
-    active_frames_ = static_cast<int>(std::min<size_t>(num_frames, slots_per_thread));
+    active_frames_ =
+        static_cast<int>(std::min<size_t>(num_frames, slots_per_thread));
     if (active_frames_ <= 0)
-      throw std::runtime_error("packet ring has no slots for this ibverbs capture thread");
+      throw std::runtime_error(
+          "packet ring has no slots for this ibverbs capture thread");
 
-    header_ring_zc_.assign(static_cast<size_t>(active_frames_) * kHeaderBytes, 0);
-    header_ring_zc_mr_ = ibv_reg_mr(pd_, header_ring_zc_.data(),
-                                    header_ring_zc_.size(),
-                                    IBV_ACCESS_LOCAL_WRITE);
+    header_ring_zc_.assign(static_cast<size_t>(active_frames_) * kHeaderBytes,
+                           0);
+    header_ring_zc_mr_ =
+        ibv_reg_mr(pd_, header_ring_zc_.data(), header_ring_zc_.size(),
+                   IBV_ACCESS_LOCAL_WRITE);
     if (!header_ring_zc_mr_)
-      throw std::runtime_error("ibv_reg_mr failed for the zero-copy header ring");
+      throw std::runtime_error(
+          "ibv_reg_mr failed for the zero-copy header ring");
 
     frame_slot_indices_.resize(active_frames_);
     frame_slot_ptrs_.resize(active_frames_);
@@ -445,15 +471,17 @@ public:
         thread_id_, next_linear_, active_frames_, ptrs.data(),
         frame_slot_indices_.data());
     if (reserved != active_frames_) {
-      throw std::runtime_error("could not reserve initial ibverbs zero-copy ring slots");
+      throw std::runtime_error(
+          "could not reserve initial ibverbs zero-copy ring slots");
     }
     for (int i = 0; i < active_frames_; ++i) {
       frame_slot_ptrs_[i] = ptrs[i];
       post_direct_recv(i, ptrs[i]);
     }
     zero_copy_ = true;
-    INFO_LOG("ibverbs zero-copy ring capture armed on {} ({} frames, {} bytes/slot)",
-             ifname_, num_frames, direct_slot_bytes_);
+    INFO_LOG(
+        "ibverbs zero-copy ring capture armed on {} ({} frames, {} bytes/slot)",
+        ifname_, num_frames, direct_slot_bytes_);
   }
 
   // Busy-poll the CQ and copy each completed frame into the shared CPU ring
@@ -478,10 +506,11 @@ public:
         CPU_ZERO(&cs);
         CPU_SET(cpu, &cs);
         if (pthread_setaffinity_np(pthread_self(), sizeof(cs), &cs) == 0)
-          INFO_LOG("ibverbs capture thread {} pinned to CPU {}", thread_id_, cpu);
+          INFO_LOG("ibverbs capture thread {} pinned to CPU {}", thread_id_,
+                   cpu);
         else
           INFO_LOG("ibverbs capture thread {}: failed to pin to CPU {}",
-                    thread_id_, cpu);
+                   thread_id_, cpu);
       }
     }
     if (!zero_copy_) {
@@ -534,7 +563,8 @@ public:
 #endif
       if (n == 0) {
 #ifdef SPATIAL_DIAGNOSTICS
-        if (verbose_diagnostics) ++empty_polls;
+        if (verbose_diagnostics)
+          ++empty_polls;
 #endif
         continue;
       }
@@ -549,16 +579,19 @@ public:
         break;
       }
 #ifdef SPATIAL_INGEST_TRACE
-      const uint64_t trace_batch_start = state.ingest_trace.enabled()
-          ? spatial::IngestTrace::now_ns() : 0;
-      if (trace_previous_batch_end && trace_batch_start - trace_previous_batch_end >= 100000)
-        state.ingest_trace.record(5 + thread_id_, spatial::IngestTrace::ReceiveProgressGap,
-                                  trace_previous_batch_end, trace_batch_start, n);
+      const uint64_t trace_batch_start =
+          state.ingest_trace.enabled() ? spatial::IngestTrace::now_ns() : 0;
+      if (trace_previous_batch_end &&
+          trace_batch_start - trace_previous_batch_end >= 100000)
+        state.ingest_trace.record(
+            5 + thread_id_, spatial::IngestTrace::ReceiveProgressGap,
+            trace_previous_batch_end, trace_batch_start, n);
 #endif
 
       std::unique_lock<std::mutex> legacy_lock(state.producer_mutex,
-                                                std::defer_lock);
-      if (!zero_copy_) legacy_lock.lock();
+                                               std::defer_lock);
+      if (!zero_copy_)
+        legacy_lock.lock();
       // Retire every completion already removed from the CQ before any
       // replacement reservation is allowed to wait for ring space. Otherwise
       // a mid-batch wait can strand later completions that the consumer needs
@@ -598,7 +631,7 @@ public:
         // on the KernelSocket path. Zero-copy's header landed separately in
         // header_ring_zc_[jframe] (not at `frame`, which is payload-only);
         // the legacy path's single SGE still has the full frame at `frame`.
-        struct sockaddr_in addr{};
+        struct sockaddr_in addr {};
         addr.sin_family = AF_INET;
         if (zero_copy_) {
           const uint8_t *hdr = header_ring_zc_.data() +
@@ -638,8 +671,8 @@ public:
             std::chrono::steady_clock::now() + std::chrono::seconds(3);
         while (state.running.load(std::memory_order_acquire)) {
           if (state.reserve_write_batch_strided(thread_id_, next_linear_, 1,
-                                                 &replacement,
-                                                 &replacement_index) == 1)
+                                                &replacement,
+                                                &replacement_index) == 1)
             break;
           if (std::chrono::steady_clock::now() > retry_deadline) {
             std::cerr << "TIMEOUT ibverbs " << ifname_ << " thread "
@@ -664,8 +697,9 @@ public:
       if (trace_batch_start) {
         trace_previous_batch_end = spatial::IngestTrace::now_ns();
         if (trace_previous_batch_end - trace_batch_start >= 100000)
-          state.ingest_trace.record(5 + thread_id_, spatial::IngestTrace::ReceiveBatch,
-                                    trace_batch_start, trace_previous_batch_end, n);
+          state.ingest_trace.record(
+              5 + thread_id_, spatial::IngestTrace::ReceiveBatch,
+              trace_batch_start, trace_previous_batch_end, n);
       }
 #endif
     }
@@ -771,18 +805,19 @@ private:
 // packet's destination can't be predicted before it arrives: every packet
 // lands in a generic double-buffered landing pool, then gets relocated by a
 // CUDA-graph-replayed scatter kernel once its header reveals where it
-// actually belongs. Validated in apps/bench_gpu.cu's --relocation-check
-// (32 channels/4 FPGA, real LambdaGPUPipeline as the concurrent workload):
-// see the plan's Phase 0 RESULT note.
+// actually belongs. Validated in benchmarks/native/bench_gpu.cu's
+// --relocation-check (32 channels/4 FPGA, real LambdaGPUPipeline as the
+// concurrent workload): see the plan's Phase 0 RESULT note.
 // gpudirect_relocate_kernel is defined in spatial/gpudirect_relocate.cuh
 // (included above), shared with tests/test_gpudirect_scatter.cu.
 
 class LibibverbsGpuDirectPacketCapture : public PacketInput {
 public:
-  static constexpr int POLL_BATCH = 64;      // packets per landing-pool half
-  static constexpr int NR_HALVES = 2;        // ping-ponged double buffer
+  static constexpr int POLL_BATCH = 64; // packets per landing-pool half
+  static constexpr int NR_HALVES = 2;   // ping-ponged double buffer
 
-  LibibverbsGpuDirectPacketCapture(std::string &ifname, int port, int buffer_size)
+  LibibverbsGpuDirectPacketCapture(std::string &ifname, int port,
+                                   int buffer_size)
       : ifname_(ifname), port_(port) {
     (void)buffer_size;
     auto s = libibverbs_detail::setup_qp(ifname_, port_,
@@ -799,10 +834,11 @@ public:
     const size_t nr_slots = static_cast<size_t>(POLL_BATCH) * NR_HALVES;
     CUDA_CHECK(cudaHostAlloc((void **)&header_ring_, nr_slots * TOTAL_HDR_SIZE,
                              cudaHostAllocDefault));
-    header_mr_ =
-        ibv_reg_mr(pd_, header_ring_, nr_slots * TOTAL_HDR_SIZE, IBV_ACCESS_LOCAL_WRITE);
+    header_mr_ = ibv_reg_mr(pd_, header_ring_, nr_slots * TOTAL_HDR_SIZE,
+                            IBV_ACCESS_LOCAL_WRITE);
     if (!header_mr_)
-      throw std::runtime_error("ibv_reg_mr (header ring) failed for " + ifname_);
+      throw std::runtime_error("ibv_reg_mr (header ring) failed for " +
+                               ifname_);
 
     // Mapped-pinned parallel src/dst pointer arrays the relocation kernel
     // reads directly -- host writes plain pointers each batch, no explicit
@@ -816,10 +852,14 @@ public:
                              sizeof(void *) * POLL_BATCH, cudaHostAllocMapped));
     CUDA_CHECK(cudaHostAlloc((void **)&dst_scales_host_,
                              sizeof(void *) * POLL_BATCH, cudaHostAllocMapped));
-    CUDA_CHECK(cudaHostGetDevicePointer((void **)&src_samples_dev_, src_samples_host_, 0));
-    CUDA_CHECK(cudaHostGetDevicePointer((void **)&dst_samples_dev_, dst_samples_host_, 0));
-    CUDA_CHECK(cudaHostGetDevicePointer((void **)&src_scales_dev_, src_scales_host_, 0));
-    CUDA_CHECK(cudaHostGetDevicePointer((void **)&dst_scales_dev_, dst_scales_host_, 0));
+    CUDA_CHECK(cudaHostGetDevicePointer((void **)&src_samples_dev_,
+                                        src_samples_host_, 0));
+    CUDA_CHECK(cudaHostGetDevicePointer((void **)&dst_samples_dev_,
+                                        dst_samples_host_, 0));
+    CUDA_CHECK(cudaHostGetDevicePointer((void **)&src_scales_dev_,
+                                        src_scales_host_, 0));
+    CUDA_CHECK(cudaHostGetDevicePointer((void **)&dst_scales_dev_,
+                                        dst_scales_host_, 0));
 
     INFO_LOG("libibverbs GPUDirect capture constructed on {} (udp port {}) -- "
              "call arm() once the pipeline's device buffers exist before "
@@ -830,27 +870,41 @@ public:
   ~LibibverbsGpuDirectPacketCapture() override {
     libibverbs_detail::QpSetup s{ctx_, pd_, cq_, qp_, flow_};
     libibverbs_detail::stop_qp(s);
-    if (header_mr_) ibv_dereg_mr(header_mr_);
-    if (samples_mr_) ibv_dereg_mr(samples_mr_);
-    if (scales_mr_) ibv_dereg_mr(scales_mr_);
+    if (header_mr_)
+      ibv_dereg_mr(header_mr_);
+    if (samples_mr_)
+      ibv_dereg_mr(samples_mr_);
+    if (scales_mr_)
+      ibv_dereg_mr(scales_mr_);
     libibverbs_detail::teardown_qp(s);
-    if (graph_exec_) cudaGraphExecDestroy(graph_exec_);
-    if (event_[0]) cudaEventDestroy(event_[0]);
-    if (event_[1]) cudaEventDestroy(event_[1]);
-    if (header_ring_) cudaFreeHost(header_ring_);
-    if (landing_samples_) cudaFree(landing_samples_);
-    if (landing_scales_) cudaFree(landing_scales_);
-    if (src_samples_host_) cudaFreeHost(src_samples_host_);
-    if (dst_samples_host_) cudaFreeHost(dst_samples_host_);
-    if (src_scales_host_) cudaFreeHost(src_scales_host_);
-    if (dst_scales_host_) cudaFreeHost(dst_scales_host_);
+    if (graph_exec_)
+      cudaGraphExecDestroy(graph_exec_);
+    if (event_[0])
+      cudaEventDestroy(event_[0]);
+    if (event_[1])
+      cudaEventDestroy(event_[1]);
+    if (header_ring_)
+      cudaFreeHost(header_ring_);
+    if (landing_samples_)
+      cudaFree(landing_samples_);
+    if (landing_scales_)
+      cudaFree(landing_scales_);
+    if (src_samples_host_)
+      cudaFreeHost(src_samples_host_);
+    if (dst_samples_host_)
+      cudaFreeHost(dst_samples_host_);
+    if (src_scales_host_)
+      cudaFreeHost(src_scales_host_);
+    if (dst_scales_host_)
+      cudaFreeHost(dst_scales_host_);
   }
 
   // Must be called exactly once, after `state`'s pipeline has GPU-resident
-  // landing buffers (GPUPipeline::gpu_landing_samples_ptr/gpu_landing_scales_ptr
-  // return non-null) -- i.e. after both the capture object and the pipeline
-  // exist, unlike LibibverbsPacketCapture's constructor-time setup. Registers
-  // the landing pool's device memory with ibverbs (requires nvidia-peermem /
+  // landing buffers
+  // (GPUPipeline::gpu_landing_samples_ptr/gpu_landing_scales_ptr return
+  // non-null) -- i.e. after both the capture object and the pipeline exist,
+  // unlike LibibverbsPacketCapture's constructor-time setup. Registers the
+  // landing pool's device memory with ibverbs (requires nvidia-peermem /
   // GPUDirect RDMA support in the running kernel -- environment prerequisite,
   // not something this code can satisfy), captures the relocation kernel into
   // a CUDA graph, and posts the first round of receive WRs.
@@ -875,8 +929,9 @@ public:
     // plan's "Open risks" #1/#2. On a non-GPUDirect-capable host this call is
     // expected to fail; there is no software fallback here by design, since
     // the entire point of this backend is avoiding the host bounce.
-    samples_mr_ = ibv_reg_mr(pd_, landing_samples_, nr_slots * samples_slot_bytes_,
-                             IBV_ACCESS_LOCAL_WRITE);
+    samples_mr_ =
+        ibv_reg_mr(pd_, landing_samples_, nr_slots * samples_slot_bytes_,
+                   IBV_ACCESS_LOCAL_WRITE);
     if (!samples_mr_)
       throw std::runtime_error(
           "ibv_reg_mr (GPU samples landing pool) failed for " + ifname_ +
@@ -889,12 +944,13 @@ public:
 
     int low_prio = 0, high_prio = 0;
     CUDA_CHECK(cudaDeviceGetStreamPriorityRange(&low_prio, &high_prio));
-    CUDA_CHECK(cudaStreamCreateWithPriority(&stream_, cudaStreamNonBlocking, low_prio));
+    CUDA_CHECK(cudaStreamCreateWithPriority(&stream_, cudaStreamNonBlocking,
+                                            low_prio));
 
     const bool captured = capture_relocation_graph();
     if (!captured)
-      throw std::runtime_error("Failed to capture GPUDirect relocation graph for " +
-                               ifname_);
+      throw std::runtime_error(
+          "Failed to capture GPUDirect relocation graph for " + ifname_);
 
     CUDA_CHECK(cudaEventCreateWithFlags(&event_[0], cudaEventDisableTiming));
     CUDA_CHECK(cudaEventCreateWithFlags(&event_[1], cudaEventDisableTiming));
@@ -918,7 +974,8 @@ public:
   void get_packets(ProcessorStateBase &state) override {
     if (!armed_) {
       ERROR_LOG("LibibverbsGpuDirectPacketCapture::get_packets called before "
-                "arm() on {} -- refusing to start", ifname_);
+                "arm() on {} -- refusing to start",
+                ifname_);
       return;
     }
     INFO_LOG("libibverbs GPUDirect receiver thread started for {}", ifname_);
@@ -927,17 +984,20 @@ public:
 
     while (state.running.load(std::memory_order_acquire)) {
       int n = ibv_poll_cq(cq_, POLL_BATCH, wc);
-      if (n == 0) continue;
+      if (n == 0)
+        continue;
       if (n < 0) {
         ERROR_LOG("ibv_poll_cq failed on {}", ifname_);
         break;
       }
 
       for (int i = 0; i < n; ++i) {
-        const uint32_t half = static_cast<uint32_t>((wc[i].wr_id >> 32) & 0xFFFFFFFF);
+        const uint32_t half =
+            static_cast<uint32_t>((wc[i].wr_id >> 32) & 0xFFFFFFFF);
         const uint32_t slot = static_cast<uint32_t>(wc[i].wr_id & 0xFFFFFFFF);
         if (half >= NR_HALVES || slot >= static_cast<uint32_t>(POLL_BATCH)) {
-          ERROR_LOG("Unexpected wr_id on {}: half={} slot={}", ifname_, half, slot);
+          ERROR_LOG("Unexpected wr_id on {}: half={} slot={}", ifname_, half,
+                    slot);
           continue;
         }
 
@@ -945,11 +1005,15 @@ public:
           ERROR_LOG("ibverbs WC error on {}: {}", ifname_,
                     ibv_wc_status_str(wc[i].status));
           stage_self_copy(half, slot); // don't relocate; drop in place
-        // shortcut: CODIF needs different DMA offsets and scale expansion; use
-        // CPU-ring capture until this backend supports that wire layout.
-        } else if (wc[i].byte_len != TOTAL_HDR_SIZE + state.gpu_samples_slot_bytes() +
-                                       state.gpu_scales_slot_bytes()) {
-          ERROR_LOG("GPUDirect requires the legacy LAMBDA wire layout; use kernel or ibverbs CPU-ring capture for CODIF (received {} bytes)", wc[i].byte_len);
+          // shortcut: CODIF needs different DMA offsets and scale expansion;
+          // use CPU-ring capture until this backend supports that wire layout.
+        } else if (wc[i].byte_len != TOTAL_HDR_SIZE +
+                                         state.gpu_samples_slot_bytes() +
+                                         state.gpu_scales_slot_bytes()) {
+          ERROR_LOG(
+              "GPUDirect requires the legacy LAMBDA wire layout; use kernel or "
+              "ibverbs CPU-ring capture for CODIF (received {} bytes)",
+              wc[i].byte_len);
           stage_self_copy(half, slot);
           state.running.store(false, std::memory_order_release);
         } else {
@@ -973,7 +1037,8 @@ private:
   // same-slot no-op copy if the packet is stale/unresolved (locate_packet()
   // said so) -- matching the reactive path's "discard, don't corrupt"
   // behaviour instead of writing wrong-slot data.
-  void resolve_and_stage(ProcessorStateBase &state, uint32_t half, uint32_t slot) {
+  void resolve_and_stage(ProcessorStateBase &state, uint32_t half,
+                         uint32_t slot) {
     const uint32_t ring_slot = half * POLL_BATCH + slot;
     const uint8_t *hdr_bytes = header_ring_ + ring_slot * TOTAL_HDR_SIZE;
     const CustomHeader *custom =
@@ -981,9 +1046,9 @@ private:
 
     void *samples_addr = nullptr;
     void *scales_addr = nullptr;
-    const bool resolved = state.resolve_gpu_slot(
-        custom->sample_count, custom->fpga_id, custom->freq_channel,
-        samples_addr, scales_addr);
+    const bool resolved =
+        state.resolve_gpu_slot(custom->sample_count, custom->fpga_id,
+                               custom->freq_channel, samples_addr, scales_addr);
 
     if (!resolved) {
       stage_self_copy(half, slot);
@@ -1040,11 +1105,13 @@ private:
 
   void *landing_samples_slot_ptr(uint32_t half, uint32_t slot) const {
     const size_t ring_slot = static_cast<size_t>(half) * POLL_BATCH + slot;
-    return static_cast<uint8_t *>(landing_samples_) + ring_slot * samples_slot_bytes_;
+    return static_cast<uint8_t *>(landing_samples_) +
+           ring_slot * samples_slot_bytes_;
   }
   void *landing_scales_slot_ptr(uint32_t half, uint32_t slot) const {
     const size_t ring_slot = static_cast<size_t>(half) * POLL_BATCH + slot;
-    return static_cast<uint8_t *>(landing_scales_) + ring_slot * scales_slot_bytes_;
+    return static_cast<uint8_t *>(landing_scales_) +
+           ring_slot * scales_slot_bytes_;
   }
 
   // Captures the per-batch relocation work (samples + scales copy for all
@@ -1062,18 +1129,21 @@ private:
       return false;
     }
     gpudirect_relocate_kernel<<<POLL_BATCH, 256, 0, stream_>>>(
-        src_samples_dev_, dst_samples_dev_, static_cast<int>(samples_slot_bytes_));
+        src_samples_dev_, dst_samples_dev_,
+        static_cast<int>(samples_slot_bytes_));
     gpudirect_relocate_kernel<<<POLL_BATCH, 64, 0, stream_>>>(
         src_scales_dev_, dst_scales_dev_, static_cast<int>(scales_slot_bytes_));
     cudaGraph_t graph = nullptr;
     const cudaError_t end_err = cudaStreamEndCapture(stream_, &graph);
     if (end_err != cudaSuccess || graph == nullptr) {
-      if (graph != nullptr) cudaGraphDestroy(graph);
+      if (graph != nullptr)
+        cudaGraphDestroy(graph);
       cudaGetLastError();
       return false;
     }
     cudaGraphExec_t exec = nullptr;
-    if (cudaGraphInstantiateWithFlags(&exec, graph, 0) != cudaSuccess || exec == nullptr) {
+    if (cudaGraphInstantiateWithFlags(&exec, graph, 0) != cudaSuccess ||
+        exec == nullptr) {
       cudaGraphDestroy(graph);
       cudaGetLastError();
       return false;
@@ -1088,15 +1158,18 @@ private:
   void post_landing_recv(uint32_t half, uint32_t slot) {
     const uint32_t ring_slot = half * POLL_BATCH + slot;
     ibv_sge sge[3] = {};
-    sge[0].addr = reinterpret_cast<uintptr_t>(header_ring_ + ring_slot * TOTAL_HDR_SIZE);
+    sge[0].addr =
+        reinterpret_cast<uintptr_t>(header_ring_ + ring_slot * TOTAL_HDR_SIZE);
     sge[0].length = TOTAL_HDR_SIZE;
     sge[0].lkey = header_mr_->lkey;
 
-    sge[1].addr = reinterpret_cast<uintptr_t>(landing_scales_slot_ptr(half, slot));
+    sge[1].addr =
+        reinterpret_cast<uintptr_t>(landing_scales_slot_ptr(half, slot));
     sge[1].length = static_cast<uint32_t>(scales_slot_bytes_);
     sge[1].lkey = scales_mr_->lkey;
 
-    sge[2].addr = reinterpret_cast<uintptr_t>(landing_samples_slot_ptr(half, slot));
+    sge[2].addr =
+        reinterpret_cast<uintptr_t>(landing_samples_slot_ptr(half, slot));
     sge[2].length = static_cast<uint32_t>(samples_slot_bytes_);
     sge[2].lkey = samples_mr_->lkey;
 
@@ -1151,9 +1224,10 @@ private:
   unsigned long long stalls_ = 0;
   bool armed_ = false;
 
-  // eth+ip+udp+CustomHeader, rounded up to 64B (matches PacketEntry::DATA_CAPACITY's
-  // rounding in packet_formats.hpp) so header_ring_ + ring_slot*TOTAL_HDR_SIZE stays
-  // aligned for the CustomHeader* reinterpret_cast in resolve_and_stage().
+  // eth+ip+udp+CustomHeader, rounded up to 64B (matches
+  // PacketEntry::DATA_CAPACITY's rounding in packet_formats.hpp) so
+  // header_ring_ + ring_slot*TOTAL_HDR_SIZE stays aligned for the CustomHeader*
+  // reinterpret_cast in resolve_and_stage().
   static constexpr int TOTAL_HDR_SIZE =
       (42 + sizeof(CustomHeader) + 63) & ~static_cast<size_t>(63);
 };

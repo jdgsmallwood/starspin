@@ -66,15 +66,18 @@ extern/
 *.nsys-rep
 Dockerfile
 .DS*
-benchmarking/
+/benchmarking/*
+/benchmarks/*
+!/benchmarks/*.py
+!/benchmarks/README.md
+!/benchmarks/native/
+!/benchmarks/targets.cmake
 **/.ipynb_checkpoints/**
 scripts/**/*.txt
 scripts/**/*.json
 scripts/**/*.pcap
 scripts/**/*.csv
 scripts/**/*.sh
-!scripts/run_starspin.sh
-!scripts/run_pulsar_replay.sh
 scripts/.venv
 **/__pycache__/*
 *.hdf5
@@ -96,7 +99,14 @@ scripts/.venv
 # Generated JOSS draft
 /paper.pdf
 
+# Local application log and converted container images.
+/app.log
+/*.sif
+
 # Site files belong outside the public source tree.
 /config.json
 /stream_antenna_map.json
 /site.local.sh
+
+# Generated marimo session state.
+**/__marimo__/

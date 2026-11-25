@@ -7,14 +7,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+
+- Marimo beam viewer with bounded HDF5 reads and half-precision decoding; updated visibility viewer and optional viewer requirements.
 - Isolated kernel-UDP loopback guide and paced synthetic CODIF sender.
 - Reproducible synthetic fixture with no commissioning samples or timestamps.
-- JOSS paper draft and reviewer guide focused on the Starspin correlator used in LAMBDA commissioning.
+- JOSS reviewer guide focused on the Starspin correlator used in LAMBDA commissioning.
 - Offline CODIF replay runner using the existing independent NumPy visibility reference.
-- Python/citation checks and paper-generation workflows.
+- Python and citation checks.
+- Protected coarse/fine adaptive beamforming, weights-only baseline and reproducible eager/graph benchmark runners.
+- Repository-wide Python and C/C++/CUDA formatting checks and Python lint in CI.
 - Output conventions, dependency provenance, and explicit submission/release gates.
 
 ### Fixed
+
+- Reject writer rings with fewer than two slots; benchmark failures, timeouts and missing results now return failure.
+- Initialize the GPU pipeline visibility accumulator before its first integration.
+- Strengthen projection, spectra and production fine-delay coverage; execute both viewer cell graphs in CI and consolidate redundant checks.
+
+- TCC now pins the public upstream default-branch revision; the optional conda CUDA-header patch is documented separately from the standard Docker build.
+- Removed obsolete commented-out implementations and corrected stale development instructions.
+- Component benchmarks no longer require obsolete observing arguments; the stale `--with-observe` path is replaced by the supported replay runners.
+- Profiling scripts preserve the caller's CUDA environment and clean up only their own temporary directories.
 - Deployment antenna maps and launcher settings now come from external site configuration; private operational records are no longer part of the public tree.
 - Companion beam pipelines copy packet-arrival metadata before releasing the input buffer, with regression tests for all three affected paths.
 - Core Docker environment no longer depends on an untracked conda environment file.
@@ -24,6 +37,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Optional LAMBDA sky-model tests report missing integration dependencies explicitly.
 - Citation metadata uses the supplied authors and no placeholder ORCID or unassigned paper DOI.
 
+
+### Removed
+
+- Archive one-off commissioning analyses, the packet prototype, Textual build UI, experimental eigensolver, dated Crab configuration, historical handoffs, unused RDMA submodule, and obsolete TCC patch. Archive the research-only analysis helpers and their dedicated tests outside the maintained application tree.
+- Consolidate benchmark sources and runners under `benchmarks/`; exclude benchmark executables from installation.
+
+- 36 obsolete one-off files and legacy notebooks from `scripts/`; retained application test tools were relocated to `tests/tools/`, and research-only tools were archived locally.
 
 ## 0.1.0 development milestone - 2026-08-12
 

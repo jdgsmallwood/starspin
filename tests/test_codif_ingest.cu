@@ -6,7 +6,8 @@
 
 static void check_codif_ingest(PacketFormat format) {
   using Config = LambdaConfig<2, 2, 64, 20, 2, 10, 16, 1, 32, 32, 1, true>;
-  ProcessorState<Config, 3, 128, 2> state(16, 64, 110, {0, 64}, {{0, 0}, {1, 1}}, format);
+  ProcessorState<Config, 3, 128, 2> state(16, 64, 110, {0, 64},
+                                          {{0, 0}, {1, 1}}, format);
   class Sink : public GPUPipeline {
     void execute_pipeline(FinalPacketData *, bool = false) override {
       ADD_FAILURE() << "Incomplete CODIF window was published";
@@ -19,7 +20,7 @@ static void check_codif_ingest(PacketFormat format) {
   const auto fixture = test_support::codif_packets().front();
   auto sample = [](int fp, int ch, int packet, int t, int adc) {
     return std::complex<int8_t>((fp * 31 + ch * 17 + packet + t + adc) % 127,
-                               -1 - (packet + t + adc) % 126);
+                                -1 - (packet + t + adc) % 126);
   };
   std::array<uint64_t, 2> linear{0, 1};
   for (int packet : {0, 2, 1, 3})
@@ -27,7 +28,9 @@ static void check_codif_ingest(PacketFormat format) {
       for (int ch = 0; ch < 2; ++ch) {
         void *destination;
         int index;
-        ASSERT_EQ(state.reserve_write_batch_strided(fp, linear[fp], 1, &destination, &index), 1);
+        ASSERT_EQ(state.reserve_write_batch_strided(fp, linear[fp], 1,
+                                                    &destination, &index),
+                  1);
         auto *bytes = static_cast<uint8_t *>(destination);
         std::memcpy(bytes, fixture.data(), fixture.size());
         auto *header = bytes + 42;
@@ -50,8 +53,10 @@ static void check_codif_ingest(PacketFormat format) {
   // Bootstrap the intended window before independent work ranges can race.
   state.packets_processed.fetch_add(state.process_work_range({0, 1, 1}));
   std::thread consumer([&] { state.process_packets(); });
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-  while (state.packets_processed.load() < 16 && std::chrono::steady_clock::now() < deadline)
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (state.packets_processed.load() < 16 &&
+         std::chrono::steady_clock::now() < deadline)
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   state.shutdown();
   consumer.join();
@@ -63,7 +68,8 @@ static void check_codif_ingest(PacketFormat format) {
       for (int fp = 0; fp < 2; ++fp) {
         ASSERT_TRUE((*data.arrivals)[ch][packet + 1][fp]);
         for (int adc = 0; adc < 20; ++adc) {
-          ASSERT_EQ((*data.scales)[ch][packet + 1][fp * 10 + adc / 2][adc % 2], 1 << (adc % 9));
+          ASSERT_EQ((*data.scales)[ch][packet + 1][fp * 10 + adc / 2][adc % 2],
+                    1 << (adc % 9));
           for (int t = 0; t < 64; ++t)
             ASSERT_EQ((*data.samples)[ch][packet + 1][fp][t][adc / 2][adc % 2],
                       sample(fp, ch, packet, t, adc));

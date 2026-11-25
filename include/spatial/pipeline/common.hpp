@@ -1,5 +1,8 @@
 #pragma once
 #include <optional>
+#include <deque>
+#include "spatial/cuda_graph.hpp"
+#include "spatial/output_transfer.hpp"
 #include "spatial/packet_formats.hpp"
 #include "spatial/deripple.hpp"
 #include "spatial/pointing.hpp"
@@ -117,22 +120,21 @@ inline BeamWeightsT<T> compute_steering_weights(
         (b < targets.size()) ? targets[b] : kDefaultZenithTarget;
 
     DirectionCosines dc =
-        (target.mode == "zenith")
-            ? zenith_direction()
-            : target.mode == "sun"
-                ? solar_direction(utc_time, array_location.latitude_deg,
-                                  array_location.longitude_deg, array_location.height_m)
-                : topocentric_direction(target.ra_deg, target.dec_deg, utc_time,
+        (target.mode == "zenith") ? zenith_direction()
+        : target.mode == "sun"
+            ? solar_direction(utc_time, array_location.latitude_deg,
+                              array_location.longitude_deg,
+                              array_location.height_m)
+            : topocentric_direction(target.ra_deg, target.dec_deg, utc_time,
                                     array_location.latitude_deg,
                                     array_location.longitude_deg,
                                     array_location.height_m);
 
     if (beam_debug()) {
-      std::cout << "[BeamSteering] beam " << b
-                << " target=(" << target.ra_deg << "," << target.dec_deg
-                << ") mode=" << target.mode
-                << " direction_cosines l=" << dc.l
-                << " m=" << dc.m << " n=" << dc.n << "\n";
+      std::cout << "[BeamSteering] beam " << b << " target=(" << target.ra_deg
+                << "," << target.dec_deg << ") mode=" << target.mode
+                << " direction_cosines l=" << dc.l << " m=" << dc.m
+                << " n=" << dc.n << "\n";
     }
 
     for (size_t chan = 0; chan < T::NR_CHANNELS; ++chan) {
@@ -181,9 +183,8 @@ inline BeamWeightsT<T> compute_steering_weights(
               __float2half(static_cast<float>(final_weight.imag())));
 
           if (beam_debug()) {
-            std::cout << "[BeamSteering] weight beam=" << b
-                      << " chan=" << chan << " pol=" << pol
-                      << " recv=" << receiver_idx << " = "
+            std::cout << "[BeamSteering] weight beam=" << b << " chan=" << chan
+                      << " pol=" << pol << " recv=" << receiver_idx << " = "
                       << final_weight.real() << "+" << final_weight.imag()
                       << "j\n";
           }
@@ -245,13 +246,18 @@ template <typename T> struct BeamSteering {
         frequency_plan_(frequency_plan), min_freq_channel_(min_freq_channel),
         array_location_(array_location),
         update_interval_(update_interval_seconds),
-        calibration_gains_(calibration_gains) {
+        calibration_gains_(
+            calibration_gains
+                ? std::make_shared<const typename T::FineAntennaGains>(
+                      *calibration_gains)
+                : nullptr) {
     if (!fixed_utc.empty()) {
       std::tm parsed{};
       std::istringstream in(fixed_utc);
       in >> std::get_time(&parsed, "%Y-%m-%dT%H:%M:%SZ");
       if (in.fail() || in.peek() != std::char_traits<char>::eof())
-        throw std::invalid_argument("--steering-utc must be YYYY-MM-DDTHH:MM:SSZ");
+        throw std::invalid_argument(
+            "--steering-utc must be YYYY-MM-DDTHH:MM:SSZ");
       const std::time_t epoch = timegm(&parsed);
       if (epoch == static_cast<std::time_t>(-1))
         throw std::invalid_argument("invalid --steering-utc epoch");
@@ -260,66 +266,91 @@ template <typename T> struct BeamSteering {
     }
     buffers_.reserve(num_buffers);
     if (!targets_.empty()) {
-      INFO_LOG("BeamSteering: tracking {} beam target(s) with {:.1f}s update interval",
+      INFO_LOG("BeamSteering: tracking {} beam target(s) with {:.1f}s update "
+               "interval",
                targets_.size(), update_interval_seconds);
       for (size_t i = 0; i < targets_.size(); ++i) {
-        INFO_LOG("  beam {}: mode={} ra={:.4f} dec={:.4f}",
-                 i, targets_[i].mode, targets_[i].ra_deg, targets_[i].dec_deg);
+        INFO_LOG("  beam {}: mode={} ra={:.4f} dec={:.4f}", i, targets_[i].mode,
+                 targets_[i].ra_deg, targets_[i].dec_deg);
       }
     } else {
-      INFO_LOG("BeamSteering: no targets supplied -- steering is disabled (inert)");
+      INFO_LOG(
+          "BeamSteering: no targets supplied -- steering is disabled (inert)");
     }
   }
 
   void advance_replay_time(double seconds) {
-    if (!capture_epoch_) capture_epoch_ = fixed_time_;
+    if (!capture_epoch_)
+      capture_epoch_ = fixed_time_;
     if (capture_epoch_)
-      fixed_time_ = *capture_epoch_ + std::chrono::duration_cast<std::chrono::system_clock::duration>(
-          std::chrono::duration<double>(seconds));
+      fixed_time_ =
+          *capture_epoch_ +
+          std::chrono::duration_cast<std::chrono::system_clock::duration>(
+              std::chrono::duration<double>(seconds));
   }
 
-  bool maybe_refresh_for_block(uint64_t start_sequence, bool dummy_run = false) {
+  bool maybe_refresh_for_block(uint64_t start_sequence,
+                               bool dummy_run = false) {
     if (fixed_time_ && !dummy_run) {
-      const double sample_rate = frequency_plan_.channel_bandwidth_hz * 32.0 / 27.0;
+      const double sample_rate =
+          frequency_plan_.channel_bandwidth_hz * 32.0 / 27.0;
       if (!(sample_rate > 0) || !std::isfinite(sample_rate))
-        throw std::invalid_argument("Replay steering requires a valid frequency plan");
-      if (!first_sequence_) first_sequence_ = start_sequence;
+        throw std::invalid_argument(
+            "Replay steering requires a valid frequency plan");
+      if (!first_sequence_)
+        first_sequence_ = start_sequence;
       if (start_sequence < *first_sequence_)
-        throw std::invalid_argument("Replay sequence precedes the steering epoch");
-      advance_replay_time((double(start_sequence - *first_sequence_) +
-          0.5 * T::NR_PACKETS_FOR_CORRELATION * T::NR_TIME_STEPS_PER_PACKET) / sample_rate);
+        throw std::invalid_argument(
+            "Replay sequence precedes the steering epoch");
+      advance_replay_time(
+          (double(start_sequence - *first_sequence_) +
+           0.5 * T::NR_PACKETS_FOR_CORRELATION * T::NR_TIME_STEPS_PER_PACKET) /
+          sample_rate);
     }
     return maybe_refresh();
   }
 
   std::vector<std::complex<float>> solar_signatures(bool coarse) const {
     if (targets_.empty() || targets_[0].mode != "sun")
-      throw std::invalid_argument("solar protection requires a Sun-tracking beam");
+      throw std::invalid_argument(
+          "solar protection requires a Sun-tracking beam");
     const auto dc = solar_direction(last_update_, array_location_.latitude_deg,
-                                   array_location_.longitude_deg, array_location_.height_m);
+                                    array_location_.longitude_deg,
+                                    array_location_.height_m);
     const size_t channels = coarse ? T::NR_FPGA_CHANNELS : T::NR_CHANNELS;
-    std::vector<std::complex<float>> signatures(channels * T::NR_POLARIZATIONS * T::NR_RECEIVERS);
+    std::vector<std::complex<float>> signatures(channels * T::NR_POLARIZATIONS *
+                                                T::NR_RECEIVERS);
     for (size_t c = 0; c < channels; ++c) {
       const size_t fine = coarse && T::NR_FINE_CHANNELS > 1
-          ? c * T::NR_EFFECTIVE_FINE_CHANNELS + T::NR_FINE_CHANNELS / 2 -
-                T::NR_FINE_CHANNEL_EDGE_TRIM - T::NR_FINE_CHANNEL_LOWER_EXTRA_TRIM : c;
-      const double frequency = coarse
-          ? channel_to_frequency_hz(min_freq_channel_ + c, frequency_plan_)
-          : processing_channel_to_frequency_hz(c, min_freq_channel_, frequency_plan_,
-                T::NR_FINE_CHANNELS, T::NR_FINE_CHANNEL_EDGE_TRIM, 27.0,
-                T::NR_FINE_CHANNEL_LOWER_EXTRA_TRIM);
+                              ? c * T::NR_EFFECTIVE_FINE_CHANNELS +
+                                    T::NR_FINE_CHANNELS / 2 -
+                                    T::NR_FINE_CHANNEL_EDGE_TRIM -
+                                    T::NR_FINE_CHANNEL_LOWER_EXTRA_TRIM
+                              : c;
+      const double frequency =
+          coarse
+              ? channel_to_frequency_hz(min_freq_channel_ + c, frequency_plan_)
+              : processing_channel_to_frequency_hz(
+                    c, min_freq_channel_, frequency_plan_, T::NR_FINE_CHANNELS,
+                    T::NR_FINE_CHANNEL_EDGE_TRIM, 27.0,
+                    T::NR_FINE_CHANNEL_LOWER_EXTRA_TRIM);
       for (size_t r = 0; r < T::NR_RECEIVERS; ++r) {
         const auto antenna = antenna_mapping_.at(r);
-        if (antenna < 0) continue;
+        if (antenna < 0)
+          continue;
         const auto &position = antenna_positions_.at(antenna);
-        const double phase = 2 * M_PI * frequency / kSpeedOfLightMetresPerSecond *
+        const double phase =
+            2 * M_PI * frequency / kSpeedOfLightMetresPerSecond *
             (dc.l * position.east + dc.m * position.north + dc.n * position.up);
         for (size_t p = 0; p < T::NR_POLARIZATIONS; ++p) {
-          const auto inverse_gain = calibration_gains_ ? (*calibration_gains_)[fine][p][r]
-                                                       : std::complex<float>(1, 0);
-          if (std::norm(inverse_gain) == 0) continue;
+          const auto inverse_gain = calibration_gains_
+                                        ? (*calibration_gains_)[fine][p][r]
+                                        : std::complex<float>(1, 0);
+          if (std::norm(inverse_gain) == 0)
+            continue;
           signatures[(c * T::NR_POLARIZATIONS + p) * T::NR_RECEIVERS + r] =
-              std::complex<float>(std::cos(phase), std::sin(phase)) / inverse_gain;
+              std::complex<float>(std::cos(phase), std::sin(phase)) /
+              inverse_gain;
         }
       }
     }
@@ -355,18 +386,19 @@ template <typename T> struct BeamSteering {
 
     if ((now - last_update_) < update_interval_) {
       if (beam_debug())
-        std::cout << "[BeamSteering] maybe_refresh: not due ("
-                  << elapsed_s << "s elapsed, interval="
-                  << update_interval_.count() << "s)\n";
+        std::cout << "[BeamSteering] maybe_refresh: not due (" << elapsed_s
+                  << "s elapsed, interval=" << update_interval_.count()
+                  << "s)\n";
       return false;
     }
 
-    INFO_LOG("BeamSteering: refreshing beam weights ({:.1f}s since last update)",
-             elapsed_s);
+    INFO_LOG(
+        "BeamSteering: refreshing beam weights ({:.1f}s since last update)",
+        elapsed_s);
 
     current_weights_ = compute_steering_weights<T>(
         targets_, antenna_positions_, antenna_mapping_, frequency_plan_,
-        min_freq_channel_, array_location_, now, calibration_gains_);
+        min_freq_channel_, array_location_, now, calibration_gains_.get());
     last_update_ = now;
 
     INFO_LOG("BeamSteering: weights recomputed, enqueuing to {} buffer(s)",
@@ -397,7 +429,8 @@ private:
   ArrayLocation array_location_;
   // seconds-as-double, comparable directly against system_clock durations.
   std::chrono::duration<double> update_interval_;
-  const typename T::FineAntennaGains *calibration_gains_;
+  // Own a fixed calibration snapshot, including after moves into a pipeline.
+  std::shared_ptr<const typename T::FineAntennaGains> calibration_gains_;
   std::optional<std::chrono::system_clock::time_point> fixed_time_;
   std::optional<uint64_t> first_sequence_;
   std::optional<std::chrono::system_clock::time_point> capture_epoch_;
@@ -436,6 +469,10 @@ DevicePtr<T> make_device_ptr_if(size_t size = sizeof(T)) {
 struct ManagedCufftPlan {
   cufftHandle handle = 0;
   ManagedCufftPlan() { CUFFT_CHECK(cufftCreate(&handle)); }
+  ManagedCufftPlan(const ManagedCufftPlan &) = delete;
+  ManagedCufftPlan &operator=(const ManagedCufftPlan &) = delete;
+  ManagedCufftPlan(ManagedCufftPlan &&) = delete;
+  ManagedCufftPlan &operator=(ManagedCufftPlan &&) = delete;
   ~ManagedCufftPlan() {
     if (handle)
       cufftDestroy(handle);
@@ -450,11 +487,6 @@ struct BufferReleaseContext {
 };
 
 struct OutputTransferCompleteContext {
-  std::shared_ptr<Output> output;
-  size_t block_index;
-};
-
-struct EigenOutputTransferCompleteContext {
   std::shared_ptr<Output> output;
   size_t block_index;
 };
@@ -490,26 +522,10 @@ static void release_buffer_host_func(void *data) {
   delete ctx;
 }
 
-static void output_transfer_complete_host_func(void *data) {
-  auto *ctx = static_cast<OutputTransferCompleteContext *>(data);
-  DEBUG_LOG("Marking beam data output transfer for block #{} complete",
-            ctx->block_index);
-  ctx->output->register_beam_data_transfer_complete(ctx->block_index);
-  delete ctx;
-}
-
 static void output_visibilities_transfer_complete_host_func(void *data) {
   auto *ctx = static_cast<OutputTransferCompleteContext *>(data);
   INFO_LOG("Marking output transfer for block #{} complete", ctx->block_index);
   ctx->output->register_visibilities_transfer_complete(ctx->block_index);
-  delete ctx;
-}
-
-static void eigen_output_transfer_complete_host_func(void *data) {
-  auto *ctx = static_cast<OutputTransferCompleteContext *>(data);
-
-  ctx->output->register_eigendecomposition_data_transfer_complete(
-      ctx->block_index);
   delete ctx;
 }
 
@@ -543,13 +559,6 @@ static void beam_counts_transfer_complete_host_func(void *data) {
                                ctx->counts_src + n);
   }
   ctx->output->register_beam_counts_transfer_complete(ctx->block_index);
-  delete ctx;
-}
-
-static void fft_output_transfer_complete_host_func(void *data) {
-  auto *ctx = static_cast<OutputTransferCompleteContext *>(data);
-
-  ctx->output->register_fft_transfer_complete(ctx->block_index);
   delete ctx;
 }
 
@@ -599,16 +608,13 @@ auto get_default_gains() {
 
 template <typename T> struct LambdaPipelineIngest {
 
-  static void ingest_and_scale(ProcessorStateBase *state,
-                               FinalPacketData *packet_data,
-                               cudaStream_t stream, cudaStream_t host_stream,
-                               void *d_samples_entry, void *d_scales,
-                               void *d_gains, void *d_samples_half,
-                               bool dummy_run,
-                               cudaEvent_t copy_done_event = nullptr,
-                               bool launch_release_callback = true,
-                               cudaEvent_t profile_after_copy = nullptr,
-                               bool convert_to_half = true) {
+  static void ingest_and_scale(
+      ProcessorStateBase *state, FinalPacketData *packet_data,
+      cudaStream_t stream, cudaStream_t host_stream, void *d_samples_entry,
+      void *d_scales, void *d_gains, void *d_samples_half, bool dummy_run,
+      cudaEvent_t copy_done_event = nullptr,
+      bool launch_release_callback = true,
+      cudaEvent_t profile_after_copy = nullptr, bool convert_to_half = true) {
     if (!dummy_run && state == nullptr) {
       throw std::logic_error("State has not been set on GPUPipeline object!");
     }
@@ -627,9 +633,9 @@ template <typename T> struct LambdaPipelineIngest {
         throw std::logic_error(
             "event-polled buffer release requires a completion event");
       }
-      // The owning pipeline polls this event and returns the host buffer. No CUDA host callback
-      // is queued, avoiding callback-worker starvation and keeping release_buffer() out of CUDA's
-      // internal callback threads.
+      // The owning pipeline polls this event and returns the host buffer. No
+      // CUDA host callback is queued, avoiding callback-worker starvation and
+      // keeping release_buffer() out of CUDA's internal callback threads.
       CUDA_CHECK(cudaEventRecord(copy_done_event, stream));
     } else if (copy_done_event != nullptr) {
       auto *ctx =
@@ -654,8 +660,8 @@ template <typename T> struct LambdaPipelineIngest {
       CUDA_CHECK(cudaLaunchHostFunc(stream, release_buffer_host_func, ctx));
     }
 
-    // Pre-channelization: operates on the raw FPGA/coarse channel count, not the
-    // (possibly fine-channelized) widened T::NR_CHANNELS.
+    // Pre-channelization: operates on the raw FPGA/coarse channel count, not
+    // the (possibly fine-channelized) widened T::NR_CHANNELS.
     if (convert_to_half) {
       scale_and_convert_to_half<T::NR_FPGA_CHANNELS, T::NR_POLARIZATIONS,
                                 T::NR_RECEIVERS, T::NR_RECEIVERS_PER_PACKET,
@@ -667,89 +673,113 @@ template <typename T> struct LambdaPipelineIngest {
   }
 };
 
-// Pre-correlation fine channelization via ASTRON's gpu-filter (ppf::Filter), a GPU polyphase
-// filterbank. FilterArgs has no "channel of channels" axis (confirmed against
-// libfilter/Filter.cc's launch grid, which is (nrPolarizations, nrReceivers,
-// nrSamplesPerChannel/16) with no coarse-channel dimension), so each coarse channel is launched
-// separately over its own input/output slice.
+// Pre-correlation fine channelization via ASTRON's gpu-filter (ppf::Filter), a
+// GPU polyphase filterbank. FilterArgs has no "channel of channels" axis
+// (confirmed against libfilter/Filter.cc's launch grid, which is
+// (nrPolarizations, nrReceivers, nrSamplesPerChannel/16) with no coarse-channel
+// dimension), so each coarse channel is launched separately over its own
+// input/output slice.
 //
-// Ring-buffer mode is intentionally left off (FilterArgs::ringBufferSize stays nullopt): with it
-// off, Filter::launchAsync carries zero cross-call state (confirmed by reading Filter.cc -- it
-// only builds a kernel-parameter list and calls stream.launchKernel(), no member read/write), so
-// each call is a pure function of the input buffer handed to it. gpu-filter's FIR kernel
-// (readInputAndDoFIRfiltering in FilterAndCorrect.cu) looks *forward* from each output tick, so
-// that input must include NR_TAPS-1 trailing look-ahead samples past the "real" data;
-// reorder_to_filter_input (spatial.cuh) zero-pads them at the end of every buffer rather than
-// carrying continuity across buffers -- a known, accepted per-buffer edge transient for v1.
-// Because there's no cross-call state, one Filter object can launch every coarse-channel slice,
-// including concurrent launches from the pipeline's multiple streams. This matters because the
-// Filter constructor NVRTC-compiles its kernel: constructing one identical object per coarse
-// channel needlessly compiled the same kernel 48 times for starspin_4_48.
+// Ring-buffer mode is intentionally left off (FilterArgs::ringBufferSize stays
+// nullopt): with it off, Filter::launchAsync carries zero cross-call state
+// (confirmed by reading Filter.cc -- it only builds a kernel-parameter list and
+// calls stream.launchKernel(), no member read/write), so each call is a pure
+// function of the input buffer handed to it. gpu-filter's FIR kernel
+// (readInputAndDoFIRfiltering in FilterAndCorrect.cu) looks *forward* from each
+// output tick, so that input must include NR_TAPS-1 trailing look-ahead samples
+// past the "real" data; reorder_to_filter_input (spatial.cuh) zero-pads them at
+// the end of every buffer rather than carrying continuity across buffers -- a
+// known, accepted per-buffer edge transient for v1. Because there's no
+// cross-call state, one Filter object can launch every coarse-channel slice,
+// including concurrent launches from the pipeline's multiple streams. This
+// matters because the Filter constructor NVRTC-compiles its kernel:
+// constructing one identical object per coarse channel needlessly compiled the
+// same kernel 48 times for starspin_4_48.
 //
-// Native per-antenna delay compensation (FilterArgs::delays, applied during channelization in the
-// frequency domain) is intentionally left disabled here -- wiring real delay values through is
-// deferred to the call site that retires the old apply_fine_delay_correction() path.
+// Native per-antenna delay compensation (FilterArgs::delays, applied during
+// channelization in the frequency domain) is intentionally left disabled here
+// -- wiring real delay values through is deferred to the call site that retires
+// the old apply_fine_delay_correction() path.
 template <typename T, size_t NR_FILTER_RECEIVERS = T::NR_RECEIVERS>
 struct FineChannelizer {
   static constexpr size_t NR_FINE = T::NR_FINE_CHANNELS;
   static constexpr size_t NR_COARSE = T::NR_FPGA_CHANNELS;
   static constexpr unsigned NR_TAPS = 16;
-  static_assert(T::NR_TIME_STEPS_FOR_CORRELATION % NR_FINE == 0,
-               "NR_TIME_STEPS_FOR_CORRELATION must divide evenly by NR_FINE_CHANNELS");
+  static_assert(
+      T::NR_TIME_STEPS_FOR_CORRELATION % NR_FINE == 0,
+      "NR_TIME_STEPS_FOR_CORRELATION must divide evenly by NR_FINE_CHANNELS");
   static constexpr size_t NR_SAMPLES_PER_FINE_CHANNEL =
       T::NR_TIME_STEPS_FOR_CORRELATION / NR_FINE;
-  // These two constraints only matter when the channelizer is actually active (NR_FINE > 1) --
-  // gated so that PipelineResources' *unconditional* FineChannelizer<T>::FilterInputType /
-  // FilterOutputType member declarations (needed since C++ has no conditional member types)
-  // don't break existing small/synthetic NR_FINE_CHANNELS==1 configs whose
-  // NR_TIME_STEPS_FOR_CORRELATION was never designed around gpu-filter's internal batching size.
+  // These two constraints only matter when the channelizer is actually active
+  // (NR_FINE > 1) -- gated so that PipelineResources' *unconditional*
+  // FineChannelizer<T>::FilterInputType / FilterOutputType member declarations
+  // (needed since C++ has no conditional member types) don't break existing
+  // small/synthetic NR_FINE_CHANNELS==1 configs whose
+  // NR_TIME_STEPS_FOR_CORRELATION was never designed around gpu-filter's
+  // internal batching size.
   static_assert(NR_FINE == 1 || NR_SAMPLES_PER_FINE_CHANNEL % 16 == 0,
-               "gpu-filter's internal FFT batching (NR_TIMES_PER_ITERATION=16, fixed inside the "
-               "library) requires NR_TIME_STEPS_FOR_CORRELATION / NR_FINE_CHANNELS to be a "
-               "multiple of 16");
-  // Matches TCC's NR_TIMES_PER_BLOCK for fp16 (128 bits / 16-bit half = 8) -- confirmed identical
-  // formula in gpu-filter's own kernel (NR_TIMES_PER_OUTPUT_BLOCK = 128/bits(output format)), so
-  // gpu-filter's output needs no block-regrouping to feed TCC's CorrelatorInput.
+                "gpu-filter's internal FFT batching "
+                "(NR_TIMES_PER_ITERATION=16, fixed inside the "
+                "library) requires NR_TIME_STEPS_FOR_CORRELATION / "
+                "NR_FINE_CHANNELS to be a "
+                "multiple of 16");
+  // Matches TCC's NR_TIMES_PER_BLOCK for fp16 (128 bits / 16-bit half = 8) --
+  // confirmed identical formula in gpu-filter's own kernel
+  // (NR_TIMES_PER_OUTPUT_BLOCK = 128/bits(output format)), so gpu-filter's
+  // output needs no block-regrouping to feed TCC's CorrelatorInput.
   static constexpr size_t NR_TIMES_PER_OUTPUT_BLOCK = 8;
-  static_assert(NR_FINE == 1 || NR_SAMPLES_PER_FINE_CHANNEL % NR_TIMES_PER_OUTPUT_BLOCK == 0,
-               "NR_SAMPLES_PER_FINE_CHANNEL must be a multiple of NR_TIMES_PER_OUTPUT_BLOCK");
+  static_assert(NR_FINE == 1 ||
+                    NR_SAMPLES_PER_FINE_CHANNEL % NR_TIMES_PER_OUTPUT_BLOCK ==
+                        0,
+                "NR_SAMPLES_PER_FINE_CHANNEL must be a multiple of "
+                "NR_TIMES_PER_OUTPUT_BLOCK");
 
-  // Per-coarse-channel input: contiguous [receiver][pol][time] complex-float time series, with
-  // NR_TAPS-1 trailing look-ahead samples after the NR_SAMPLES_PER_FINE_CHANNEL*NR_FINE "real"
-  // samples (see reorder_to_filter_input in spatial.cuh). float, not half: gpu-filter's
-  // InputSample only implements i16/i8/fp32 in its kernel -- fp16 hits a compile-time #error.
+  // Per-coarse-channel input: contiguous [receiver][pol][time] complex-float
+  // time series, with NR_TAPS-1 trailing look-ahead samples after the
+  // NR_SAMPLES_PER_FINE_CHANNEL*NR_FINE "real" samples (see
+  // reorder_to_filter_input in spatial.cuh). float, not half: gpu-filter's
+  // InputSample only implements i16/i8/fp32 in its kernel -- fp16 hits a
+  // compile-time #error.
   using FilterInputType =
       float2[NR_COARSE][NR_FILTER_RECEIVERS][T::NR_POLARIZATIONS]
             [(NR_SAMPLES_PER_FINE_CHANNEL + NR_TAPS - 1) * NR_FINE];
 
   // Per-coarse-channel output: gpu-filter's native layout,
-  // [fine_channel][block][receiver][pol][time_in_block], complex-half -- bit-identical to TCC's
-  // CorrelatorInput's trailing [COMPLEX] axis (cuda::std::complex<__half> == __half[2]).
+  // [fine_channel][block][receiver][pol][time_in_block], complex-half --
+  // bit-identical to TCC's CorrelatorInput's trailing [COMPLEX] axis
+  // (cuda::std::complex<__half> == __half[2]).
   using FilterOutputType =
-      __half2[NR_COARSE][NR_FINE][NR_SAMPLES_PER_FINE_CHANNEL / NR_TIMES_PER_OUTPUT_BLOCK]
-             [NR_FILTER_RECEIVERS][T::NR_POLARIZATIONS][NR_TIMES_PER_OUTPUT_BLOCK];
+      __half2[NR_COARSE][NR_FINE]
+             [NR_SAMPLES_PER_FINE_CHANNEL / NR_TIMES_PER_OUTPUT_BLOCK]
+             [NR_FILTER_RECEIVERS][T::NR_POLARIZATIONS]
+             [NR_TIMES_PER_OUTPUT_BLOCK];
 
   std::unique_ptr<ppf::Filter> filter;
   DevicePtr<float> deripple_gains_;
   std::string deripple_response_id_;
 
   const float *deripple_gains() const { return deripple_gains_.get(); }
-  const std::string &deripple_response_id() const { return deripple_response_id_; }
+  const std::string &deripple_response_id() const {
+    return deripple_response_id_;
+  }
 
-  explicit FineChannelizer(CUdevice cu_device, float output_voltage_scale = 1.0f) {
+  explicit FineChannelizer(CUdevice cu_device,
+                           float output_voltage_scale = 1.0f) {
     if (!std::isfinite(output_voltage_scale) || output_voltage_scale <= 0.0f)
-      throw std::invalid_argument("Fine-channel output voltage scale must be finite and positive");
+      throw std::invalid_argument(
+          "Fine-channel output voltage scale must be finite and positive");
     if (!coarse_pfb_deripple_config_path().empty()) {
-      auto config = load_coarse_pfb_deripple(
-          coarse_pfb_deripple_config_path(), T::NR_FINE_CHANNELS,
-          T::NR_FINE_CHANNEL_EDGE_TRIM);
-      deripple_gains_ = make_device_ptr<float>(
-          config.voltage_gains.size() * sizeof(float));
+      auto config = load_coarse_pfb_deripple(coarse_pfb_deripple_config_path(),
+                                             T::NR_FINE_CHANNELS,
+                                             T::NR_FINE_CHANNEL_EDGE_TRIM);
+      deripple_gains_ =
+          make_device_ptr<float>(config.voltage_gains.size() * sizeof(float));
       CUDA_CHECK(cudaMemcpy(deripple_gains_.get(), config.voltage_gains.data(),
                             config.voltage_gains.size() * sizeof(float),
                             cudaMemcpyHostToDevice));
       deripple_response_id_ = config.response_id;
-      INFO_LOG("Fine-channel de-ripple enabled: response {}", deripple_response_id_);
+      INFO_LOG("Fine-channel de-ripple enabled: response {}",
+               deripple_response_id_);
     }
     cu::Device device(cu_device);
 
@@ -760,9 +790,11 @@ struct FineChannelizer {
     args.nrPolarizations = T::NR_POLARIZATIONS;
     args.input.sampleFormat = ppf::FilterArgs::fp32;
     args.input.isPurelyReal = false;
-    args.firFilter = ppf::FilterArgs::FIR_Filter{NR_TAPS, ppf::FilterArgs::fp32};
+    args.firFilter =
+        ppf::FilterArgs::FIR_Filter{NR_TAPS, ppf::FilterArgs::fp32};
     args.fft.sampleFormat = ppf::FilterArgs::fp32;
-    args.fft.shift = true;  // ascending-frequency channel order -- confirmed against the kernel
+    args.fft.shift = true; // ascending-frequency channel order -- confirmed
+                           // against the kernel
     args.fft.mirror = false;
     args.output.sampleFormat = ppf::FilterArgs::fp16;
     // gpu-filter applies this in float before narrowing to half. Scaling
@@ -770,22 +802,29 @@ struct FineChannelizer {
     if (output_voltage_scale != 1.0f)
       args.output.scaleFactor = output_voltage_scale;
 
-    INFO_LOG("FineChannelizer: constructing one shared gpu-filter instance for {} coarse "
-             "channels ({} fine channels each, {} samples/fine-channel, {} taps)",
-             NR_COARSE, NR_FINE, NR_SAMPLES_PER_FINE_CHANNEL, NR_TAPS);
+    INFO_LOG(
+        "FineChannelizer: constructing one shared gpu-filter instance for {} "
+        "coarse "
+        "channels ({} fine channels each, {} samples/fine-channel, {} taps)",
+        NR_COARSE, NR_FINE, NR_SAMPLES_PER_FINE_CHANNEL, NR_TAPS);
     filter = std::make_unique<ppf::Filter>(device, args);
   }
 
-  // Reuse the filter across coarse channels; buffers have FilterInputType/FilterOutputType shapes.
-  // Non-owning wrappers avoid a hang observed with gpu-filter's raw-pointer overload.
-  // See docs/architecture.md for the compatibility constraint.
-  void launchAsync(cudaStream_t stream, void *d_filter_input, void *d_filter_output) {
+  // Reuse the filter across coarse channels; buffers have
+  // FilterInputType/FilterOutputType shapes. Non-owning wrappers avoid a hang
+  // observed with gpu-filter's raw-pointer overload. See docs/architecture.md
+  // for the compatibility constraint.
+  void launchAsync(cudaStream_t stream, void *d_filter_input,
+                   void *d_filter_output) {
     constexpr size_t in_bytes_per_channel = sizeof(FilterInputType) / NR_COARSE;
-    constexpr size_t out_bytes_per_channel = sizeof(FilterOutputType) / NR_COARSE;
+    constexpr size_t out_bytes_per_channel =
+        sizeof(FilterOutputType) / NR_COARSE;
     cu::Stream cuStream((CUstream)stream);
     for (size_t c = 0; c < NR_COARSE; ++c) {
-      cu::DeviceMemory in((CUdeviceptr)((char *)d_filter_input + c * in_bytes_per_channel));
-      cu::DeviceMemory out((CUdeviceptr)((char *)d_filter_output + c * out_bytes_per_channel));
+      cu::DeviceMemory in(
+          (CUdeviceptr)((char *)d_filter_input + c * in_bytes_per_channel));
+      cu::DeviceMemory out(
+          (CUdeviceptr)((char *)d_filter_output + c * out_bytes_per_channel));
       filter->launchAsync(cuStream, out, in);
     }
   }

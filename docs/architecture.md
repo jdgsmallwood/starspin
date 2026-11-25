@@ -53,6 +53,88 @@ flowchart LR
 `release_buffer` (on `ProcessorStateBase`) is the hand-back from a `GPUPipeline` once it's done
 reading a buffer, so `ProcessorState` can reuse that ring-buffer slot for new packets.
 
+### Observing-run lifetime
+
+The observing apps use `ObservingRun` (`observing_run.hpp`) after creating their
+pipeline and capture objects. It publishes the live producer count before arming
+captures, starts writers before packet threads, and owns the threads through
+shutdown. PCAP replay keeps the sequential producer mode. Apps retain their
+scientific setup, monitoring, downstream readiness waits and measurement clocks.
+`stop()` joins packet threads; `finish()` also waits for GPU work, dumps remaining
+visibilities, waits for those transfers and stops writers. Scope exit performs the
+same cleanup if an app exits early. App-specific file flushes follow `finish()`.
+
+```mermaid
+flowchart LR
+    PREP[Publish producer count] --> ARM[Arm capture]
+    ARM --> WRITERS[Start writers]
+    WRITERS --> THREADS[Start packet threads]
+    THREADS --> STOP[Stop and join packet threads]
+    STOP --> GPU[Wait for GPU and dump visibilities]
+    GPU --> DRAIN[Wait for transfers and stop writers]
+```
+
+### GPU resource and graph ownership
+
+Per-buffer `PipelineResources` in the baseline, Starspin, adaptive, beam spectra,
+projection and pulsar pipelines are noncopyable and nonmovable. A `std::deque`
+constructs them at stable addresses, removing manual member-by-member resource
+transfers. The processing stages remain unchanged.
+`ManagedCufftPlan` also prohibits copying and moving its owning handle.
+
+Native fine-channelized adaptive processing uses the actual receiver count for
+TCC, as Starspin already does, rather than allocating extra zero-padded receivers.
+Its beam input buffer holds only the retained fine channels. Coarse filter matrices
+are sized by coarse decomposition channels. Weights-only processing allocates no
+covariance, eigendecomposition or spatial-filter matrices, and does not create
+unused solver or projection-GEMM handles. Legacy staged processing retains its
+original correlator padding. These choices keep the same observation dimensions
+and outputs while reducing the memory needed for overlapping GPU buffers.
+
+`capture_cuda_graph` (`cuda_graph.hpp`) shares the recording, instantiation and
+failed-capture cleanup used by four pipelines. Each pipeline still selects its
+graph sections, warmup, invalidation and eager fallback policy. The shared function
+ends failed recording attempts so the stream can resume eager work.
+
+### Output transfers and steering setup
+
+Eight pipelines use `output_transfer.hpp` to copy contiguous beam, FFT,
+visibility and eigenmode outputs. A rejected writer reservation skips the copy.
+Accepted copies stay asynchronous on the pipeline's stream. One host callback
+marks the output complete after its copies finish. Eigenvalues and eigenvectors
+share one completion. The transfer retains the output through that callback.
+No extra GPU synchronization, staging buffer or callback allocation is added.
+
+```mermaid
+flowchart LR
+    RESERVE[Reserve writer block] --> VALID{Writer attached?}
+    VALID -->|No| SKIP[Skip transfer]
+    VALID -->|Yes| COPY[Enqueue GPU to host copies]
+    COPY --> CALLBACK[Notify output after copies finish]
+    CALLBACK --> READY{All block inputs ready?}
+    ARRIVALS[Arrival flags copied before input release] --> READY
+    COUNTS[Adaptive counts complete separately] --> READY
+    READY -->|Yes| WRITE[Writer publishes block]
+```
+
+The adaptive pipeline keeps its strided visibility copy and count-staging
+callbacks. Beam publication still waits for both payload and counts. Arrival
+flags still copy before ingest can release the input. File formats and writer
+implementations are unchanged.
+
+`make_beam_steering` (`beam_steering.hpp`) shares setup for observing, beamformed
+bandpass, adaptive bandpass and pulsar folding. It loads steering gains only for
+tracked, calibrated beams. It selects the existing coarse or fine gain loader
+and the receiver order used by that app. Pulsar folding retains its explicit
+fine-processing calibration schema, including single-bin builds, and retains
+its physical antenna exclusions. The observing app still applies ingest gains
+only when calibration is not folded into steering.
+
+`BeamSteering` owns an immutable calibration snapshot copied at construction.
+Moving it into a pipeline preserves that snapshot. Callers no longer have to
+keep a separate gain array alive. Refresh timing, weight uploads and the
+dedicated adaptive-beam app's calibration policy are unchanged.
+
 ### CPU worker handoff experiment
 
 `ProcessorState::use_worker_mailboxes` selects an experimental handoff; the default
@@ -105,7 +187,7 @@ Key points the diagram doesn't show directly:
   `GPUPipeline::gpu_landing_samples_ptr`/`gpu_landing_scales_ptr` (`pipeline_base.hpp`) expose the
   device buffers `resolve_gpu_slot()` resolves addresses into.
 - **Validated at 32 channels/4-FPGA** against a synthetic busy-kernel proxy and the real
-  `LambdaGPUPipeline` (`apps/bench_gpudirect_scatter.cu`, `apps/bench_gpu.cu --relocation-check`) —
+  `LambdaGPUPipeline` (`benchmarks/native/bench_gpudirect_scatter.cu`, `benchmarks/native/bench_gpu.cu --relocation-check`) —
   64-channel validation is deferred pending production-scale GPU memory.
 - **Hardware validation remains separate**: the reviewer container includes libibverbs
   headers and compiles the capture backend, but the offline replay does not exercise NIC DMA.

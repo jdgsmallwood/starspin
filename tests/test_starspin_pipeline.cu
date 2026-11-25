@@ -107,9 +107,11 @@ TEST_F(StarspinPipelineTest, VisibilityExactValues) {
       for (size_t p = 0; p < Config::NR_POLARIZATIONS; ++p)
         for (size_t q = 0; q < Config::NR_POLARIZATIONS; ++q) {
           EXPECT_EQ(vis[c][bl][p][q][0], 64.0f)
-              << "real  ch=" << c << " bl=" << bl << " pol=(" << p << "," << q << ")";
+              << "real  ch=" << c << " bl=" << bl << " pol=(" << p << "," << q
+              << ")";
           EXPECT_EQ(vis[c][bl][p][q][1], 0.0f)
-              << "imag  ch=" << c << " bl=" << bl << " pol=(" << p << "," << q << ")";
+              << "imag  ch=" << c << " bl=" << bl << " pol=(" << p << "," << q
+              << ")";
         }
 }
 
@@ -119,7 +121,8 @@ TEST_F(StarspinPipelineTest, VisibilityExactValues) {
 TEST_F(StarspinPipelineTest, PhysicalInvariants) {
   auto r = do_run(constant_sample, constant_scale);
   test_support::assert_all_finite(*r.output->visibilities, "visibilities");
-  test_support::assert_autocorrelation_invariants<Config>(*r.output->visibilities);
+  test_support::assert_autocorrelation_invariants<Config>(
+      *r.output->visibilities);
 }
 
 // ---------------------------------------------------------------------------
@@ -147,9 +150,8 @@ TEST_F(StarspinPipelineTest, TwoChannelConfigProducesExpectedOutput) {
   using Cfg = test_support::SmallTwoChannelConfig;
 
   auto output = std::make_shared<SingleHostMemoryOutput<Cfg>>();
-  auto pipeline =
-      test_support::pipeline_factories::make_starspin_pipeline<Cfg>(
-          Cfg::NR_PACKETS_FOR_CORRELATION);
+  auto pipeline = test_support::pipeline_factories::make_starspin_pipeline<Cfg>(
+      Cfg::NR_PACKETS_FOR_CORRELATION);
   test_support::SyntheticPipelineRun<Cfg> driver(*pipeline, output);
 
   driver.run(
@@ -210,9 +212,8 @@ TEST_F(StarspinPipelineTest, MultiPacketAccumulatesVisibilityPower) {
   using Cfg = test_support::SmallTwoPacketConfig;
 
   auto output = std::make_shared<SingleHostMemoryOutput<Cfg>>();
-  auto pipeline =
-      test_support::pipeline_factories::make_starspin_pipeline<Cfg>(
-          Cfg::NR_PACKETS_FOR_CORRELATION);
+  auto pipeline = test_support::pipeline_factories::make_starspin_pipeline<Cfg>(
+      Cfg::NR_PACKETS_FOR_CORRELATION);
   test_support::SyntheticPipelineRun<Cfg> driver(*pipeline, output);
 
   driver.run(

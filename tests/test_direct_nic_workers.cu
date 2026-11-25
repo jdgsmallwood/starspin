@@ -10,7 +10,7 @@
 TEST(DirectNicWorkers, FourIndependentRingsPreservePacketSamples) {
   using Cfg = LambdaConfig<4, 4, 64, 40, 2, 10, 256, 1, 64, 32, 1>;
   ProcessorState<Cfg, 3, 256, 4> state(256, 64, 0, {},
-                                      {{0, 0}, {1, 1}, {2, 2}, {3, 3}});
+                                       {{0, 0}, {1, 1}, {2, 2}, {3, 3}});
   class Sink : public GPUPipeline {
     void execute_pipeline(FinalPacketData *, const bool = false) override {
       ADD_FAILURE() << "Incomplete test window was published";
@@ -51,8 +51,8 @@ TEST(DirectNicWorkers, FourIndependentRingsPreservePacketSamples) {
         int indices[31], lengths[31];
         sockaddr_in addrs[31]{};
         const int target = std::min(1 + flat % 31, 4 * 128 - flat);
-        const int n = state.reserve_write_batch_strided(
-            fp, linear, target, ptrs, indices);
+        const int n = state.reserve_write_batch_strided(fp, linear, target,
+                                                        ptrs, indices);
         for (int i = 0; i < n; ++i)
           lengths[i] = fill(ptrs[i], fp, (flat + i) / 128, (flat + i) % 128);
         if (flat % 17 == 0)
@@ -63,13 +63,14 @@ TEST(DirectNicWorkers, FourIndependentRingsPreservePacketSamples) {
     });
   }
 
-  const auto deadline = std::chrono::steady_clock::now() +
-                        std::chrono::seconds(10);
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(10);
   while (state.packets_processed.load() < 2048 &&
          std::chrono::steady_clock::now() < deadline)
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   state.shutdown();
-  for (auto &producer : producers) producer.join();
+  for (auto &producer : producers)
+    producer.join();
   completion.join();
 
   ASSERT_EQ(state.packets_processed.load(), 2048);
@@ -93,7 +94,7 @@ TEST(DirectNicWorkers, FourIndependentRingsPreservePacketSamples) {
 TEST(DirectNicWorkers, CompletesWindowsOnlyAfterAllFourRingsCopy) {
   using Cfg = LambdaConfig<1, 4, 64, 40, 2, 10, 8, 1, 64, 32, 1>;
   ProcessorState<Cfg, 3, 256, 4> state(8, 64, 0, {},
-                                      {{0, 0}, {1, 1}, {2, 2}, {3, 3}});
+                                       {{0, 0}, {1, 1}, {2, 2}, {3, 3}});
   class Sink : public GPUPipeline {
   public:
     std::atomic<int> runs{0};
@@ -106,7 +107,8 @@ TEST(DirectNicWorkers, CompletesWindowsOnlyAfterAllFourRingsCopy) {
       // Check copied values at handoff, before recycling the host buffer.
       // This catches a completion barrier or batched-store fence publishing
       // an arrival flag before the corresponding samples are visible.
-      const auto *data = static_cast<const Cfg::PacketFinalDataType *>(packet_data);
+      const auto *data =
+          static_cast<const Cfg::PacketFinalDataType *>(packet_data);
       bool bad = false;
       for (int pkt = 1; pkt <= 8; ++pkt)
         for (int fp = 0; fp < 4; ++fp)
@@ -115,9 +117,10 @@ TEST(DirectNicWorkers, CompletesWindowsOnlyAfterAllFourRingsCopy) {
               bad |= (*data->scales)[0][pkt][fp * 10 + r][pol] != 1;
               for (int t = 0; t < 64; ++t)
                 bad |= (*data->samples)[0][pkt][fp][t][r][pol] !=
-                    std::complex<int8_t>(fp + 1, -fp - 1);
+                       std::complex<int8_t>(fp + 1, -fp - 1);
             }
-      if (bad) bad_samples.fetch_add(1);
+      if (bad)
+        bad_samples.fetch_add(1);
       state_->release_buffer(packet_data->buffer_index);
       runs.fetch_add(1);
     }
@@ -136,9 +139,10 @@ TEST(DirectNicWorkers, CompletesWindowsOnlyAfterAllFourRingsCopy) {
       for (int pkt = 0; pkt <= 24 && state.running.load(); ++pkt) {
         void *ptr;
         int slot;
-        const int n = state.reserve_write_batch_strided(
-            fp, linear, 1, &ptr, &slot);
-        if (n != 1) break;
+        const int n =
+            state.reserve_write_batch_strided(fp, linear, 1, &ptr, &slot);
+        if (n != 1)
+          break;
         const int length = test_support::build_constant_lambda_wire_packet<Cfg>(
             static_cast<uint8_t *>(ptr), 640 + pkt * 64, fp, 0,
             {static_cast<int8_t>(fp + 1), static_cast<int8_t>(-fp - 1)}, 1);
@@ -150,12 +154,13 @@ TEST(DirectNicWorkers, CompletesWindowsOnlyAfterAllFourRingsCopy) {
     });
   }
 
-  const auto deadline = std::chrono::steady_clock::now() +
-                        std::chrono::seconds(5);
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(5);
   while (sink.runs.load() < 3 && std::chrono::steady_clock::now() < deadline)
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   state.shutdown();
-  for (auto &producer : producers) producer.join();
+  for (auto &producer : producers)
+    producer.join();
   completion.join();
 
   EXPECT_EQ(sink.runs.load(), 3);
@@ -167,7 +172,7 @@ TEST(DirectNicWorkers, CompletesWindowsOnlyAfterAllFourRingsCopy) {
 TEST(DirectNicWorkers, FullCommittedRingDoesNotLookEmpty) {
   using Cfg = LambdaConfig<1, 4, 64, 40, 2, 10, 256, 1, 64, 32, 1>;
   ProcessorState<Cfg, 3, 256, 4> state(256, 64, 0, {},
-                                      {{0, 0}, {1, 1}, {2, 2}, {3, 3}});
+                                       {{0, 0}, {1, 1}, {2, 2}, {3, 3}});
   class Sink : public GPUPipeline {
     void execute_pipeline(FinalPacketData *, const bool = false) override {
       ADD_FAILURE() << "Incomplete test window was published";
@@ -190,8 +195,8 @@ TEST(DirectNicWorkers, FullCommittedRingDoesNotLookEmpty) {
   state.commit_write_batch(64, indices, lengths, addrs);
 
   std::thread completion([&] { state.process_packets(); });
-  const auto deadline = std::chrono::steady_clock::now() +
-                        std::chrono::seconds(2);
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(2);
   while (state.packets_processed.load() < 64 &&
          std::chrono::steady_clock::now() < deadline)
     std::this_thread::sleep_for(std::chrono::milliseconds(1));

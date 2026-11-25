@@ -28,14 +28,6 @@ HighFive::HighFive CUDA::cufft CUDA::cusolver cutensor tcc filter psrdada ${CASA
 
 set_target_properties(test_app_common PROPERTIES CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
 add_executable(
-    CUDASpatialFilteringTests test_spatial.cpp
-)
-
-target_link_libraries(CUDASpatialFilteringTests
-        PRIVATE  test_app_common
-)
-
-add_executable(
     PipelineTests test_pipeline.cu
 )
 
@@ -135,6 +127,17 @@ add_library(test_support INTERFACE)
 target_include_directories(test_support INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_support INTERFACE test_app_common)
 
+add_executable(RuntimeTests test_runtime.cu)
+target_link_libraries(RuntimeTests PRIVATE test_support)
+if(IBVERBS_LIBRARY)
+  target_link_libraries(RuntimeTests PRIVATE ${IBVERBS_LIBRARY})
+endif()
+
+add_executable(OutputTransferTests test_output_transfer.cu)
+target_link_libraries(OutputTransferTests PRIVATE test_support)
+add_executable(SteeringSetupTests test_beam_steering.cu)
+target_link_libraries(SteeringSetupTests PRIVATE test_support)
+
 add_executable(
   PipelineHarnessSelfTest support/test_harness_selftest.cu
 )
@@ -219,17 +222,20 @@ set_target_properties(FineChannelizedStarspinTests PROPERTIES CUDA_ARCHITECTURES
 # Standalone processor-path benchmark (not a gtest — run directly).
 # Measures process_all_available_packets() throughput plus hash-lookup,
 # gettimeofday, and pool-alloc microbenchmarks for the six hot-path fixes.
-add_executable(benchmark_processor benchmark_processor.cu)
+add_executable(benchmark_processor EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/benchmarks/native/benchmark_processor.cu)
+target_include_directories(benchmark_processor PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 target_link_libraries(benchmark_processor PRIVATE test_app_common)
 set_target_properties(benchmark_processor PROPERTIES CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
 
 include(GoogleTest)
+gtest_discover_tests(RuntimeTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
+gtest_discover_tests(OutputTransferTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
+gtest_discover_tests(SteeringSetupTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
 gtest_discover_tests(IngestTraceTests)
 gtest_discover_tests(ProcessorDecoupledTests TEST_PREFIX "Decoupled.")
-gtest_discover_tests(CUDASpatialFilteringTests)
 gtest_discover_tests(CUDASpatialFilteringCPUTests)
 gtest_discover_tests(PipelineTests DISCOVERY_TIMEOUT 60)
-gtest_discover_tests(WriterTests)
+gtest_discover_tests(WriterTests PROPERTIES TIMEOUT 30)
 gtest_discover_tests(ProcessorTests)
 gtest_discover_tests(ProcessorDirectNicTests)
 gtest_discover_tests(ProcessorDirectNicBatchTests TEST_PREFIX "Batch.")
@@ -276,13 +282,13 @@ gtest_discover_tests(FineChannelizedStarspinTests
 add_test(
   NAME AdaptiveDetectionReferencePythonTests
   COMMAND ${Python3_EXECUTABLE}
-          ${PROJECT_SOURCE_DIR}/scripts/adaptive_detection_reference.py
+          ${PROJECT_SOURCE_DIR}/tests/tools/adaptive_detection_reference.py
           --self-test)
 
 add_test(
   NAME AdaptiveDetectionParityPythonCheck
   COMMAND ${Python3_EXECUTABLE}
-          ${PROJECT_SOURCE_DIR}/scripts/check_adaptive_detection_parity.py
+          ${PROJECT_SOURCE_DIR}/tests/tools/check_adaptive_detection_parity.py
           --adaptive-test-bin $<TARGET_FILE:AdaptivePipelineTests>)
 if(TEST_CUDA_ENV)
   set_tests_properties(

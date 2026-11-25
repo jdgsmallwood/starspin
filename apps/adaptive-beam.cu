@@ -1,4 +1,5 @@
 #include "spatial/common.hpp"
+#include "spatial/observing_run.hpp"
 #include "spatial/run_audit.hpp"
 #include "spatial/adaptive_calibration.hpp"
 
@@ -16,7 +17,8 @@
 
 template <BeamformingMode Mode>
 int run_beam(CommonArgs args, const std::string &calibration, bool protect_sun,
-             int null_rank, bool record_visibilities, int num_buffers, int argc, char **argv) {
+             int null_rank, bool record_visibilities, int num_buffers, int argc,
+             char **argv) {
 
   std::signal(SIGINT, signal_handler);
 
@@ -228,58 +230,23 @@ int run_beam(CommonArgs args, const std::string &calibration, bool protect_sun,
     pipeline.set_stream_permutation(args.canonical_recv_perm,
                                     args.canonical_pol_perm);
   pipeline.prepare_cuda_graphs();
-  beam_file.createAttribute<unsigned long long>("captured_cuda_graphs", pipeline.cuda_graph_count());
+  beam_file.createAttribute<unsigned long long>("captured_cuda_graphs",
+                                                pipeline.cuda_graph_count());
   std::cout << "Initializing packet capture...\n";
   auto capture = make_packet_captures(args, 512 * 1024 * 1024);
-  if (args.pcap_filename.empty())
-    state.nr_capture_threads = static_cast<int>(capture.size());
-#ifdef HAVE_IBVERBS
-  if (args.capture_backend == "ibverbs")
-    arm_ibverbs_zero_copy_captures(capture, state);
-#endif
+  ObservingRun run(state, pipeline, output, capture, args);
   INFO_LOG("Ring buffer size: {} packets\n", DEFAULT_PACKET_RING_BUFFER_SIZE);
   std::cout << "Starting threads...\n";
   const auto measurement_start = std::chrono::steady_clock::now();
-  std::vector<std::thread> receiver_threads;
-  for (auto i = 0; i < (int)capture.size(); ++i) {
-    receiver_threads.emplace_back(
-        [&capture, &state, i]() { capture[i]->get_packets(state); });
-  }
+  run.start();
 
-  std::thread processor([&state]() { state.process_packets(); });
-  std::thread pipeline_feeder([&state]() { state.pipeline_feeder(); });
-  // Start writer thread
-  output->start_writer_loop();
   std::cout << "Setup completed. Ready to receive!" << std::endl;
   monitor_app_stats(state, capture, args);
 
-  // Cleanup
   INFO_LOG("\nShutting down...\n");
   std::cout << "Shutting down...\n";
-  state.running.store(0, std::memory_order_release);
-  state.shutdown();
+  run.finish();
 
-  std::cout << "Waiting for receivers to finish...\n";
-  for (auto &t : receiver_threads) {
-    if (t.joinable()) {
-      t.join();
-    }
-  }
-  std::cout << "Waiting for processor to finish...\n";
-  processor.join();
-  std::cout << "Waiting for pipeline feeder to finish...\n";
-  pipeline_feeder.join();
-  std::cout << "Dumping visibilities....\n";
-  cudaDeviceSynchronize();
-  pipeline.dump_visibilities();
-  cudaDeviceSynchronize();
-
-  std::cout << "Synchronizing GPU...\n";
-  cudaDeviceSynchronize();
-
-  std::cout << "Stopping writers...\n";
-  output->running_ = false;
-  output->stop_writers();
   beam_file.flush();
   if (vis_file)
     vis_file->flush();
@@ -363,7 +330,8 @@ int main(int argc, char **argv) {
         .store_into(rank);
     auto args = parse_common_args(program, argc, argv, false);
     if (gpu_buffers < 1 || gpu_buffers > NR_OBSERVING_PACKET_BUFFERS)
-      throw std::invalid_argument("GPU buffer count must be positive and no larger than the input buffer count");
+      throw std::invalid_argument("GPU buffer count must be positive and no "
+                                  "larger than the input buffer count");
     if (!program.is_used("--steering-update-interval-seconds"))
       args.steering_update_interval_seconds = 1.0;
     if (!(args.steering_update_interval_seconds > 0) ||
@@ -449,13 +417,16 @@ int main(int argc, char **argv) {
             "Sun protection requires exactly one Sun target");
     }
     if (mode == "weights-only")
-      return run_beam<BeamformingMode::WeightsOnly>(
-          args, calibration, protect, rank, record_visibilities, gpu_buffers, argc, argv);
+      return run_beam<BeamformingMode::WeightsOnly>(args, calibration, protect,
+                                                    rank, record_visibilities,
+                                                    gpu_buffers, argc, argv);
     if (mode == "coarse")
       return run_beam<BeamformingMode::Coarse>(args, calibration, protect, rank,
-                                               record_visibilities, gpu_buffers, argc, argv);
+                                               record_visibilities, gpu_buffers,
+                                               argc, argv);
     return run_beam<BeamformingMode::Fine>(args, calibration, protect, rank,
-                                           record_visibilities, gpu_buffers, argc, argv);
+                                           record_visibilities, gpu_buffers,
+                                           argc, argv);
   } catch (const std::exception &error) {
     std::cerr << "adaptive_beam: " << error.what() << std::endl;
     return 1;

@@ -1,5 +1,6 @@
 #include "dada_def.h"
-#include "spatial/common.hpp"
+#include "spatial/beam_steering.hpp"
+#include "spatial/observing_run.hpp"
 #include "spatial/deripple.hpp"
 #include <optional>
 
@@ -45,9 +46,9 @@ int main(int argc, char *argv[]) {
 
   std::optional<CoarsePfbDeripple> deripple;
   if (!args.deripple_config_filename.empty()) {
-    deripple = load_coarse_pfb_deripple(
-        args.deripple_config_filename, Config::NR_FINE_CHANNELS,
-        Config::NR_FINE_CHANNEL_EDGE_TRIM);
+    deripple = load_coarse_pfb_deripple(args.deripple_config_filename,
+                                        Config::NR_FINE_CHANNELS,
+                                        Config::NR_FINE_CHANNEL_EDGE_TRIM);
     std::cout << "Using pulsar-output de-ripple response "
               << deripple->response_id << "\n";
   }
@@ -60,8 +61,7 @@ int main(int argc, char *argv[]) {
 
   auto fpga_delays = build_fpga_delay_array<nr_fpga_sources>(args);
 
-  ProcessorState<Config, num_packet_buffers, packet_ring_size>
-      state(
+  ProcessorState<Config, num_packet_buffers, packet_ring_size> state(
       nr_lambda_packets_for_correlation, nr_lambda_time_steps_per_packet,
       args.min_freq_channel, fpga_delays, args.fpga_ids, args.packet_format);
 
@@ -69,14 +69,14 @@ int main(int argc, char *argv[]) {
   // Output object non-null (the pipeline uses that as its output-enable bit),
   // but do not create the old diagnostic FFT/eigen HDF5 writers: at 1120 fine
   // channels they consume substantial memory and I/O without helping DSPSR.
-  std::string audit_filename = make_default_filename(
-      "pulsar_fold", args.min_freq_channel, num_lambda_channels,
-      args.fpga_id_vec);
-  write_stream_mapping_csv(
-      args, audit_sidecar_filename(audit_filename),
-      nr_lambda_receivers_per_packet, nr_lambda_polarizations);
-  auto output = std::make_shared<BufferedOutput<Config>>(
-      nullptr, nullptr, nullptr, nullptr);
+  std::string audit_filename =
+      make_default_filename("pulsar_fold", args.min_freq_channel,
+                            num_lambda_channels, args.fpga_id_vec);
+  write_stream_mapping_csv(args, audit_sidecar_filename(audit_filename),
+                           nr_lambda_receivers_per_packet,
+                           nr_lambda_polarizations);
+  auto output = std::make_shared<BufferedOutput<Config>>(nullptr, nullptr,
+                                                         nullptr, nullptr);
 
   std::cout << "Loading weights...\n";
   BeamWeightsT<Config> h_weights{};
@@ -114,15 +114,17 @@ int main(int argc, char *argv[]) {
 
               h_weights.weights[i][l][j][receiver_idx] = std::complex<__half>(
                   __float2half(
-                      args.beam_weights
-                          ["weights"][std::to_string(args.min_freq_channel + coarse_i)]
-                          [pol_string][std::to_string(
-                              args.antenna_mapping[receiver_idx])]["real"]),
+                      args.beam_weights["weights"][std::to_string(
+                          args.min_freq_channel + coarse_i)][pol_string]
+                                       [std::to_string(
+                                           args.antenna_mapping[receiver_idx])]
+                                       ["real"]),
                   __float2half(
-                      args.beam_weights
-                          ["weights"][std::to_string(args.min_freq_channel + coarse_i)]
-                          [pol_string][std::to_string(
-                              args.antenna_mapping[receiver_idx])]["imag"]));
+                      args.beam_weights["weights"][std::to_string(
+                          args.min_freq_channel + coarse_i)][pol_string]
+                                       [std::to_string(
+                                           args.antenna_mapping[receiver_idx])]
+                                       ["imag"]));
             }
           }
         }
@@ -130,12 +132,6 @@ int main(int argc, char *argv[]) {
     }
   }
 
-  // Fold calibration into the synthesized steering weights rather than
-  // applying it again elsewhere (see compute_steering_weights() in
-  // pipeline.hpp). `calibration_gains` is declared first so it outlives
-  // `beam_steering`/`pipeline`.
-  const bool fold_calibration_into_steering =
-      !args.beam_targets.empty() && args.apply_gains;
   const bool use_canonical = !args.canonical_recv_perm.empty();
   const auto &active_mapping =
       use_canonical ? args.canonical_antenna_mapping : args.antenna_mapping;
@@ -155,20 +151,10 @@ int main(int argc, char *argv[]) {
                                std::to_string(excluded_antenna) +
                                " is absent from the active stream map");
   }
-  typename Config::FineAntennaGains calibration_gains{};
-  if (fold_calibration_into_steering) {
-    calibration_gains = get_fine_beam_gains_structure<Config>(
-        args, beam_mapping);
-  }
-
-  // The DADA sink rotates three GPU buffers to overlap host transfer,
-  // channelization/beamforming, and DADA output transfer.
-  BeamSteering<Config> beam_steering(
-      args.beam_targets, args.antenna_positions, beam_mapping,
-      args.frequency_plan, args.min_freq_channel, args.array_location,
-      args.steering_update_interval_seconds, /*num_buffers=*/3,
-      fold_calibration_into_steering ? &calibration_gains : nullptr,
-      args.steering_utc);
+  // Keep pulsar's fine-processing calibration schema and physical exclusions.
+  auto beam_steering =
+      make_beam_steering<Config>(args, /*num_buffers=*/3, beam_mapping,
+                                 SteeringGainFormat::FineProcessing);
 
   std::cout << "Initializing pipeline...\n";
   key_t rfi_dada_key = 0xbeef;
@@ -185,7 +171,8 @@ int main(int argc, char *argv[]) {
   pipeline.set_state(&state);
   pipeline.set_output(output);
   if (use_canonical)
-    pipeline.set_stream_permutation(args.canonical_recv_perm, args.canonical_pol_perm);
+    pipeline.set_stream_permutation(args.canonical_recv_perm,
+                                    args.canonical_pol_perm);
 
   // The DADA header is published from the pipeline constructor, before its
   // CUDA warm-up. DSPSR may still need substantially longer than that warm-up
@@ -195,8 +182,8 @@ int main(int argc, char *argv[]) {
   if (const char *ready_file = std::getenv("SPATIAL_CAPTURE_READY_FILE")) {
     std::cout << "Waiting for downstream-ready sentinel: " << ready_file
               << std::endl;
-    const auto deadline = std::chrono::steady_clock::now() +
-                          std::chrono::seconds(120);
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(120);
     while (!std::ifstream(ready_file).good() &&
            std::chrono::steady_clock::now() < deadline) {
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -209,66 +196,17 @@ int main(int argc, char *argv[]) {
   }
   std::cout << "Initializing packet capture...\n";
   auto capture = make_packet_captures(args, 512 * 1024 * 1024);
-  // The ibverbs direct-to-ring arming step reserves its initial WR slots via
-  // reserve_write_batch_strided().  Publish the producer count first so each
-  // QP gets a disjoint lane (i, i+N, i+2N, ...).  Arming while this is still
-  // zero makes every QP use stride one and overlap another QP's reservations,
-  // pairing one FPGA's payload with another FPGA's source-IP metadata.
-  // PCAPPacketCapture uses the legacy sequential write_index path. Only live
-  // NIC captures publish the per-thread claims consumed by strided mode.
-  state.nr_capture_threads = args.pcap_filename.empty()
-                                 ? static_cast<int>(capture.size())
-                                 : 0;
-#ifdef HAVE_IBVERBS
-  // Keep capture ownership consistent with ProcessorState's four-producer
-  // strided consumer.  Without arming this path, LibibverbsPacketCapture
-  // falls back to its legacy shared sequential writer while process_packets()
-  // consumes per-thread strided claims; the 6144-slot ring then fills with
-  // Received=6144, Processed=0 and cannot make forward progress.
-  if (args.pcap_filename.empty() && args.capture_backend == "ibverbs") {
-    std::cout << "ibverbs receive mode: direct into packet ring (no staging memcpy)\n";
-    arm_ibverbs_zero_copy_captures(capture, state);
-  }
-#endif
+  ObservingRun run(state, pipeline, output, capture, args);
   INFO_LOG("Ring buffer size: {} packets\n", packet_ring_size);
   std::cout << "Starting threads...\n";
-  std::vector<std::thread> receiver_threads;
-  for (auto i = 0; i < (int)capture.size(); ++i) {
-    receiver_threads.emplace_back(
-        [&capture, &state, i]() { capture[i]->get_packets(state); });
-  }
-
-  std::thread processor([&state]() { state.process_packets(); });
-  std::thread pipeline_feeder([&state]() { state.pipeline_feeder(); });
+  run.start();
 
   std::cout << "Setup completed. Ready to receive!" << std::endl;
   monitor_app_stats(state, capture, args);
 
-  // Cleanup
   INFO_LOG("\nShutting down...\n");
   std::cout << "Shutting down...\n";
-  state.running.store(0, std::memory_order_release);
-  state.shutdown();
-
-  std::cout << "Waiting for receivers to finish...\n";
-  for (auto &t : receiver_threads) {
-    if (t.joinable()) {
-      t.join();
-    }
-  }
-  std::cout << "Waiting for processor to finish...\n";
-  processor.join();
-  std::cout << "Waiting for pipeline feeder to finish...\n";
-  pipeline_feeder.join();
-  std::cout << "Dumping visibilities....\n";
-  cudaDeviceSynchronize();
-  pipeline.dump_visibilities();
-  cudaDeviceSynchronize();
-
-  std::cout << "Synchronizing GPU...\n";
-  cudaDeviceSynchronize();
-
-  std::cout << "Stopping writers...\n";
+  run.finish();
   FLUSH_LOG();
   spdlog::shutdown();
   std::cout << "Shutdown complete.\n";

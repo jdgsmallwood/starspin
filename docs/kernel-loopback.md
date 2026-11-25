@@ -35,7 +35,7 @@ second host terminal:
 
 ```bash
 docker exec -w /workspace starspin-loopback \
-  python3 scripts/send_codif_fixture.py --packets 100000 --pps 5000
+  python3 tests/tools/send_codif_fixture.py --packets 100000 --pps 5000
 ```
 
 Use your image name and build directory if different. The sender is deliberately

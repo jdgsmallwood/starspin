@@ -84,9 +84,7 @@ means something that matters to a real run broke.
   `assert_all_finite` (catches NaN/Inf from uninitialized memory, bad FFT plans, eigendecomposition
   blowups, ...), `assert_autocorrelation_invariants` (same-polarization autocorrelations are real
   and non-negative; each receiver's polarization covariance matrix is Hermitian — see the note
-  below on why this isn't full baseline-level Hermitian symmetry), `assert_eigenvalues_ascending_nonnegative`
-  (cuSOLVER's `cusolverDnXsyevBatched` contract), `assert_tone_detected` (feed a known-frequency
-  tone, assert the FFT peak lands at the expected bin — robust to scaling/normalization changes).
+  below on why this isn't full baseline-level Hermitian symmetry).
 - **`test_harness_selftest.cu`** — `PipelineHarnessSelfTest`, proving the harness is wired
   correctly by reproducing `test_pipeline.cu::Ex1`'s hand-derived exact values
   (`beam_data == (8, -8)`, `visibilities == (64, 0)`) end to end through the harness, *and*
@@ -104,7 +102,39 @@ Correlator stores visibilities in **packed lower-triangular** form —
 per-polarization covariance block `V[baseline(r,r)][p][q]` is square and must still be Hermitian
 PSD, regardless of how the correlator lays out cross-baseline pairs.
 
+## Capture and GPU resource lifetime
+
+`RuntimeTests` exercises real CUDA graph capture, graph replay, failed capture
+and eager fallback on the same stream. Its observing-run checks use real
+`ProcessorState` threads with synthetic capture inputs: producer count must be
+published before arming, replay must retain sequential mode, and GPU completion
+must precede writer shutdown. It also checks arming failure and scope-exit cleanup.
+
+`PipelineHarnessSelfTest.RepeatedMultiBufferResourceLifetime` repeatedly creates
+and destroys the six pipelines with fixed-address resource storage. It uses
+dimensions that leave their FFT detection paths nonempty. Existing numerical
+tests remain responsible for the output values and physical invariants.
+
+These tests require GPU access. Run them outside the sandbox, followed by the
+complete CTest suite. Set `ADAPTIVE_PARITY_OUTPUT` to a writable HDF5 path when
+running CTest to execute the fixture-generation test as well; the separate
+`AdaptiveDetectionParityPythonCheck` independently generates and checks its
+own fixture.
+
 ## Arrival-mask ownership
+
+`OutputTransferTests` holds a real CUDA stream before queued copies and checks
+real `BufferedOutput` writers cannot drain early. It then verifies beam,
+visibility, FFT and both eigen outputs across repeated two-slot ring wraps.
+Beam counts must complete separately before the beam can drain. Missing writers
+must skip transfers without touching null pointers.
+
+`SteeringSetupTests` checks the coarse/fine grid, hardware/canonical receiver
+order, tracked/untracked beams and gains enabled/disabled through the shared
+setup function. Expected weights use independently calculated inverse gains.
+It also checks pulsar's single-bin fine-schema requirement and calibration
+ownership after caller changes and moves. These checks run alongside the
+existing pointing, replay-clock, all-buffer refresh and pipeline value tests.
 
 `LambdaGPUPipeline`, `LambdaCorrBeamOnlyGPUPipeline`, and
 `LambdaAdaptiveBeamformedSpectraPipeline` reserve their beam output and copy

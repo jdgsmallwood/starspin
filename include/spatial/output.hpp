@@ -17,8 +17,7 @@
 
 // forward declarations
 
-template <typename BeamT, typename ArrivalsT, typename TCount>
-class BeamWriter;
+template <typename BeamT, typename ArrivalsT, typename TCount> class BeamWriter;
 template <typename T> class VisibilitiesWriter;
 template <typename TVal, typename TVec, typename TCount> class EigenWriter;
 template <typename T> class FFTWriter;
@@ -27,10 +26,11 @@ class Output {
 public:
   // Call before ingest can release and clear the input packet's arrival flags.
   size_t register_beam_data_block_with_arrivals(FinalPacketData &packet) {
-    const size_t block = register_beam_data_block(packet.start_seq_id, packet.end_seq_id);
+    const size_t block =
+        register_beam_data_block(packet.start_seq_id, packet.end_seq_id);
     if (block != std::numeric_limits<size_t>::max()) {
-      std::memcpy(get_arrivals_data_landing_pointer(block), packet.get_arrivals_ptr(),
-                  packet.get_arrivals_size());
+      std::memcpy(get_arrivals_data_landing_pointer(block),
+                  packet.get_arrivals_ptr(), packet.get_arrivals_size());
       register_arrivals_transfer_complete(block);
     }
     return block;
@@ -75,19 +75,21 @@ public:
 template <typename T> class SingleHostMemoryOutput : public Output {
 
 public:
-  // Time axis must match T::NR_TIME_STEPS_PER_FINE_CHANNEL (packet_formats.hpp), not the raw
-  // T::NR_PACKETS_FOR_CORRELATION * T::NR_TIME_STEPS_PER_PACKET -- the pipeline's beamformer
-  // output shrinks to the per-fine-channel length once channelization is active, and this
-  // landing buffer must match what execute_pipeline's cudaMemcpyAsync actually transfers.
-  using BeamOutput =
-      __half[T::NR_CHANNELS][T::NR_POLARIZATIONS][T::NR_BEAMS]
-            [T::NR_TIME_STEPS_PER_FINE_CHANNEL][2];
+  // Time axis must match T::NR_TIME_STEPS_PER_FINE_CHANNEL
+  // (packet_formats.hpp), not the raw T::NR_PACKETS_FOR_CORRELATION *
+  // T::NR_TIME_STEPS_PER_PACKET -- the pipeline's beamformer output shrinks to
+  // the per-fine-channel length once channelization is active, and this landing
+  // buffer must match what execute_pipeline's cudaMemcpyAsync actually
+  // transfers.
+  using BeamOutput = __half[T::NR_CHANNELS][T::NR_POLARIZATIONS][T::NR_BEAMS]
+                           [T::NR_TIME_STEPS_PER_FINE_CHANNEL][2];
   static constexpr int NR_BASELINES =
       T::NR_PADDED_RECEIVERS * (T::NR_PADDED_RECEIVERS + 1) / 2;
   using Visibilities = float[T::NR_CHANNELS][T::NR_BASELINES_UNPADDED]
                             [T::NR_POLARIZATIONS][T::NR_POLARIZATIONS][2];
-  // Pre-channelization: arrivals are packet-level (one bit per raw FPGA/coarse channel), matching
-  // T::ArrivalsOutputType / packet_data->get_arrivals_size(), not the widened T::NR_CHANNELS.
+  // Pre-channelization: arrivals are packet-level (one bit per raw FPGA/coarse
+  // channel), matching T::ArrivalsOutputType /
+  // packet_data->get_arrivals_size(), not the widened T::NR_CHANNELS.
   using Arrivals = bool[T::NR_FPGA_CHANNELS][T::NR_PACKETS_FOR_CORRELATION + 2]
                        [T::NR_FPGA_SOURCES];
   using Eigenvalues = typename T::EigenvalueOutputType;
@@ -157,15 +159,15 @@ public:
     return (void *)fft_output;
   }
 
-  void register_beam_data_transfer_complete(const size_t block_num) override {};
+  void register_beam_data_transfer_complete(const size_t block_num) override{};
   void
-  register_visibilities_transfer_complete(const size_t block_num) override {};
-  void register_arrivals_transfer_complete(const size_t block_num) override {};
+  register_visibilities_transfer_complete(const size_t block_num) override{};
+  void register_arrivals_transfer_complete(const size_t block_num) override{};
   void register_eigendecomposition_data_transfer_complete(
-      const size_t block_num) override {};
+      const size_t block_num) override{};
   void
-  register_beam_counts_transfer_complete(const size_t block_num) override {};
-  void register_fft_transfer_complete(const size_t block_num) override {};
+  register_beam_counts_transfer_complete(const size_t block_num) override{};
+  void register_fft_transfer_complete(const size_t block_num) override{};
 
   SingleHostMemoryOutput() {
     CUDA_CHECK(cudaMallocHost((void **)&beam_data, sizeof(BeamOutput)));
@@ -173,26 +175,26 @@ public:
     // This output receives the integrated visibility D2H copy. Match the
     // GPU-local transparent-hugepage input layout, with a pinned fallback.
     cpu_set_t previous_affinity;
-    const bool have_affinity =
-        sched_getaffinity(0, sizeof(previous_affinity), &previous_affinity) == 0;
+    const bool have_affinity = sched_getaffinity(0, sizeof(previous_affinity),
+                                                 &previous_affinity) == 0;
     bool restore_affinity = false;
 #ifdef SPATIAL_THP_INPUT_BUFFERS
     if (have_affinity) {
-      const int cpu = T::PacketFinalDataType::input_buffer_cpu(previous_affinity);
+      const int cpu =
+          T::PacketFinalDataType::input_buffer_cpu(previous_affinity);
       if (cpu >= 0) {
         cpu_set_t target;
         CPU_ZERO(&target);
         CPU_SET(cpu, &target);
-        restore_affinity =
-            sched_setaffinity(0, sizeof(target), &target) == 0;
+        restore_affinity = sched_setaffinity(0, sizeof(target), &target) == 0;
       }
     }
 #endif
     constexpr size_t alignment = 2 * 1024 * 1024;
     visibilities_mapping_bytes = sizeof(Visibilities) + alignment;
-    visibilities_mapping = mmap(nullptr, visibilities_mapping_bytes,
-                                PROT_READ | PROT_WRITE,
-                                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    visibilities_mapping =
+        mmap(nullptr, visibilities_mapping_bytes, PROT_READ | PROT_WRITE,
+             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     bool registered = false;
     if (visibilities_mapping != MAP_FAILED) {
       const uintptr_t aligned =
@@ -254,20 +256,18 @@ template <typename T, typename FFTOutput = typename T::FFTOutputType,
 class BufferedOutput : public Output {
 public:
   BufferedOutput(
-      std::unique_ptr<
-          BeamWriter<BeamOutputType, typename T::ArrivalsOutputType,
-                     EigenmodeCounts>>
+      std::unique_ptr<BeamWriter<BeamOutputType, typename T::ArrivalsOutputType,
+                                 EigenmodeCounts>>
           beam_writer,
       std::unique_ptr<VisibilitiesWriter<typename T::VisibilitiesOutputType>>
           vis_writer,
-      std::unique_ptr<
-          EigenWriter<Eigenvalues, Eigenvectors, EigenmodeCounts>>
+      std::unique_ptr<EigenWriter<Eigenvalues, Eigenvectors, EigenmodeCounts>>
           eigen_writer,
       std::unique_ptr<FFTWriter<FFTOutput>> fft_writer)
       : beam_writer_(std::move(beam_writer)),
         vis_writer_(std::move(vis_writer)),
         eigen_writer_(std::move(eigen_writer)),
-        fft_writer_(std::move(fft_writer)), running_(true) {};
+        fft_writer_(std::move(fft_writer)), running_(true){};
 
   ~BufferedOutput() {
     running_ = false;
@@ -416,8 +416,7 @@ public:
     eigen_writer_->notify();
   }
 
-  void
-  register_beam_counts_transfer_complete(const size_t block_num) override {
+  void register_beam_counts_transfer_complete(const size_t block_num) override {
     if (beam_writer_ == nullptr) {
       return;
     }

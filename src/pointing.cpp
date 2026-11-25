@@ -36,8 +36,8 @@ topocentric_direction(double ra_deg, double dec_deg,
   Vector<Double> azel_rad = azel.getAngle("rad").getValue();
   double az = azel_rad[0];
   double el = azel_rad[1];
-  std::cout << "Updating Beam weights. " << "Az is " << az << " and el is "
-            << el << std::endl;
+  std::cout << "Updating Beam weights. "
+            << "Az is " << az << " and el is " << el << std::endl;
 
   DirectionCosines dc;
   dc.l = std::sin(az) * std::cos(el);
@@ -47,16 +47,21 @@ topocentric_direction(double ra_deg, double dec_deg,
 }
 
 DirectionCosines solar_direction(std::chrono::system_clock::time_point utc_time,
-                                 double latitude_deg, double longitude_deg, double height_m) {
+                                 double latitude_deg, double longitude_deg,
+                                 double height_m) {
   using namespace casacore;
-  MPosition site(MVPosition(Quantity(height_m, "m"), Quantity(longitude_deg, "deg"),
-                            Quantity(latitude_deg, "deg")), MPosition::WGS84);
+  MPosition site(MVPosition(Quantity(height_m, "m"),
+                            Quantity(longitude_deg, "deg"),
+                            Quantity(latitude_deg, "deg")),
+                 MPosition::WGS84);
   MEpoch epoch(Quantity(to_mjd_utc(utc_time), "d"), MEpoch::UTC);
   MeasFrame frame(epoch, site);
   MDirection target(MDirection::Ref(MDirection::SUN, frame));
   // ENU antenna coordinates use geodetic up, as does Astropy AltAz.
-  const auto azel = MDirection::Convert(target, MDirection::Ref(MDirection::AZELGEO, frame))();
+  const auto azel = MDirection::Convert(
+      target, MDirection::Ref(MDirection::AZELGEO, frame))();
   const auto angles = azel.getAngle("rad").getValue();
   const double az = angles[0], el = angles[1];
-  return {std::sin(az) * std::cos(el), std::cos(az) * std::cos(el), std::sin(el)};
+  return {std::sin(az) * std::cos(el), std::cos(az) * std::cos(el),
+          std::sin(el)};
 }

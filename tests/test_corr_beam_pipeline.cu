@@ -114,9 +114,11 @@ TEST_F(CorrBeamOnlyPipelineTest, BeamOutputExactValues) {
       for (size_t b = 0; b < Config::NR_BEAMS; ++b)
         for (size_t t = 0; t < NR_SAMPLES; ++t) {
           EXPECT_EQ(__half2float(beam[c][p][b][t][0]), 8.0f)
-              << "real  ch=" << c << " pol=" << p << " beam=" << b << " t=" << t;
+              << "real  ch=" << c << " pol=" << p << " beam=" << b
+              << " t=" << t;
           EXPECT_EQ(__half2float(beam[c][p][b][t][1]), -8.0f)
-              << "imag  ch=" << c << " pol=" << p << " beam=" << b << " t=" << t;
+              << "imag  ch=" << c << " pol=" << p << " beam=" << b
+              << " t=" << t;
         }
 }
 
@@ -133,9 +135,11 @@ TEST_F(CorrBeamOnlyPipelineTest, VisibilityExactValues) {
       for (size_t p = 0; p < Config::NR_POLARIZATIONS; ++p)
         for (size_t q = 0; q < Config::NR_POLARIZATIONS; ++q) {
           EXPECT_EQ(vis[c][bl][p][q][0], 64.0f)
-              << "real  ch=" << c << " bl=" << bl << " pol=(" << p << "," << q << ")";
+              << "real  ch=" << c << " bl=" << bl << " pol=(" << p << "," << q
+              << ")";
           EXPECT_EQ(vis[c][bl][p][q][1], 0.0f)
-              << "imag  ch=" << c << " bl=" << bl << " pol=(" << p << "," << q << ")";
+              << "imag  ch=" << c << " bl=" << bl << " pol=(" << p << "," << q
+              << ")";
         }
 }
 
@@ -147,7 +151,8 @@ TEST_F(CorrBeamOnlyPipelineTest, PhysicalInvariants) {
                   constant_sample, constant_scale);
   test_support::assert_all_finite(*r.output->beam_data, "beam_data");
   test_support::assert_all_finite(*r.output->visibilities, "visibilities");
-  test_support::assert_autocorrelation_invariants<Config>(*r.output->visibilities);
+  test_support::assert_autocorrelation_invariants<Config>(
+      *r.output->visibilities);
 }
 
 // ---------------------------------------------------------------------------
@@ -229,9 +234,11 @@ TEST_F(CorrBeamOnlyPipelineTest, BeamAmplitudeScalesWithWeightMagnitude) {
       for (size_t b = 0; b < Config::NR_BEAMS; ++b)
         for (size_t t = 0; t < NR_SAMPLES; ++t) {
           EXPECT_EQ(__half2float(beam[c][p][b][t][0]), 16.0f)
-              << "real  ch=" << c << " pol=" << p << " beam=" << b << " t=" << t;
+              << "real  ch=" << c << " pol=" << p << " beam=" << b
+              << " t=" << t;
           EXPECT_EQ(__half2float(beam[c][p][b][t][1]), -16.0f)
-              << "imag  ch=" << c << " pol=" << p << " beam=" << b << " t=" << t;
+              << "imag  ch=" << c << " pol=" << p << " beam=" << b
+              << " t=" << t;
         }
 
   // Visibilities must be identical to the unity-weight case (64, 0).

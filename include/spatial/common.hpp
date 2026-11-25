@@ -169,7 +169,8 @@ public:
         if (fpga_id < 0 || std::to_string(fpga_id) != fpga)
           throw std::runtime_error("Invalid antenna_mapping FPGA ID: " + fpga);
         if (!mapping.is_array() || mapping.size() != 10)
-          throw std::runtime_error("antenna_mapping requires ten receiver IDs per FPGA");
+          throw std::runtime_error(
+              "antenna_mapping requires ten receiver IDs per FPGA");
         for (int receiver = 0; receiver < 10; ++receiver)
           base_maps[fpga_id][receiver] = mapping.at(receiver).get<int>();
       }
@@ -185,13 +186,15 @@ public:
       int stream_offset = i * 10; // 0 for 1st, 10 for 2nd, 20 for 3rd...
 
       if (base_maps.empty()) {
-        // Without a site map these are logical receiver indices, not physical antenna IDs.
+        // Without a site map these are logical receiver indices, not physical
+        // antenna IDs.
         for (int receiver = 0; receiver < 10; ++receiver)
           combined[stream_offset + receiver] = stream_offset + receiver;
         continue;
       }
       if (base_maps.find(fpga_id) == base_maps.end())
-        throw std::runtime_error("Missing antenna mapping for FPGA " + std::to_string(fpga_id));
+        throw std::runtime_error("Missing antenna mapping for FPGA " +
+                                 std::to_string(fpga_id));
 
       const auto &source_map = base_maps[fpga_id];
       for (const auto &[stream, antenna] : source_map) {
@@ -252,8 +255,8 @@ struct CommonArgs {
   // antenna_id (ascending antenna-ID order, -1 = unused slot).  Empty when no
   // map file is loaded (callers fall back to antenna_mapping).
   std::unordered_map<int, int> canonical_antenna_mapping;
-  // recv_perm[canonical_idx] = hw flat receiver; pol_perm[canonical_idx] = X pol index.
-  // Both empty when no map file is loaded.
+  // recv_perm[canonical_idx] = hw flat receiver; pol_perm[canonical_idx] = X
+  // pol index. Both empty when no map file is loaded.
   std::vector<int> canonical_recv_perm;
   std::vector<int> canonical_pol_perm;
   std::string stream_antenna_map_filename;
@@ -292,8 +295,7 @@ struct CommonArgs {
 inline std::string audit_sidecar_filename(const std::string &primary_filename) {
   const size_t slash = primary_filename.find_last_of("/\\");
   const size_t dot = primary_filename.find_last_of(".");
-  if (dot == std::string::npos ||
-      (slash != std::string::npos && dot < slash))
+  if (dot == std::string::npos || (slash != std::string::npos && dot < slash))
     return primary_filename + ".streams.csv";
   return primary_filename.substr(0, dot) + ".streams.csv";
 }
@@ -304,7 +306,8 @@ inline void write_stream_mapping_csv(const CommonArgs &args,
                                      int nr_polarizations = 2) {
   std::ofstream out(filename);
   if (!out.is_open())
-    throw std::runtime_error("Cannot write stream mapping audit CSV: " + filename);
+    throw std::runtime_error("Cannot write stream mapping audit CSV: " +
+                             filename);
   out << "global_datastream_id,fpga_input_index,fpga_id,network_interface,"
          "fpga_stream_id,receiver_slot,raw_polarization,canonical_polarization,"
          "antenna_id,canonical_receiver_index,configured_disconnected,"
@@ -312,7 +315,8 @@ inline void write_stream_mapping_csv(const CommonArgs &args,
 
   std::unordered_map<int, int> antenna_to_canonical;
   for (const auto &[canonical_idx, antenna_id] : args.canonical_antenna_mapping)
-    if (antenna_id >= 0) antenna_to_canonical[antenna_id] = canonical_idx;
+    if (antenna_id >= 0)
+      antenna_to_canonical[antenna_id] = canonical_idx;
 
   const bool authoritative = !args.canonical_recv_perm.empty();
   const int streams_per_fpga = nr_receivers_per_fpga * nr_polarizations;
@@ -336,7 +340,8 @@ inline void write_stream_mapping_csv(const CommonArgs &args,
           canonical_pol = pol_it->second;
       } else {
         auto ant_it = args.antenna_mapping.find(receiver_idx);
-        if (ant_it != args.antenna_mapping.end()) antenna_id = ant_it->second;
+        if (ant_it != args.antenna_mapping.end())
+          antenna_id = ant_it->second;
       }
       int canonical_idx = receiver_idx;
       if (authoritative) {
@@ -346,12 +351,11 @@ inline void write_stream_mapping_csv(const CommonArgs &args,
       const bool disconnected = antenna_id < 0;
       const bool zeroed = authoritative && disconnected;
       out << raw_idx << "," << input_f << "," << fpga_id << ","
-          << interface_name << "," << stream << ","
-          << stream / nr_polarizations << "," << raw_pol << ","
-          << canonical_pol << "," << antenna_id << "," << canonical_idx
-          << "," << (disconnected ? 1 : 0) << "," << (zeroed ? 1 : 0)
-          << "," << (authoritative ? "stream_antenna_map" : "legacy_registry")
-          << "\n";
+          << interface_name << "," << stream << "," << stream / nr_polarizations
+          << "," << raw_pol << "," << canonical_pol << "," << antenna_id << ","
+          << canonical_idx << "," << (disconnected ? 1 : 0) << ","
+          << (zeroed ? 1 : 0) << ","
+          << (authoritative ? "stream_antenna_map" : "legacy_registry") << "\n";
     }
   }
   std::cout << "Wrote stream mapping audit CSV to " << filename << "\n";
@@ -371,12 +375,12 @@ build_fpga_delay_array(const CommonArgs &args, bool log_assignments = false) {
   for (size_t source_index = 0; source_index < N; ++source_index) {
     const int fpga_id = args.fpga_id_vec[source_index];
     const auto delay_it = args.fpga_delays.find(fpga_id);
-    const int64_t delay = delay_it != args.fpga_delays.end() ? delay_it->second
-                                                             : 0;
+    const int64_t delay =
+        delay_it != args.fpga_delays.end() ? delay_it->second : 0;
     fpga_delays[source_index] = delay;
     if (log_assignments) {
-      std::cout << "FPGA source index " << source_index << " (ALVEO "
-                << fpga_id << ") delay is " << delay << std::endl;
+      std::cout << "FPGA source index " << source_index << " (ALVEO " << fpga_id
+                << ") delay is " << delay << std::endl;
     }
   }
 
@@ -401,11 +405,13 @@ make_packet_captures(const CommonArgs &args,
   }
 
   const bool use_ibverbs = args.capture_backend == "ibverbs";
-  const bool use_ibverbs_gpudirect = args.capture_backend == "ibverbs-gpudirect";
-  if (!use_ibverbs && !use_ibverbs_gpudirect && args.capture_backend != "kernel") {
-    throw std::runtime_error("Unknown --capture-backend '" +
-                             args.capture_backend +
-                             "' (expected 'kernel', 'ibverbs', or 'ibverbs-gpudirect')");
+  const bool use_ibverbs_gpudirect =
+      args.capture_backend == "ibverbs-gpudirect";
+  if (!use_ibverbs && !use_ibverbs_gpudirect &&
+      args.capture_backend != "kernel") {
+    throw std::runtime_error(
+        "Unknown --capture-backend '" + args.capture_backend +
+        "' (expected 'kernel', 'ibverbs', or 'ibverbs-gpudirect')");
   }
 #ifndef HAVE_IBVERBS
   if (use_ibverbs || use_ibverbs_gpudirect) {
@@ -430,14 +436,14 @@ make_packet_captures(const CommonArgs &args,
       continue;
     }
     if (use_ibverbs) {
-    capture.push_back(std::make_unique<LibibverbsPacketCapture>(
-        nic, args.port, BUFFER_SIZE, i, nr_nics));
+      capture.push_back(std::make_unique<LibibverbsPacketCapture>(
+          nic, args.port, BUFFER_SIZE, i, nr_nics));
       continue;
     }
 #endif
     capture.push_back(std::make_unique<KernelSocketPacketCapture>(
-        nic, args.port, BUFFER_SIZE, kernel_recv_buffer_size,
-        args.busy_poll_us, /*thread_id=*/i, /*nr_threads=*/nr_nics));
+        nic, args.port, BUFFER_SIZE, kernel_recv_buffer_size, args.busy_poll_us,
+        /*thread_id=*/i, /*nr_threads=*/nr_nics));
   }
   return capture;
 }
@@ -450,10 +456,12 @@ make_packet_captures(const CommonArgs &args,
 // LibibverbsGpuDirectPacketCapture::arm()'s doc comment for why this can't
 // happen inside make_packet_captures() itself (the pipeline doesn't exist
 // yet at that point in every app's main()).
-inline void arm_gpudirect_captures(std::vector<std::unique_ptr<PacketInput>> &captures,
-                                   ProcessorStateBase &state) {
+inline void
+arm_gpudirect_captures(std::vector<std::unique_ptr<PacketInput>> &captures,
+                       ProcessorStateBase &state) {
   for (auto &c : captures) {
-    if (auto *gpudirect = dynamic_cast<LibibverbsGpuDirectPacketCapture *>(c.get())) {
+    if (auto *gpudirect =
+            dynamic_cast<LibibverbsGpuDirectPacketCapture *>(c.get())) {
       gpudirect->arm(state);
     }
   }
@@ -464,7 +472,8 @@ inline void arm_gpudirect_captures(std::vector<std::unique_ptr<PacketInput>> &ca
 inline void arm_ibverbs_zero_copy_captures(
     std::vector<std::unique_ptr<PacketInput>> &captures,
     ProcessorStateBase &state) {
-  for (auto &c : captures) c->arm_zero_copy(state);
+  for (auto &c : captures)
+    c->arm_zero_copy(state);
 }
 #endif
 
@@ -495,28 +504,30 @@ inline void monitor_app_stats(ProcessorStateBase &state,
               << ", Missing=" << state.packets_missing
               << ", Discarded=" << state.packets_discarded.load()
               << ", FutureQueued=" << state.packets_future_queued.load()
-              << ", StuckUnprocessed="
-              << state.packets_stuck_unprocessed.load()
-              << ", NICDrops=" << get_total_capture_drops(capture)
-              << std::endl;
-    if (monitor) monitor();
+              << ", StuckUnprocessed=" << state.packets_stuck_unprocessed.load()
+              << ", NICDrops=" << get_total_capture_drops(capture) << std::endl;
+    if (monitor)
+      monitor();
     std::cout << "Pipeline Runs Queued = " << state.pipeline_runs_queued
               << std::endl;
 #ifdef SPATIAL_DIAGNOSTICS
     if (state.verbose_diagnostics) {
-      std::cout << "DIAG BufferHandoffs="
-                << state.diagnostic_buffer_handoffs.load(std::memory_order_relaxed)
-                << " BufferReleases="
-                << state.diagnostic_buffer_releases.load(std::memory_order_relaxed)
-                << " EmptyBufferWaits="
-                << state.diagnostic_empty_buffer_waits.load(std::memory_order_relaxed)
-                << " ProcessorDispatches="
-                << state.diagnostic_processor_dispatches.load(std::memory_order_relaxed)
-                << " ClaimReadGap=[";
+      std::cout
+          << "DIAG BufferHandoffs="
+          << state.diagnostic_buffer_handoffs.load(std::memory_order_relaxed)
+          << " BufferReleases="
+          << state.diagnostic_buffer_releases.load(std::memory_order_relaxed)
+          << " EmptyBufferWaits="
+          << state.diagnostic_empty_buffer_waits.load(std::memory_order_relaxed)
+          << " ProcessorDispatches="
+          << state.diagnostic_processor_dispatches.load(
+                 std::memory_order_relaxed)
+          << " ClaimReadGap=[";
       for (int tid = 0; tid < state.nr_capture_threads; ++tid) {
-        if (tid) std::cout << ',';
-        const auto claimed = state.per_thread_claim[tid].linear.load(
-            std::memory_order_relaxed);
+        if (tid)
+          std::cout << ',';
+        const auto claimed =
+            state.per_thread_claim[tid].linear.load(std::memory_order_relaxed);
         const auto read = state.per_thread_read_linear[tid].linear.load(
             std::memory_order_relaxed);
         std::cout << (claimed - read);
@@ -565,10 +576,9 @@ inline void monitor_app_stats(ProcessorStateBase &state,
       running = false;
     }
     if (args.run_duration_seconds > 0) {
-      const auto elapsed =
-          std::chrono::duration<double>(std::chrono::steady_clock::now() -
-                                        start_time)
-              .count();
+      const auto elapsed = std::chrono::duration<double>(
+                               std::chrono::steady_clock::now() - start_time)
+                               .count();
       if (elapsed >= args.run_duration_seconds) {
         std::cout << "Duration limit reached...shutting down\n";
         state.running.store(0, std::memory_order_release);
@@ -586,7 +596,8 @@ inline void monitor_app_stats(ProcessorStateBase &state,
 // Returns true on success; on parse failure the function prints usage to
 // stderr and calls std::exit(1).
 inline CommonArgs parse_common_args(argparse::ArgumentParser &program, int argc,
-                                    char *argv[], bool load_filter_files = true) {
+                                    char *argv[],
+                                    bool load_filter_files = true) {
   CommonArgs args;
   std::string packet_format;
   program.add_argument("--packet-format")
@@ -796,12 +807,14 @@ inline CommonArgs parse_common_args(argparse::ArgumentParser &program, int argc,
 
   try {
     program.parse_args(argc, argv);
-    args.packet_format = packet_format == "codif" ? PacketFormat::Codif
-                       : packet_format == "lambda" ? PacketFormat::Lambda
-                                                   : PacketFormat::Auto;
+    args.packet_format = packet_format == "codif"    ? PacketFormat::Codif
+                         : packet_format == "lambda" ? PacketFormat::Lambda
+                                                     : PacketFormat::Auto;
     if (args.packet_format == PacketFormat::Codif &&
-        args.pcap_filename.empty() && args.capture_backend == "ibverbs-gpudirect")
-      throw std::runtime_error("CODIF requires --capture-backend kernel or ibverbs");
+        args.pcap_filename.empty() &&
+        args.capture_backend == "ibverbs-gpudirect")
+      throw std::runtime_error(
+          "CODIF requires --capture-backend kernel or ibverbs");
     if (!beam_excluded_antennas_csv.empty()) {
       std::stringstream excluded(beam_excluded_antennas_csv);
       std::string token;
@@ -912,14 +925,15 @@ inline CommonArgs parse_common_args(argparse::ArgumentParser &program, int argc,
                 << std::endl;
     }
 
-    // FPGA-ID → NIC name table.  config.json "network_interfaces" populates this
-    // so you can pass -i 0,1,2,3 instead of the full interface names:
+    // FPGA-ID → NIC name table.  config.json "network_interfaces" populates
+    // this so you can pass -i 0,1,2,3 instead of the full interface names:
     //   "network_interfaces": {"0": "nic0", "1": "nic1"}
     std::unordered_map<int, std::string> fpga_to_ifname;
     if (args.config.contains("network_interfaces")) {
       for (const auto &[fpga_str, ifname] :
            args.config["network_interfaces"].items()) {
-        if (fpga_str.empty() || fpga_str[0] == '_') continue; // skip comment keys
+        if (fpga_str.empty() || fpga_str[0] == '_')
+          continue; // skip comment keys
         int id = std::stoi(fpga_str);
         fpga_to_ifname[id] = ifname.get<std::string>();
         std::cout << "Config: FPGA " << id << " → " << ifname << "\n";
@@ -927,7 +941,8 @@ inline CommonArgs parse_common_args(argparse::ArgumentParser &program, int argc,
     }
 
     // Reverse map (NIC name → FPGA ID) kept for backward-compat when full
-    // interface names are passed directly on -i. Config entries define the mapping.
+    // interface names are passed directly on -i. Config entries define the
+    // mapping.
     std::unordered_map<std::string, int> ifname_to_fpga;
     for (const auto &[id, name] : fpga_to_ifname)
       ifname_to_fpga[name] = id;
@@ -939,8 +954,8 @@ inline CommonArgs parse_common_args(argparse::ArgumentParser &program, int argc,
     {
       int i = 0;
       for (auto &name : args.fpga_names) {
-        bool is_id = !name.empty() &&
-                     std::all_of(name.begin(), name.end(), ::isdigit);
+        bool is_id =
+            !name.empty() && std::all_of(name.begin(), name.end(), ::isdigit);
         int fpga_id = 0;
         if (is_id) {
           fpga_id = std::stoi(name);
@@ -970,32 +985,39 @@ inline CommonArgs parse_common_args(argparse::ArgumentParser &program, int argc,
     };
 
     if (!args.stream_antenna_map_filename.empty()) {
-      StreamAntennaMap sam = StreamAntennaMap::load(args.stream_antenna_map_filename);
+      StreamAntennaMap sam =
+          StreamAntennaMap::load(args.stream_antenna_map_filename);
       auto [recv_perm, pol_perm] =
           sam.build_permutation(args.fpga_id_vec, 10, 2);
       args.canonical_recv_perm = recv_perm;
-      args.canonical_pol_perm  = pol_perm;
+      args.canonical_pol_perm = pol_perm;
       args.canonical_antenna_mapping =
           sam.build_canonical_antenna_mapping(args.fpga_id_vec, 10, 2);
       for (int input_f = 0; input_f < (int)args.fpga_id_vec.size(); ++input_f) {
         const int fpga_id = args.fpga_id_vec[input_f];
         auto fpga_it = sam.entries.find(fpga_id);
-        if (fpga_it == sam.entries.end()) continue;
+        if (fpga_it == sam.entries.end())
+          continue;
         for (const auto &[stream, entry] : fpga_it->second) {
-          if (stream < 0 || stream >= 20) continue;
+          if (stream < 0 || stream >= 20)
+            continue;
           const int raw_idx = input_f * 20 + stream;
           args.raw_stream_antenna_mapping[raw_idx] = entry.antenna_id;
           args.raw_stream_polarization_mapping[raw_idx] = entry.polarization;
         }
       }
-      std::cout << "Canonical antenna mapping (from " << args.stream_antenna_map_filename << "):\n";
+      std::cout << "Canonical antenna mapping (from "
+                << args.stream_antenna_map_filename << "):\n";
       int nr_canonical = (int)recv_perm.size() / 2;
       for (int c = 0; c < nr_canonical; ++c) {
         auto it = args.canonical_antenna_mapping.find(c);
-        int ant = (it != args.canonical_antenna_mapping.end()) ? it->second : -1;
+        int ant =
+            (it != args.canonical_antenna_mapping.end()) ? it->second : -1;
         std::cout << "  canonical[" << c << "] = antenna " << ant
-                  << " (X: hw_flat=" << recv_perm[c*2+0] << " pol=" << pol_perm[c*2+0]
-                  << "; Y: hw_flat=" << recv_perm[c*2+1] << " pol=" << pol_perm[c*2+1] << ")\n";
+                  << " (X: hw_flat=" << recv_perm[c * 2 + 0]
+                  << " pol=" << pol_perm[c * 2 + 0]
+                  << "; Y: hw_flat=" << recv_perm[c * 2 + 1]
+                  << " pol=" << pol_perm[c * 2 + 1] << ")\n";
       }
     }
 
@@ -1026,10 +1048,10 @@ inline CommonArgs parse_common_args(argparse::ArgumentParser &program, int argc,
         int nic_node = nic_numa_node(nic);
         if (nic_node >= 0 && nic_node != numa_node) {
           WARN_LOG("NIC {} is on NUMA node {} but the pipeline is pinned to "
-                    "node {} (the GPU's node); consider setting "
-                    "SPATIAL_CAPTURE_CPUS to keep this NIC's capture thread "
-                    "node-local",
-                    nic, nic_node, numa_node);
+                   "node {} (the GPU's node); consider setting "
+                   "SPATIAL_CAPTURE_CPUS to keep this NIC's capture thread "
+                   "node-local",
+                   nic, nic_node, numa_node);
         }
       }
     }
@@ -1038,7 +1060,8 @@ inline CommonArgs parse_common_args(argparse::ArgumentParser &program, int argc,
   }
 
   coarse_pfb_deripple_config_path() = args.deripple_config_filename;
-#if defined(NR_OBSERVING_FINE_CHANNELS) && defined(NR_OBSERVING_FINE_CHANNEL_EDGE_TRIM)
+#if defined(NR_OBSERVING_FINE_CHANNELS) &&                                     \
+    defined(NR_OBSERVING_FINE_CHANNEL_EDGE_TRIM)
   if (!args.deripple_config_filename.empty()) {
     if (NR_OBSERVING_FINE_CHANNELS <= 1)
       throw std::runtime_error(
@@ -1094,15 +1117,18 @@ inline typename T::AntennaGains get_gains_structure(CommonArgs &args) {
             auto ant_it = args.raw_stream_antenna_mapping.find(raw_idx);
             auto pol_it = args.raw_stream_polarization_mapping.find(raw_idx);
             antenna_id = ant_it != args.raw_stream_antenna_mapping.end()
-                             ? ant_it->second : -1;
+                             ? ant_it->second
+                             : -1;
             canonical_pol = pol_it != args.raw_stream_polarization_mapping.end()
-                                ? pol_it->second : j;
+                                ? pol_it->second
+                                : j;
           }
           const std::string pol_string = canonical_pol == 0 ? "XX" : "YY";
 
           std::complex<float> val;
           try {
-            if (antenna_id < 0) throw std::out_of_range("disconnected stream");
+            if (antenna_id < 0)
+              throw std::out_of_range("disconnected stream");
             val = {
                 args.gains["weights"][std::to_string(args.min_freq_channel + i)]
                           [pol_string][std::to_string(antenna_id)]["real"],
@@ -1140,12 +1166,11 @@ inline typename T::AntennaGains get_gains_structure(CommonArgs &args) {
 // indices 0..NR_RECEIVERS-1 using the supplied canonical_mapping (canonical_idx
 // → antenna_id), producing gains[channel][pol][canonical_idx].  Unused slots
 // (antenna_id == -1) receive identity gain {1,0}.  Pol 0 → "XX", pol 1 → "YY"
-// — matching the reorder kernel's convention that pol 0 = X in samples_reordered.
+// — matching the reorder kernel's convention that pol 0 = X in
+// samples_reordered.
 template <typename T>
-inline typename T::AntennaGains
-get_gains_structure_canonical(
-    CommonArgs &args,
-    const std::unordered_map<int, int> &canonical_mapping) {
+inline typename T::AntennaGains get_gains_structure_canonical(
+    CommonArgs &args, const std::unordered_map<int, int> &canonical_mapping) {
   typename T::AntennaGains output{};
   for (int i = 0; i < T::NR_FPGA_CHANNELS; ++i) {
     for (int j = 0; j < T::NR_POLARIZATIONS; ++j) {
@@ -1164,18 +1189,19 @@ get_gains_structure_canonical(
           } catch (const std::exception &) {
             std::cout << "Gain not found for channel "
                       << std::to_string(args.min_freq_channel + i) << " pol "
-                      << pol_string << " canonical_idx " << k
-                      << " (antenna " << antenna_id << ")\n";
+                      << pol_string << " canonical_idx " << k << " (antenna "
+                      << antenna_id << ")\n";
             val = {1.0f, 0.0f};
           }
         }
         float mag = val.real() * val.real() + val.imag() * val.imag();
-        if (mag < 1e-12f) mag = 1.0f;
+        if (mag < 1e-12f)
+          mag = 1.0f;
         output[i][j][k] = {val.real() / mag, -val.imag() / mag};
         std::cout << "Canonical gain for channel " << args.min_freq_channel + i
                   << ", pol " << pol_string << " canonical_idx " << k
-                  << " (antenna " << antenna_id << "): "
-                  << val.real() << " + " << val.imag() << "j.\n";
+                  << " (antenna " << antenna_id << "): " << val.real() << " + "
+                  << val.imag() << "j.\n";
       }
     }
   }
@@ -1214,11 +1240,13 @@ inline typename T::FineAntennaGains get_fine_beam_gains_structure(
   if (args.gains.contains("excluded_receptors")) {
     for (const auto &entry : args.gains.at("excluded_receptors")) {
       const int antenna_id = entry.at("antenna_id").get<int>();
-      const std::string polarization = entry.at("polarization").get<std::string>();
+      const std::string polarization =
+          entry.at("polarization").get<std::string>();
       if (polarization != "XX" && polarization != "YY")
-        throw std::runtime_error(
-            "Fine-channel gains excluded_receptors polarization must be XX or YY");
-      excluded_receptors.insert(std::to_string(antenna_id) + ":" + polarization);
+        throw std::runtime_error("Fine-channel gains excluded_receptors "
+                                 "polarization must be XX or YY");
+      excluded_receptors.insert(std::to_string(antenna_id) + ":" +
+                                polarization);
     }
   }
 
@@ -1231,9 +1259,8 @@ inline typename T::FineAntennaGains get_fine_beam_gains_structure(
       for (size_t receiver = 0; receiver < T::NR_RECEIVERS; ++receiver) {
         const auto mapping_it =
             receiver_to_antenna.find(static_cast<int>(receiver));
-        const int antenna_id = mapping_it == receiver_to_antenna.end()
-                                   ? -1
-                                   : mapping_it->second;
+        const int antenna_id =
+            mapping_it == receiver_to_antenna.end() ? -1 : mapping_it->second;
         if (antenna_id < 0) {
           output[chan][pol][receiver] = {1.0f, 0.0f};
           continue;
@@ -1245,10 +1272,12 @@ inline typename T::FineAntennaGains get_fine_beam_gains_structure(
           continue;
         }
         try {
-          const auto &entry = args.gains.at("weights").at(channel_key)
-                                  .at(pol_key).at(antenna_key);
-          const std::complex<float> measured{
-              entry.at("real").get<float>(), entry.at("imag").get<float>()};
+          const auto &entry = args.gains.at("weights")
+                                  .at(channel_key)
+                                  .at(pol_key)
+                                  .at(antenna_key);
+          const std::complex<float> measured{entry.at("real").get<float>(),
+                                             entry.at("imag").get<float>()};
           const float magnitude_squared = std::norm(measured);
           if (!std::isfinite(magnitude_squared) || magnitude_squared < 1e-12f)
             throw std::runtime_error("zero or non-finite complex gain");
@@ -1257,8 +1286,8 @@ inline typename T::FineAntennaGains get_fine_beam_gains_structure(
         } catch (const std::exception &error) {
           throw std::runtime_error(
               "Invalid/missing fine beam gain at processing channel " +
-              channel_key + ", pol " + pol_key + ", antenna " +
-              antenna_key + ": " + error.what());
+              channel_key + ", pol " + pol_key + ", antenna " + antenna_key +
+              ": " + error.what());
         }
       }
     }
@@ -1274,8 +1303,7 @@ inline typename T::FineAntennaGains get_fine_beam_gains_structure(
 // file.  The JSON is a flat object keyed by physical antenna ID (string), e.g.
 // {"0": 12.5, "1": -3.2}.  Antennas absent from the file receive delay 0.
 template <typename T>
-inline typename T::AntennaDelays
-get_fine_delays_structure(CommonArgs &args) {
+inline typename T::AntennaDelays get_fine_delays_structure(CommonArgs &args) {
   typename T::AntennaDelays output{};
   std::fill(output.begin(), output.end(), 0.0f);
 
@@ -1293,18 +1321,19 @@ get_fine_delays_structure(CommonArgs &args) {
     int antenna_id;
     if (use_canonical) {
       auto it = args.canonical_antenna_mapping.find(recv_idx);
-      antenna_id = (it != args.canonical_antenna_mapping.end()) ? it->second : -1;
+      antenna_id =
+          (it != args.canonical_antenna_mapping.end()) ? it->second : -1;
     } else {
       auto it = args.antenna_mapping.find(recv_idx);
       antenna_id = (it != args.antenna_mapping.end()) ? it->second : recv_idx;
     }
     std::string key = std::to_string(antenna_id);
     float delay_ns = (antenna_id >= 0 && delays_json.contains(key))
-                         ? delays_json[key].get<float>() : 0.0f;
+                         ? delays_json[key].get<float>()
+                         : 0.0f;
     output[recv_idx] = delay_ns;
-    std::cout << "Fine delay for receiver " << recv_idx
-              << " (antenna " << antenna_id << "): " << delay_ns
-              << " ns\n";
+    std::cout << "Fine delay for receiver " << recv_idx << " (antenna "
+              << antenna_id << "): " << delay_ns << " ns\n";
   }
   return output;
 };

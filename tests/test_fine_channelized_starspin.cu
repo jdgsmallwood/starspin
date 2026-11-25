@@ -1,9 +1,10 @@
-// Exercises pre-correlation fine channelization wired into LambdaStarspinPipeline
-// (the correlation-only, visibilities-only pipeline). Unlike LambdaCorrBeamOnlyGPUPipeline,
-// LambdaStarspinPipeline always runs the same delay/reorder -> (optional channelize) ->
-// correlate sequence -- NR_FINE_CHANNELS == 1 and > 1 are the same code shape at a different
-// width (see enqueue_corr's if constexpr branch), so this test just confirms both widths
-// satisfy the same physical invariants.
+// Exercises pre-correlation fine channelization wired into
+// LambdaStarspinPipeline (the correlation-only, visibilities-only pipeline).
+// Unlike LambdaCorrBeamOnlyGPUPipeline, LambdaStarspinPipeline always runs the
+// same delay/reorder -> (optional channelize) -> correlate sequence --
+// NR_FINE_CHANNELS == 1 and > 1 are the same code shape at a different width
+// (see enqueue_corr's if constexpr branch), so this test just confirms both
+// widths satisfy the same physical invariants.
 #include "spatial/output.hpp"
 #include "spatial/deripple.hpp"
 #include "spatial/packet_formats.hpp"
@@ -31,16 +32,16 @@ namespace {
 
 using Config = test_support::SmallFineChannelizedCorrBeamConfig;
 using UniqueFineBinsConfig =
-    LambdaConfig<1, 1, 128, 4, 2, 4, 1, 1, 32, 32, 1, false,
-                 128, 8, 1, 4, 1>;
+    LambdaConfig<1, 1, 128, 4, 2, 4, 1, 1, 32, 32, 1, false, 128, 8, 1, 4, 1>;
 static_assert(UniqueFineBinsConfig::NR_EFFECTIVE_FINE_CHANNELS == 5,
               "extra lower trim must remove exactly one duplicate fine bin");
 
 static_assert(Config::NR_FPGA_CHANNELS == 1, "test assumes 1 coarse channel");
 static_assert(Config::NR_FINE_CHANNELS == 8, "test assumes 8 fine channels");
-static_assert(Config::NR_FINE_CHANNEL_EDGE_TRIM == 1, "test assumes a 1-per-side edge trim");
+static_assert(Config::NR_FINE_CHANNEL_EDGE_TRIM == 1,
+              "test assumes a 1-per-side edge trim");
 static_assert(Config::NR_CHANNELS == 6,
-             "widened channel count should be coarse * (fine - 2*edge_trim)");
+              "widened channel count should be coarse * (fine - 2*edge_trim)");
 
 class FineChannelizedStarspinTest : public ::testing::Test {
 protected:
@@ -64,30 +65,34 @@ template <typename ConfigT> void run_and_check_physical_invariants() {
   test_support::SyntheticPipelineRun<ConfigT> driver(*pipeline, output);
 
   driver.run(constant_sample, constant_scale);
-  // SmallFineChannelizedCorrBeamConfig sets NR_CORRELATED_BLOCKS_TO_ACCUMULATE=1, so
-  // execute_pipeline's single run already auto-dumps internally -- calling
-  // dump_visibilities() again here would clobber SingleHostMemoryOutput's single fixed
-  // landing slot with a second, empty (zeroed-accumulator) dump. Only configs whose
-  // threshold isn't reached by one run (e.g. SmallSingleFPGAConfig, 10000) need the
-  // explicit flush.
+  // SmallFineChannelizedCorrBeamConfig sets
+  // NR_CORRELATED_BLOCKS_TO_ACCUMULATE=1, so execute_pipeline's single run
+  // already auto-dumps internally -- calling dump_visibilities() again here
+  // would clobber SingleHostMemoryOutput's single fixed landing slot with a
+  // second, empty (zeroed-accumulator) dump. Only configs whose threshold isn't
+  // reached by one run (e.g. SmallSingleFPGAConfig, 10000) need the explicit
+  // flush.
   if constexpr (ConfigT::NR_CORRELATED_BLOCKS_TO_ACCUMULATE > 1) {
     pipeline->dump_visibilities();
   }
   cudaDeviceSynchronize();
 
   test_support::assert_all_finite(*output->visibilities, "visibilities");
-  test_support::assert_autocorrelation_invariants<ConfigT>(*output->visibilities);
+  test_support::assert_autocorrelation_invariants<ConfigT>(
+      *output->visibilities);
 
   using Element = std::remove_all_extents_t<
       typename SingleHostMemoryOutput<ConfigT>::Visibilities>;
   constexpr size_t n =
-      sizeof(typename SingleHostMemoryOutput<ConfigT>::Visibilities) / sizeof(Element);
+      sizeof(typename SingleHostMemoryOutput<ConfigT>::Visibilities) /
+      sizeof(Element);
   const Element *flat = reinterpret_cast<const Element *>(output->visibilities);
   bool any_nonzero = false;
   for (size_t i = 0; i < n; ++i)
     if (flat[i] != 0.0f)
       any_nonzero = true;
-  EXPECT_TRUE(any_nonzero) << "constant input should produce nonzero visibilities somewhere";
+  EXPECT_TRUE(any_nonzero)
+      << "constant input should produce nonzero visibilities somewhere";
   // Pipeline reclaimer/callbacks must finish while SyntheticPipelineRun's
   // ProcessorState is still alive.
   pipeline.reset();
@@ -120,26 +125,31 @@ TEST_F(FineChannelizedStarspinTest, UniqueFineBinsSatisfyPhysicalInvariants) {
 
 TEST_F(FineChannelizedStarspinTest, RuntimeDerippleProducesFiniteVisibilities) {
   const auto path = std::filesystem::temp_directory_path() /
-      ("starspin-deripple-" + std::to_string(getpid()) + ".json");
+                    ("starspin-deripple-" + std::to_string(getpid()) + ".json");
   const std::array<float, Config::NR_EFFECTIVE_FINE_CHANNELS> gains{
       1.0f, 1.02f, 1.04f, 1.1f, 1.06f, 0.98f};
-  { std::ofstream out(path);
+  {
+    std::ofstream out(path);
     out << nlohmann::json{{"schema_version", 1},
                           {"kind", "coarse_pfb_amplitude_deripple"},
                           {"fine_channels", Config::NR_FINE_CHANNELS},
                           {"edge_trim", Config::NR_FINE_CHANNEL_EDGE_TRIM},
                           {"normalization", "coarse_bin_centre"},
                           {"response_id", "synthetic-starspin"},
-                          {"voltage_gains", gains}}; }
+                          {"voltage_gains", gains}};
+  }
   coarse_pfb_deripple_config_path() = path.string();
   auto output = std::make_shared<SingleHostMemoryOutput<Config>>();
-  auto pipeline = test_support::pipeline_factories::make_starspin_pipeline<Config>(
-      Config::NR_PACKETS_FOR_CORRELATION);
+  auto pipeline =
+      test_support::pipeline_factories::make_starspin_pipeline<Config>(
+          Config::NR_PACKETS_FOR_CORRELATION);
   test_support::SyntheticPipelineRun<Config> driver(*pipeline, output);
   driver.run(constant_sample, constant_scale);
   cudaDeviceSynchronize();
-  test_support::assert_all_finite(*output->visibilities, "de-rippled visibilities");
-  test_support::assert_autocorrelation_invariants<Config>(*output->visibilities);
+  test_support::assert_all_finite(*output->visibilities,
+                                  "de-rippled visibilities");
+  test_support::assert_autocorrelation_invariants<Config>(
+      *output->visibilities);
   size_t nonzero = 0;
   for (size_t chan = 0; chan < Config::NR_CHANNELS; ++chan) {
     if (std::abs((*output->visibilities)[chan][0][0][0][0]) > 1e-3f)
@@ -150,8 +160,8 @@ TEST_F(FineChannelizedStarspinTest, RuntimeDerippleProducesFiniteVisibilities) {
   std::filesystem::remove(path);
 }
 
-// Regression guard: the disabled (non-channelized) path must keep working unmodified
-// alongside the channelizer wiring.
+// Regression guard: the disabled (non-channelized) path must keep working
+// unmodified alongside the channelizer wiring.
 TEST_F(FineChannelizedStarspinTest, DisabledConfigSatisfiesPhysicalInvariants) {
   using UnchannelizedConfig = test_support::SmallSingleFPGAConfig;
   static_assert(UnchannelizedConfig::NR_FINE_CHANNELS == 1);
@@ -162,11 +172,13 @@ TEST_F(FineChannelizedStarspinTest, DisabledConfigSatisfiesPhysicalInvariants) {
 // Starspin -> packed-visibility path.  Distinct complex values and scales on
 // all FPGA sources make an FPGA-local scale lookup, channel crossover, hand
 // swap, or baseline/conjugation reversal visible in the output.
-TEST_F(FineChannelizedStarspinTest, EightCoarseChannelsFourFpgaVisibilitiesMatchCpuOracle) {
+TEST_F(FineChannelizedStarspinTest,
+       EightCoarseChannelsFourFpgaVisibilitiesMatchCpuOracle) {
   using MC = LambdaConfig<8, 4, 8, 8, 2, 2, 1, 1, 32, 32, 1>;
   static_assert(MC::NR_FINE_CHANNELS == 1 && MC::NR_CHANNELS == 8);
   auto output = std::make_shared<SequenceTrackingOutput<MC>>();
-  auto pipeline = test_support::pipeline_factories::make_starspin_pipeline<MC>(1);
+  auto pipeline =
+      test_support::pipeline_factories::make_starspin_pipeline<MC>(1);
   test_support::SyntheticPipelineRun<MC> driver(
       *pipeline, output, {}, {{0, 0}, {1, 1}, {2, 2}, {3, 3}});
 
@@ -202,8 +214,9 @@ TEST_F(FineChannelizedStarspinTest, EightCoarseChannelsFourFpgaVisibilitiesMatch
             // HDF5 baseline (i,j) is E_i * conj(E_j). The commissioning
             // exporter explicitly conjugates this repository convention
             // when writing CASA Measurement Set visibilities.
-            const auto expected = static_cast<float>(MC::NR_TIME_STEPS_PER_PACKET) *
-                                  vi * std::conj(vj);
+            const auto expected =
+                static_cast<float>(MC::NR_TIME_STEPS_PER_PACKET) * vi *
+                std::conj(vj);
             EXPECT_NEAR(vis[ch][baseline][p][q][0], expected.real(), 0.1f)
                 << "channel=" << ch << " baseline=(" << i << "," << j
                 << ") hands=(" << p << "," << q << ")";
@@ -222,11 +235,12 @@ TEST_F(FineChannelizedStarspinTest, EightCoarseChannelsFourFpgaVisibilitiesMatch
 // both axes at once: independent exact tones select different fine bins, while
 // four FPGA sources carry known complex phase and packet-scale relationships.
 TEST_F(FineChannelizedStarspinTest, FourFpgaFineBinsAndCrossPhases) {
-  using FC = LambdaConfig<2, 4, 128, 8, 2, 2, 1, 1, 32, 32, 1,
-                          false, 128, 8, 1>;
+  using FC =
+      LambdaConfig<2, 4, 128, 8, 2, 2, 1, 1, 32, 32, 1, false, 128, 8, 1>;
   static_assert(FC::NR_CHANNELS == 12);
   auto output = std::make_shared<SingleHostMemoryOutput<FC>>();
-  auto pipeline = test_support::pipeline_factories::make_starspin_pipeline<FC>(1);
+  auto pipeline =
+      test_support::pipeline_factories::make_starspin_pipeline<FC>(1);
   test_support::SyntheticPipelineRun<FC> driver(
       *pipeline, output, {}, {{0, 0}, {1, 1}, {2, 2}, {3, 3}});
 
@@ -238,27 +252,30 @@ TEST_F(FineChannelizedStarspinTest, FourFpgaFineBinsAndCrossPhases) {
     for (size_t pol = 0; pol < FC::NR_POLARIZATIONS; ++pol) {
       const size_t idx = receiver * FC::NR_POLARIZATIONS + pol;
       recv_perm[idx] = static_cast<int>(receiver);
-      pol_perm[idx] = static_cast<int>(
-          receiver == 3 || receiver == 5 ? 1 - pol : pol);
+      pol_perm[idx] =
+          static_cast<int>(receiver == 3 || receiver == 5 ? 1 - pol : pol);
     }
   pipeline->set_stream_permutation(recv_perm, pol_perm);
 
   auto phasor = [](int flat_recv, int pol) {
     switch ((flat_recv + pol) % 4) {
-    case 0: return std::complex<int>{1, 0};
-    case 1: return std::complex<int>{0, 1};
-    case 2: return std::complex<int>{-1, 0};
-    default: return std::complex<int>{0, -1};
+    case 0:
+      return std::complex<int>{1, 0};
+    case 1:
+      return std::complex<int>{0, 1};
+    case 2:
+      return std::complex<int>{-1, 0};
+    default:
+      return std::complex<int>{0, -1};
     }
   };
   auto sample = [&](size_t ch, size_t fpga, int, int time, int recv, int pol) {
     // Coarse 0 is DC; coarse 1 is +2 cycles per eight raw samples.
     const int phase = ch == 0 ? 0 : time % 4;
-    const std::complex<int> tone =
-        phase == 0 ? std::complex<int>{8, 0} :
-        phase == 1 ? std::complex<int>{0, 8} :
-        phase == 2 ? std::complex<int>{-8, 0} :
-                     std::complex<int>{0, -8};
+    const std::complex<int> tone = phase == 0   ? std::complex<int>{8, 0}
+                                   : phase == 1 ? std::complex<int>{0, 8}
+                                   : phase == 2 ? std::complex<int>{-8, 0}
+                                                : std::complex<int>{0, -8};
     const auto value = tone * phasor(static_cast<int>(fpga) * 2 + recv, pol);
     return std::complex<int8_t>{static_cast<int8_t>(value.real()),
                                 static_cast<int8_t>(value.imag())};
@@ -307,14 +324,15 @@ TEST_F(FineChannelizedStarspinTest, FourFpgaFineBinsAndCrossPhases) {
 
 TEST_F(FineChannelizedStarspinTest,
        ThirtySixConnectedReceiversMatchFortyReceiverReference) {
-  using Compact = LambdaConfig<1, 4, 128, 40, 2, 10, 1, 1, 40, 32, 1,
-                               false, 128, 8, 1, 36>;
-  using Reference = LambdaConfig<1, 4, 128, 40, 2, 10, 1, 1, 40, 32, 1,
-                                 false, 128, 8, 1>;
+  using Compact =
+      LambdaConfig<1, 4, 128, 40, 2, 10, 1, 1, 40, 32, 1, false, 128, 8, 1, 36>;
+  using Reference =
+      LambdaConfig<1, 4, 128, 40, 2, 10, 1, 1, 40, 32, 1, false, 128, 8, 1>;
   auto run = [](auto *config_tag) {
     using C = std::remove_pointer_t<decltype(config_tag)>;
     auto output = std::make_shared<SingleHostMemoryOutput<C>>();
-    auto pipeline = test_support::pipeline_factories::make_starspin_pipeline<C>(1);
+    auto pipeline =
+        test_support::pipeline_factories::make_starspin_pipeline<C>(1);
     std::vector<int> recv_perm(C::NR_RECEIVERS * C::NR_POLARIZATIONS);
     std::vector<int> pol_perm(recv_perm.size());
     for (size_t r = 0; r < C::NR_RECEIVERS; ++r)
@@ -342,23 +360,23 @@ TEST_F(FineChannelizedStarspinTest,
             const float actual = (*compact->visibilities)[c][b][p][q][z];
             const float expected = (*reference->visibilities)[c][b][p][q][z];
             EXPECT_NEAR(actual, expected, 1e-3f)
-                << "channel=" << c << " baseline=" << b
-                << " hands=" << p << q << " component=" << z;
+                << "channel=" << c << " baseline=" << b << " hands=" << p << q
+                << " component=" << z;
           }
 }
 
 TEST_F(FineChannelizedStarspinTest,
        FusedActiveReceiverPreparationMatchesLegacyVisibilities) {
-  using C = LambdaConfig<2, 4, 128, 40, 2, 10, 4, 1, 40, 32, 1,
-                         false, 128, 8, 1, 36>;
+  using C =
+      LambdaConfig<2, 4, 128, 40, 2, 10, 4, 1, 40, 32, 1, false, 128, 8, 1, 36>;
   std::array<std::complex<float>,
-             C::NR_FPGA_CHANNELS * C::NR_POLARIZATIONS * C::NR_RECEIVERS> gains{};
+             C::NR_FPGA_CHANNELS * C::NR_POLARIZATIONS * C::NR_RECEIVERS>
+      gains{};
   for (size_t ch = 0; ch < C::NR_FPGA_CHANNELS; ++ch)
     for (size_t p = 0; p < C::NR_POLARIZATIONS; ++p)
       for (size_t r = 0; r < C::NR_RECEIVERS; ++r)
-        gains[(ch * C::NR_POLARIZATIONS + p) * C::NR_RECEIVERS + r] =
-            {0.75f + 0.01f * r + 0.1f * ch,
-             -0.2f + 0.03f * p + 0.002f * r};
+        gains[(ch * C::NR_POLARIZATIONS + p) * C::NR_RECEIVERS + r] = {
+            0.75f + 0.01f * r + 0.1f * ch, -0.2f + 0.03f * p + 0.002f * r};
 
   std::vector<int> recv_perm(C::NR_RECEIVERS * C::NR_POLARIZATIONS);
   std::vector<int> pol_perm(recv_perm.size());
@@ -379,10 +397,10 @@ TEST_F(FineChannelizedStarspinTest,
                                 static_cast<int8_t>((n * 7) % 29 - 14)};
   };
   auto scale = [](size_t ch, size_t fpga, int packet, int recv, int pol) {
-    const int k = static_cast<int>(ch) * 3 + static_cast<int>(fpga) +
-                  packet + recv + pol + 20;
-    return static_cast<int16_t>(k % 11 == 0 ? 0 :
-                                (k % 3 == 0 ? -1 : 1) * (1 + k % 7));
+    const int k = static_cast<int>(ch) * 3 + static_cast<int>(fpga) + packet +
+                  recv + pol + 20;
+    return static_cast<int16_t>(
+        k % 11 == 0 ? 0 : (k % 3 == 0 ? -1 : 1) * (1 + k % 7));
   };
   auto run = [&](auto fused_tag) {
     constexpr bool Fused = decltype(fused_tag)::value;
@@ -391,8 +409,7 @@ TEST_F(FineChannelizedStarspinTest,
     pipeline->set_stream_permutation(recv_perm, pol_perm);
     pipeline->set_antenna_gains(gains.data());
     test_support::SyntheticPipelineRun<C> driver(
-        *pipeline, output, {{2, 0, -3, 5}},
-        {{0, 0}, {1, 1}, {2, 2}, {3, 3}});
+        *pipeline, output, {{2, 0, -3, 5}}, {{0, 0}, {1, 1}, {2, 2}, {3, 3}});
     driver.run(sample, scale);
     cudaDeviceSynchronize();
     std::vector<float> values(sizeof(*output->visibilities) / sizeof(float));
@@ -407,7 +424,8 @@ TEST_F(FineChannelizedStarspinTest,
   ASSERT_EQ(fused.size(), legacy.size());
   for (size_t i = 0; i < fused.size(); ++i)
     EXPECT_NEAR(fused[i], legacy[i],
-                1e-5f * std::max(1.0f, std::abs(legacy[i]))) << "scalar=" << i;
+                1e-5f * std::max(1.0f, std::abs(legacy[i])))
+        << "scalar=" << i;
 }
 
 TEST_F(FineChannelizedStarspinTest,
@@ -415,18 +433,20 @@ TEST_F(FineChannelizedStarspinTest,
   // A 128-fold packet scale fits the initial half buffer, but makes the
   // unscaled fine PFB exceed the half range. Check both the affected receptor
   // and an unaffected one after restoration in float.
-  using FC = LambdaConfig<2, 4, 64, 8, 2, 2, 32, 1, 32, 32, 1,
-                          false, 128, 32, 2>;
+  using FC =
+      LambdaConfig<2, 4, 64, 8, 2, 2, 32, 1, 32, 32, 1, false, 128, 32, 2>;
   auto run = [&](int strong_scale) {
     auto output = std::make_shared<SingleHostMemoryOutput<FC>>();
-    auto pipeline = test_support::pipeline_factories::make_starspin_pipeline<FC>(1);
+    auto pipeline =
+        test_support::pipeline_factories::make_starspin_pipeline<FC>(1);
     test_support::SyntheticPipelineRun<FC> driver(
         *pipeline, output, {}, {{0, 0}, {1, 1}, {2, 2}, {3, 3}});
-    auto sample = [](size_t ch, size_t fpga, int packet, int tick, int r, int p) {
+    auto sample = [](size_t ch, size_t fpga, int packet, int tick, int r,
+                     int p) {
       if (p == 1 && (fpga != 1 || r != 0))
         return std::complex<int8_t>{0, 0};
-      const double phase = 6.283185307179586 * (3 + ch + p) *
-                           (packet * 64 + tick) / 32.0;
+      const double phase =
+          6.283185307179586 * (3 + ch + p) * (packet * 64 + tick) / 32.0;
       return std::complex<int8_t>{
           static_cast<int8_t>(std::lround(100 * std::cos(phase))),
           static_cast<int8_t>(std::lround(100 * std::sin(phase)))};
@@ -465,17 +485,18 @@ TEST_F(FineChannelizedStarspinTest,
               0.01 * 128.0 * 128.0);
 }
 
-// The FPGA delay JSON contains whole-packet and within-packet offsets.  Exercise
+// The FPGA delay JSON contains whole-packet and within-packet offsets. Exercise
 // the production fine-channelized Starspin path with the actual high-band
 // within-packet remainders, not only the older non-channelized GPU pipeline.
-TEST_F(FineChannelizedStarspinTest, FourFpgaWithinPacketDelaysRestoreBroadbandCoherence) {
-  using FC = LambdaConfig<1, 4, 64, 8, 2, 2, 2, 1, 32, 32, 1,
-                          false, 128, 8, 1>;
+TEST_F(FineChannelizedStarspinTest,
+       FourFpgaWithinPacketDelaysRestoreBroadbandCoherence) {
+  using FC = LambdaConfig<1, 4, 64, 8, 2, 2, 2, 1, 32, 32, 1, false, 128, 8, 1>;
   constexpr std::array<int64_t, 4> injected{22, 0, -20, 9};
 
   auto run = [&](std::array<int64_t, 4> configured) {
     auto output = std::make_shared<SingleHostMemoryOutput<FC>>();
-    auto pipeline = test_support::pipeline_factories::make_starspin_pipeline<FC>(1);
+    auto pipeline =
+        test_support::pipeline_factories::make_starspin_pipeline<FC>(1);
     test_support::SyntheticPipelineRun<FC> driver(
         *pipeline, output, configured, {{0, 0}, {1, 1}, {2, 2}, {3, 3}});
 
@@ -528,11 +549,12 @@ TEST_F(FineChannelizedStarspinTest, FourFpgaWithinPacketDelaysRestoreBroadbandCo
 // independent coarse-channel phase step must also survive at the boundary.
 TEST_F(FineChannelizedStarspinTest,
        FractionalDelayAndCoarsePhaseStepReachFineVisibilitiesWithCorrectSign) {
-  using FC = LambdaConfig<2, 4, 512, 8, 2, 2, 1, 1, 32, 32, 1,
-                          false, 128, 32, 2, 8, 1>;
+  using FC = LambdaConfig<2, 4, 512, 8, 2, 2, 1, 1, 32, 32, 1, false, 128, 32,
+                          2, 8, 1>;
   static_assert(FC::NR_EFFECTIVE_FINE_CHANNELS == 27);
   auto output = std::make_shared<SingleHostMemoryOutput<FC>>();
-  auto pipeline = test_support::pipeline_factories::make_starspin_pipeline<FC>(1);
+  auto pipeline =
+      test_support::pipeline_factories::make_starspin_pipeline<FC>(1);
   test_support::SyntheticPipelineRun<FC> driver(
       *pipeline, output, {}, {{0, 0}, {1, 1}, {2, 2}, {3, 3}});
 
@@ -540,20 +562,19 @@ TEST_F(FineChannelizedStarspinTest,
   constexpr double fractional_samples = 0.35;
   constexpr std::array<int, 4> tones{-10, -5, 5, 10};
   constexpr std::array<double, 2> coarse_phase_step{0.4, -0.7};
-  auto sample = [&](size_t coarse, size_t fpga, int packet, int tick,
-                    int, int) {
+  auto sample = [&](size_t coarse, size_t fpga, int packet, int tick, int,
+                    int) {
     const double n = packet * 512 + tick;
     std::complex<double> value{0.0, 0.0};
     for (int k : tones) {
-      const double phase = 2.0 * pi * k *
-          (n - (fpga == 1 ? fractional_samples : 0.0)) / 32.0;
+      const double phase =
+          2.0 * pi * k * (n - (fpga == 1 ? fractional_samples : 0.0)) / 32.0;
       value += 20.0 * std::polar(1.0, phase);
     }
     if (fpga == 1)
       value *= std::polar(1.0, coarse_phase_step[coarse]);
-    return std::complex<int8_t>{
-        static_cast<int8_t>(std::lround(value.real())),
-        static_cast<int8_t>(std::lround(value.imag()))};
+    return std::complex<int8_t>{static_cast<int8_t>(std::lround(value.real())),
+                                static_cast<int8_t>(std::lround(value.imag()))};
   };
   auto scale = [](size_t, size_t, int, int, int) { return int16_t{1}; };
   driver.run(sample, scale);
@@ -567,15 +588,16 @@ TEST_F(FineChannelizedStarspinTest,
       // Production retains raw shifted FFT bins 3..29, so bin k+16 is
       // exported at local index k+13.
       const size_t retained_bin = static_cast<size_t>(k + 13);
-      const size_t channel = coarse * FC::NR_EFFECTIVE_FINE_CHANNELS + retained_bin;
+      const size_t channel =
+          coarse * FC::NR_EFFECTIVE_FINE_CHANNELS + retained_bin;
       const auto &vis = *output->visibilities;
-      const std::complex<float> measured{
-          vis[channel][cross][0][0][0], vis[channel][cross][0][0][1]};
+      const std::complex<float> measured{vis[channel][cross][0][0][0],
+                                         vis[channel][cross][0][0][1]};
       ASSERT_GT(std::abs(measured), 1.0f);
-      const double expected = 2.0 * pi * k * fractional_samples / 32.0 -
-                              coarse_phase_step[coarse];
-      const double phase_error = std::arg(measured *
-          std::polar(1.0f, static_cast<float>(-expected)));
+      const double expected =
+          2.0 * pi * k * fractional_samples / 32.0 - coarse_phase_step[coarse];
+      const double phase_error =
+          std::arg(measured * std::polar(1.0f, static_cast<float>(-expected)));
       EXPECT_NEAR(phase_error, 0.0, 0.12)
           << "coarse=" << coarse << " fine k=" << k;
     }

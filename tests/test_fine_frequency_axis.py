@@ -1,13 +1,19 @@
 """FFT-bin centres and 3+2 science-axis selection for the 32/27 PFB."""
+
 import sys
 from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from fine_frequency_axis import (COARSE_WIDTH_HZ, FINE_SPACING_HZ,
-                                 processing_frequencies_hz, science_channel_indices,
-                                 science_channel_mask, unique_processing_frequencies_hz)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests/tools"))
+from fine_frequency_axis import (
+    COARSE_WIDTH_HZ,
+    FINE_SPACING_HZ,
+    processing_frequencies_hz,
+    science_channel_indices,
+    science_channel_mask,
+    unique_processing_frequencies_hz,
+)
 
 
 def test_gpu_tone_bin_and_boundary_copies_have_expected_centres():
@@ -24,8 +30,12 @@ def test_three_low_two_high_trim_is_unique_uniform_and_centered():
     selected = freq[kept]
     assert len(selected) == 1080
     np.testing.assert_allclose(np.diff(selected), FINE_SPACING_HZ, atol=1e-7)
-    np.testing.assert_allclose(selected[0], 360 * COARSE_WIDTH_HZ - 13 * FINE_SPACING_HZ)
-    np.testing.assert_allclose(selected[-1], 399 * COARSE_WIDTH_HZ + 13 * FINE_SPACING_HZ)
+    np.testing.assert_allclose(
+        selected[0], 360 * COARSE_WIDTH_HZ - 13 * FINE_SPACING_HZ
+    )
+    np.testing.assert_allclose(
+        selected[-1], 399 * COARSE_WIDTH_HZ + 13 * FINE_SPACING_HZ
+    )
     assert 1080 * FINE_SPACING_HZ == 40 * COARSE_WIDTH_HZ
     mask = science_channel_mask(freq)
     np.testing.assert_array_equal(np.flatnonzero(mask), kept)

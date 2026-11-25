@@ -1,21 +1,37 @@
 """Benchmark planning uses the real CLI without starting CUDA or making captures."""
+
 import json
 from pathlib import Path
 import subprocess
 import sys
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts/benchmark/adaptive_beam.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "benchmarks/adaptive_beam.py"
 
 
 def invoke(tmp_path, *args):
-    return subprocess.run([sys.executable, str(SCRIPT), "/missing/app", str(tmp_path / "output"),
-                           "--dry-run", *args], capture_output=True, text=True)
+    return subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "/missing/app",
+            str(tmp_path / "output"),
+            "--dry-run",
+            *args,
+        ],
+        capture_output=True,
+        text=True,
+    )
 
 
 def test_targeted_coarse_comparison_needs_no_temporary_runner(tmp_path):
-    result = invoke(tmp_path, "--modes", "coarse", "--ranks", "2", "--skip-visibilities")
+    result = invoke(
+        tmp_path, "--modes", "coarse", "--ranks", "2", "--skip-visibilities"
+    )
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == [["coarse", 2, False, False], ["coarse", 2, True, False]]
+    assert json.loads(result.stdout) == [
+        ["coarse", 2, False, False],
+        ["coarse", 2, True, False],
+    ]
     assert not (tmp_path / "output").exists()
 
 

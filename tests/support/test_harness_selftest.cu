@@ -101,7 +101,8 @@ TEST_F(PipelineHarnessSelfTest, ReproducesEx1ExactValues) {
       }
 
       for (size_t pol_b = 0; pol_b < Config::NR_POLARIZATIONS; ++pol_b) {
-        for (size_t baseline = 0; baseline < Config::NR_BASELINES_UNPADDED; ++baseline) {
+        for (size_t baseline = 0; baseline < Config::NR_BASELINES_UNPADDED;
+             ++baseline) {
           EXPECT_EQ(visibilities[c][baseline][pol_a][pol_b][0], 64.0f)
               << "visibilities real mismatch at channel=" << c
               << " baseline=" << baseline << " pol_a=" << pol_a
@@ -121,19 +122,23 @@ TEST_F(PipelineHarnessSelfTest, SatisfiesPhysicalInvariants) {
 
   test_support::assert_all_finite(*run.output->beam_data, "beam_data");
   test_support::assert_all_finite(*run.output->visibilities, "visibilities");
-  test_support::assert_autocorrelation_invariants<Config>(*run.output->visibilities);
+  test_support::assert_autocorrelation_invariants<Config>(
+      *run.output->visibilities);
 }
 
-// Waiting here forces any already-queued input release to finish before the copy.
+// Waiting here forces any already-queued input release to finish before the
+// copy.
 class ArrivalOrderingOutput : public SingleHostMemoryOutput<Config> {
 public:
   void *get_arrivals_data_landing_pointer(size_t block) override {
     EXPECT_EQ(cudaDeviceSynchronize(), cudaSuccess);
-    return SingleHostMemoryOutput<Config>::get_arrivals_data_landing_pointer(block);
+    return SingleHostMemoryOutput<Config>::get_arrivals_data_landing_pointer(
+        block);
   }
 };
 
-TEST_F(PipelineHarnessSelfTest, BeamPipelinesPreserveArrivalFlagsBeforeRelease) {
+TEST_F(PipelineHarnessSelfTest,
+       BeamPipelinesPreserveArrivalFlagsBeforeRelease) {
   auto weights = test_support::make_unity_beam_weights<Config>();
   auto check = [&](auto pipeline) {
     auto output = std::make_shared<ArrivalOrderingOutput>();
@@ -143,6 +148,48 @@ TEST_F(PipelineHarnessSelfTest, BeamPipelinesPreserveArrivalFlagsBeforeRelease) 
     for (size_t i = 0; i < sizeof(*output->arrivals) / sizeof(bool); ++i)
       EXPECT_TRUE(flags[i]) << "arrival slot " << i;
   };
-  check(test_support::pipeline_factories::make_gpu_pipeline<Config>(1, &weights));
-  check(test_support::pipeline_factories::make_corr_beam_only_pipeline<Config>(1, &weights));
+  check(
+      test_support::pipeline_factories::make_gpu_pipeline<Config>(1, &weights));
+  check(test_support::pipeline_factories::make_corr_beam_only_pipeline<Config>(
+      1, &weights));
+}
+
+TEST_F(PipelineHarnessSelfTest, RepeatedMultiBufferResourceLifetime) {
+  using LifetimeConfig = test_support::SmallBeamformedSpectraConfig;
+  // Keep both FFT detection paths nonempty at these small test dimensions.
+  using AdaptiveConfig =
+      LambdaConfig<1, 1, 64, 4, 2, 4, 1, 1, 32, 32, 1, false, 2>;
+  auto weights = test_support::make_unity_beam_weights<LifetimeConfig>();
+  auto adaptive_weights =
+      test_support::make_unity_beam_weights<AdaptiveConfig>();
+  auto exercise = [](const char *name, auto pipeline) {
+    SCOPED_TRACE(name);
+    // Constructors warm up real GPU work; teardown must release each owner
+    // once.
+    ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+    pipeline.reset();
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+  };
+  for (int repeat = 0; repeat < 2; ++repeat) {
+    exercise(
+        "baseline",
+        test_support::pipeline_factories::make_gpu_pipeline<LifetimeConfig>(
+            3, &weights));
+    exercise("Starspin",
+             test_support::pipeline_factories::make_starspin_pipeline<
+                 LifetimeConfig>(3));
+    exercise("beam spectra",
+             test_support::pipeline_factories::make_beamformed_spectra_pipeline<
+                 LifetimeConfig>(3, &weights));
+    exercise("adaptive",
+             test_support::pipeline_factories::
+                 make_adaptive_beamformed_spectra_pipeline<AdaptiveConfig>(
+                     3, &adaptive_weights));
+    exercise("projection",
+             test_support::pipeline_factories::make_projection_pipeline<
+                 LifetimeConfig, 1, 1>(3));
+    exercise("pulsar",
+             test_support::pipeline_factories::make_pulsar_fold_pipeline<
+                 LifetimeConfig>(&weights));
+  }
 }

@@ -50,10 +50,8 @@ public:
                       cutensorComputeDescriptor_t computeType,
                       const std::string &opName);
 
-  // Get tensor metadata
   const TensorMeta *getTensor(const std::string &name) const;
 
-  // Get permutation operation
   const PermutationOp *getPermutation(const std::string &name) const;
 
   void runPermutation(const std::string &name, const __half &alpha,
@@ -62,13 +60,10 @@ public:
                       const float *d_in, float *d_out, cudaStream_t stream);
   void runPermutation(const std::string &name, const float &alpha,
                       const void *d_in, void *d_out, cudaStream_t stream);
-  // Get cuTENSOR handle
   cutensorHandle_t getHandle() const { return handle; }
 
-  // Utility: calculate total elements for a tensor
   size_t calculateElements(const std::vector<int> &modes) const;
 
-  // Utility: calculate memory size for a tensor
   size_t calculateSizeBytes(const std::vector<int> &modes) const;
 
 private:
@@ -81,9 +76,7 @@ private:
   std::unordered_map<std::string, std::unique_ptr<TensorMeta>> tensors;
   std::unordered_map<std::string, std::unique_ptr<PermutationOp>> ops;
 
-  // Helper function to create tensor descriptor
   void createTensorDescriptor(TensorMeta &meta, const std::vector<int> &modes);
 
-  // Helper function to get element size based on data type
   size_t getElementSize() const;
 };

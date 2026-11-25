@@ -140,7 +140,7 @@ channel. The app rejects ranks that leave no active input, records exclusions
 in both output files, and distinguishes assumed geometric protection from a
 prior-calibrated signature. Validation occurs before output files are opened.
 
-`scripts/benchmark/adaptive_beam.py` runs a deterministic synthetic PCAP through
+`benchmarks/adaptive_beam.py` runs a deterministic synthetic PCAP through
 the real app, with paired complex-voltage writing enabled. It compares the
 weights-only baseline and coarse/fine ranks 0, 1, 2 and 4, both protected and
 unprotected, in a shuffled order over repeated passes. Additional rank-two
@@ -169,7 +169,7 @@ It omits the four intermediate half-voltage buffers used by the staged path.
 Beam multiplication remains ccglib's optimized complex GEMM with half inputs and
 float accumulation. `bench_weights_pipeline_40 [blocks] [gpu_buffers]` isolates
 this GPU path (including host input copies, excluding packet parsing and output
-copies/writing); `scripts/benchmark/adaptive_beam.py --weights-only` retains the
+copies/writing); `benchmarks/adaptive_beam.py --weights-only` retains the
 full replay and paired-voltage writing workload for end-to-end comparisons.
 Use `--gpu-buffers N` on the app or benchmark script to measure overlap at a
 chosen memory budget; the app records the selected count. The build default is

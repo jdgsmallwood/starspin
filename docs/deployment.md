@@ -17,19 +17,13 @@ the current FPGA boot. Preserve boot state, channel readback and delay closure
 with each live observing session. Do not substitute synthetic zero delays for
 site calibration. Production receiver pruning requires its explicit stream map.
 
-The optional `scripts/run_starspin.sh` launcher loads a trusted shell profile
-named by `STARSPIN_SITE_PROFILE`. Set `CONFIG_FILE`, `STREAM_MAP`, `INTERFACES`,
-`CAPTURE_CPUS`, `WORKER_CPUS`, `PIPELINE_CPUS`, and `CUDA_ROOT` there; supply the
-current `--delay-file` explicitly. `CONFIGURE_SCRIPT` is an external site-owned
-hardware command and runs only with `--configure-fpga`. Review a profile before
-sourcing it: it is shell code, not an inert data file.
-
-PSRDADA header generation requires `--telescope`; the replay shell script reads
-`TELESCOPE`, `PSRDADA_BIN`, `TEMPO2_ROOT`, and `CUDA_HOME` from the environment.
-The public software does not supply an observatory identity or installation path.
+Invoke the built application directly with the options above; site launchers and
+hardware configuration commands belong in the external deployment repository.
+The test-only PSRDADA header generator in `tests/tools/` requires `--telescope`;
+the public software does not supply an observatory identity or installation path.
 
 Commissioning runbooks and one-off observing analyses have moved to the local
-private deployment archive. Generic analysis routines, wire-format implementations,
+private deployment archive. Tested numerical references, wire-format implementations,
 synthetic tests, and paper attribution remain public. Existing site scripts may
 need paths adjusted after migration. Saved output embeds configuration for
 provenance, so inspect it before sharing it publicly.

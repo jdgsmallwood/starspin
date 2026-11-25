@@ -77,9 +77,9 @@ inline double processing_channel_to_frequency_hz(
     return channel_to_frequency_hz(
         min_coarse_channel + static_cast<int>(processing_channel_index), plan);
 
-  const size_t nr_effective_fine_channels =
-      nr_fine_channels - 2 * fine_channel_edge_trim -
-      fine_channel_lower_extra_trim;
+  const size_t nr_effective_fine_channels = nr_fine_channels -
+                                            2 * fine_channel_edge_trim -
+                                            fine_channel_lower_extra_trim;
   const size_t coarse_offset =
       processing_channel_index / nr_effective_fine_channels;
   const size_t retained_fine_index =
@@ -131,4 +131,5 @@ topocentric_direction(double ra_deg, double dec_deg,
                       double height_m);
 
 DirectionCosines solar_direction(std::chrono::system_clock::time_point utc_time,
-                                 double latitude_deg, double longitude_deg, double height_m);
+                                 double latitude_deg, double longitude_deg,
+                                 double height_m);

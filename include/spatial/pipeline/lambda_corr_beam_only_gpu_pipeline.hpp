@@ -4,7 +4,8 @@ template <typename T> class LambdaCorrBeamOnlyGPUPipeline : public GPUPipeline {
   static_assert((T::NR_PACKETS_FOR_CORRELATION * T::NR_TIME_STEPS_PER_PACKET) %
                         T::NR_FINE_CHANNELS ==
                     0,
-                "NR_PACKETS_FOR_CORRELATION * NR_TIME_STEPS_PER_PACKET must divide evenly "
+                "NR_PACKETS_FOR_CORRELATION * NR_TIME_STEPS_PER_PACKET must "
+                "divide evenly "
                 "by NR_FINE_CHANNELS");
 
 private:
@@ -24,8 +25,10 @@ private:
       T::NR_RECEIVERS * (T::NR_RECEIVERS + 1) / 2;
   static constexpr int NR_TIME_STEPS_FOR_CORRELATION =
       T::NR_PACKETS_FOR_CORRELATION * T::NR_TIME_STEPS_PER_PACKET;
-  static constexpr int NR_TIME_STEPS_PER_FINE_CHANNEL = T::NR_TIME_STEPS_PER_FINE_CHANNEL;
-  static_assert(NR_TIME_STEPS_PER_FINE_CHANNEL == NR_BLOCKS_FOR_CORRELATION * NR_TIMES_PER_BLOCK);
+  static constexpr int NR_TIME_STEPS_PER_FINE_CHANNEL =
+      T::NR_TIME_STEPS_PER_FINE_CHANNEL;
+  static_assert(NR_TIME_STEPS_PER_FINE_CHANNEL ==
+                NR_BLOCKS_FOR_CORRELATION * NR_TIMES_PER_BLOCK);
   static constexpr int COMPLEX = 2;
   const int NR_CORRELATED_BLOCKS_TO_ACCUMULATE;
 
@@ -82,16 +85,17 @@ private:
 
   inline static const std::vector<int> modePacket{'c', 'o', 'f', 'u',
                                                   'n', 'p', 'z'};
-  // Separate from modePacket above (which stays untouched -- it's only read by the dead
-  // packetToPlanar/packetToCUFFTInput permutations below) -- source/destination pair for the
-  // NR_FINE_CHANNELS > 1 delay/reorder bridge, matching HalfPacketSamplesType's actual raw
-  // memory layout (including the +2 lookahead/init-packet frames, 'y') and the layout
-  // apply_delays_launch expects (FPGA outermost), same convention as the other pipelines'
+  // Separate from modePacket above (which stays untouched -- it's only read by
+  // the dead packetToPlanar/packetToCUFFTInput permutations below) --
+  // source/destination pair for the NR_FINE_CHANNELS > 1 delay/reorder bridge,
+  // matching HalfPacketSamplesType's actual raw memory layout (including the +2
+  // lookahead/init-packet frames, 'y') and the layout apply_delays_launch
+  // expects (FPGA outermost), same convention as the other pipelines'
   // packetToPreAlign.
   inline static const std::vector<int> modePacketRaw{'C', 'y', 'f', 'u',
-                                                      'n', 'p', 'z'};
+                                                     'n', 'p', 'z'};
   inline static const std::vector<int> modePacketPreAlign{'f', 'y', 'u', 'C',
-                                                           'n', 'p', 'z'};
+                                                          'n', 'p', 'z'};
   // o and u need to end up together and will be interpreted as b x t in the
   // next transformation. Similarly f x n = r in next transformation.
   inline static const std::vector<int> modePacketPadding{'f', 'n', 'c', 'o',
@@ -176,14 +180,18 @@ private:
   std::vector<CorrelatorInput *> d_correlator_input;
   std::vector<CorrelatorOutput *> d_correlator_output;
 
-  // NR_FINE_CHANNELS > 1 only: delay/reorder bridge (this benchmark pipeline has no delay/reorder
-  // infrastructure of its own -- d_subpacket_delays stays zeroed and d_stream_perm_recv/pol stay
-  // identity, existing purely to reuse apply_delays_launch/reorder_streams_launch) plus the
-  // FineChannelizer<T> input/output landing buffers.
+  // NR_FINE_CHANNELS > 1 only: delay/reorder bridge (this benchmark pipeline
+  // has no delay/reorder infrastructure of its own -- d_subpacket_delays stays
+  // zeroed and d_stream_perm_recv/pol stay identity, existing purely to reuse
+  // apply_delays_launch/reorder_streams_launch) plus the FineChannelizer<T>
+  // input/output landing buffers.
   std::vector<typename T::HalfPacketSamplesType *> d_samples_pre_align;
-  std::vector<typename T::HalfPacketAlignedSamplesType *> d_samples_aligned, d_samples_reordered;
-  std::vector<typename FineChannelizer<T>::FilterInputType *> d_channelizer_input;
-  std::vector<typename FineChannelizer<T>::FilterOutputType *> d_channelizer_output;
+  std::vector<typename T::HalfPacketAlignedSamplesType *> d_samples_aligned,
+      d_samples_reordered;
+  std::vector<typename FineChannelizer<T>::FilterInputType *>
+      d_channelizer_input;
+  std::vector<typename FineChannelizer<T>::FilterOutputType *>
+      d_channelizer_output;
   int *d_subpacket_delays = nullptr;
   int *d_stream_perm_recv = nullptr;
   int *d_stream_perm_pol = nullptr;
@@ -249,7 +257,8 @@ public:
     // pipeline_feeder context -- see the BeamSteering<T> comment block
     // (pipeline.hpp above) for why that ordering is what makes this safe
     // without extra synchronization.
-    beam_steering_.maybe_refresh_for_block(packet_data->start_seq_id, dummy_run);
+    beam_steering_.maybe_refresh_for_block(packet_data->start_seq_id,
+                                           dummy_run);
 
     // Record GPU start event
     cudaEventRecord(start_run[benchmark_runs_done], streams[current_buffer]);
@@ -258,9 +267,10 @@ public:
     // is not set yet and packet_data->buffer_index is meaningless, so the
     // release_buffer host func has to skip the release (a hardcoded false
     // here made the warmup segfault in release_buffer_host_func).
-    const size_t block_num = output_ != nullptr && !dummy_run
-        ? output_->register_beam_data_block_with_arrivals(*packet_data)
-        : std::numeric_limits<size_t>::max();
+    const size_t block_num =
+        output_ != nullptr && !dummy_run
+            ? output_->register_beam_data_block_with_arrivals(*packet_data)
+            : std::numeric_limits<size_t>::max();
 
     LambdaPipelineIngest<T>::ingest_and_scale(
         this->state_, packet_data, streams[current_buffer],
@@ -276,7 +286,7 @@ public:
 
     // Static mid-pipeline section: a single graph launch replaces ~15
     // individual launches when capture succeeded at construction (see
-    // enqueue_main / capture_graph).
+    // enqueue_main / capture_cuda_graph).
     if (graph_main[current_buffer] != nullptr) {
       CUDA_CHECK(
           cudaGraphLaunch(graph_main[current_buffer], streams[current_buffer]));
@@ -293,22 +303,9 @@ public:
 
     // Output handling
     if (output_ != nullptr && !dummy_run) {
-      // size_t::max means no beam writer is attached (e.g. observe.cu's
-      // beam_writer = nullptr): the landing pointers would be nullptr, so
-      // skip the beam/arrivals copies entirely.
-      if (block_num != std::numeric_limits<size_t>::max()) {
-        void *landing_pointer =
-            output_->get_beam_data_landing_pointer(block_num);
-        cudaMemcpyAsync(landing_pointer,
-                        d_beamformer_data_output_half[current_buffer],
-                        sizeof(HalfBeamformerOutput), cudaMemcpyDefault,
-                        streams[current_buffer]);
-        auto *output_ctx = new OutputTransferCompleteContext{
-            .output = this->output_, .block_index = block_num};
-        cudaLaunchHostFunc(streams[current_buffer],
-                           output_transfer_complete_host_func, output_ctx);
-
-      }
+      submit_beam_output(output_, block_num,
+                         d_beamformer_data_output_half[current_buffer],
+                         sizeof(HalfBeamformerOutput), streams[current_buffer]);
       num_correlation_units_integrated += 1;
       if (num_correlation_units_integrated >=
           NR_CORRELATED_BLOCKS_TO_ACCUMULATE) {
@@ -326,28 +323,31 @@ public:
   // ---- Static mid-pipeline section -------------------------------------
   // Everything here operates on device pointers that are fixed for the
   // lifetime of buffer i, which is what allows it to be captured into a CUDA
-  // graph (capture_graph) and replayed as a single launch instead of ~15
+  // graph (capture_cuda_graph) and replayed as a single launch instead of ~15
   // individual launches. Any op added here must use only per-buffer device
   // pointers -- no per-run host pointers -- to keep the capture valid.
   void enqueue_main(int i) {
-    // NR_FINE_CHANNELS == 1 and > 1 take genuinely different code shapes here, not just "same
-    // path, wider dimension" -- the disabled path below is today's fused single-kernel fast path
-    // (packet_to_corr_input/packet_to_col_maj_cons go straight from raw packet layout to their
-    // destination, benchmarking today's steady-state kernel-launch overhead unchanged), while the
-    // channelized path reconstructs the delay/reorder -> channelize -> correlate -> beamform
-    // sequence every other pipeline uses (this benchmark never had delay/reorder infrastructure of
-    // its own, so d_subpacket_delays/d_stream_perm_recv/pol below are inert identity bridges, not
-    // new benchmark semantics).
+    // NR_FINE_CHANNELS == 1 and > 1 take genuinely different code shapes here,
+    // not just "same path, wider dimension" -- the disabled path below is
+    // today's fused single-kernel fast path
+    // (packet_to_corr_input/packet_to_col_maj_cons go straight from raw packet
+    // layout to their destination, benchmarking today's steady-state
+    // kernel-launch overhead unchanged), while the channelized path
+    // reconstructs the delay/reorder -> channelize -> correlate -> beamform
+    // sequence every other pipeline uses (this benchmark never had
+    // delay/reorder infrastructure of its own, so
+    // d_subpacket_delays/d_stream_perm_recv/pol below are inert identity
+    // bridges, not new benchmark semantics).
     if constexpr (T::NR_FINE_CHANNELS > 1) {
       tensor_16.runPermutation("packetToPreAlign", alpha,
                                (__half *)d_samples_half[i],
                                (__half *)d_samples_pre_align[i], streams[i]);
 
-      apply_delays_launch((__half *)d_samples_pre_align[i],
-                          (__half *)d_samples_aligned[i], d_subpacket_delays,
-                          T::NR_RECEIVERS_PER_PACKET, T::NR_FPGA_SOURCES,
-                          T::NR_PACKETS_FOR_CORRELATION, T::NR_POLARIZATIONS,
-                          T::NR_FPGA_CHANNELS, T::NR_TIME_STEPS_PER_PACKET, streams[i]);
+      apply_delays_launch(
+          (__half *)d_samples_pre_align[i], (__half *)d_samples_aligned[i],
+          d_subpacket_delays, T::NR_RECEIVERS_PER_PACKET, T::NR_FPGA_SOURCES,
+          T::NR_PACKETS_FOR_CORRELATION, T::NR_POLARIZATIONS,
+          T::NR_FPGA_CHANNELS, T::NR_TIME_STEPS_PER_PACKET, streams[i]);
 
       reorder_streams_launch<T::NR_FPGA_SOURCES, T::NR_PACKETS_FOR_CORRELATION,
                              T::NR_TIME_STEPS_PER_PACKET, T::NR_FPGA_CHANNELS,
@@ -355,23 +355,24 @@ public:
           (__half *)d_samples_aligned[i], (__half *)d_samples_reordered[i],
           d_stream_perm_recv, d_stream_perm_pol, streams[i]);
 
-      reorder_to_filter_input<
-          T::NR_FPGA_CHANNELS, T::NR_POLARIZATIONS, T::NR_RECEIVERS,
-          T::NR_RECEIVERS_PER_PACKET, T::NR_TIME_STEPS_PER_PACKET,
-          T::NR_PACKETS_FOR_CORRELATION, FineChannelizer<T>::NR_TAPS,
-          T::NR_FINE_CHANNELS>((__half *)d_samples_reordered[i],
-                               (float2 *)d_channelizer_input[i], streams[i]);
+      reorder_to_filter_input<T::NR_FPGA_CHANNELS, T::NR_POLARIZATIONS,
+                              T::NR_RECEIVERS, T::NR_RECEIVERS_PER_PACKET,
+                              T::NR_TIME_STEPS_PER_PACKET,
+                              T::NR_PACKETS_FOR_CORRELATION,
+                              FineChannelizer<T>::NR_TAPS, T::NR_FINE_CHANNELS>(
+          (__half *)d_samples_reordered[i], (float2 *)d_channelizer_input[i],
+          streams[i]);
 
       channelizer_->launchAsync(streams[i], d_channelizer_input[i],
                                 d_channelizer_output[i]);
 
       channelizer_output_to_corr_input<
-          T::NR_FPGA_CHANNELS, T::NR_FINE_CHANNELS, T::NR_FINE_CHANNEL_EDGE_TRIM,
-          T::NR_POLARIZATIONS, T::NR_RECEIVERS, T::NR_PADDED_RECEIVERS,
-          NR_BLOCKS_FOR_CORRELATION, NR_TIMES_PER_BLOCK>(
-          (const __half2 *)d_channelizer_output[i],
-          (__half *)d_correlator_input[i], streams[i],
-          channelizer_->deripple_gains());
+          T::NR_FPGA_CHANNELS, T::NR_FINE_CHANNELS,
+          T::NR_FINE_CHANNEL_EDGE_TRIM, T::NR_POLARIZATIONS, T::NR_RECEIVERS,
+          T::NR_PADDED_RECEIVERS, NR_BLOCKS_FOR_CORRELATION,
+          NR_TIMES_PER_BLOCK>((const __half2 *)d_channelizer_output[i],
+                              (__half *)d_correlator_input[i], streams[i],
+                              channelizer_->deripple_gains());
     } else {
       packet_to_corr_input<T::NR_CHANNELS, T::NR_POLARIZATIONS, T::NR_RECEIVERS,
                            T::NR_RECEIVERS_PER_PACKET,
@@ -396,8 +397,8 @@ public:
     if constexpr (T::NR_FINE_CHANNELS > 1) {
       corr_input_to_col_maj_cons<T::NR_CHANNELS, T::NR_POLARIZATIONS,
                                  T::NR_RECEIVERS, T::NR_RECEIVERS_PER_PACKET,
-                                 T::NR_PADDED_RECEIVERS, NR_BLOCKS_FOR_CORRELATION,
-                                 NR_TIMES_PER_BLOCK>(
+                                 T::NR_PADDED_RECEIVERS,
+                                 NR_BLOCKS_FOR_CORRELATION, NR_TIMES_PER_BLOCK>(
           (const __half *)d_correlator_input[i],
           (__half *)d_samples_consolidated_col_maj[i], streams[i]);
     } else {
@@ -417,67 +418,26 @@ public:
              (CUdeviceptr)d_samples_consolidated_col_maj[i],
              (CUdeviceptr)d_beamformer_output[i]);
 
-    beam_ccglib_to_half_output<T::NR_CHANNELS, T::NR_POLARIZATIONS,
-                               T::NR_BEAMS, NR_TIME_STEPS_PER_FINE_CHANNEL>(
+    beam_ccglib_to_half_output<T::NR_CHANNELS, T::NR_POLARIZATIONS, T::NR_BEAMS,
+                               NR_TIME_STEPS_PER_FINE_CHANNEL>(
         (float *)d_beamformer_output[i],
         (__half *)d_beamformer_data_output_half[i], streams[i]);
   }
 
-  // Capture one section into an instantiated graph. Raw CUDA calls (not
-  // CUDA_CHECK, which exits the process) so a capture-incompatible op
-  // degrades to eager execution instead of aborting startup.
-  template <typename EnqueueFn>
-  bool capture_graph(cudaStream_t stream, EnqueueFn &&enqueue,
-                     cudaGraphExec_t &exec_out) {
-    cudaGraph_t graph = nullptr;
-    if (cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal) !=
-        cudaSuccess) {
-      cudaGetLastError();
-      return false;
-    }
-    bool enqueue_ok = true;
-    try {
-      enqueue();
-    } catch (...) {
-      // ccglib/cudawrappers throw on capture-incompatible calls.
-      enqueue_ok = false;
-    }
-    const cudaError_t end_err = cudaStreamEndCapture(stream, &graph);
-    if (!enqueue_ok || end_err != cudaSuccess || graph == nullptr) {
-      if (graph != nullptr) {
-        cudaGraphDestroy(graph);
-      }
-      cudaGetLastError();
-      return false;
-    }
-    cudaGraphExec_t exec = nullptr;
-    if (cudaGraphInstantiateWithFlags(&exec, graph, 0) != cudaSuccess ||
-        exec == nullptr) {
-      cudaGraphDestroy(graph);
-      cudaGetLastError();
-      return false;
-    }
-    cudaGraphDestroy(graph);
-    exec_out = exec;
-    return true;
-  }
-
-  LambdaCorrBeamOnlyGPUPipeline(const int num_buffers,
-                                BeamWeightsT<T> *h_weights,
-                                BeamSteering<T> beam_steering,
-                                int nr_blocks_to_accumulate = T::NR_CORRELATED_BLOCKS_TO_ACCUMULATE)
+  LambdaCorrBeamOnlyGPUPipeline(
+      const int num_buffers, BeamWeightsT<T> *h_weights,
+      BeamSteering<T> beam_steering,
+      int nr_blocks_to_accumulate = T::NR_CORRELATED_BLOCKS_TO_ACCUMULATE)
 
       : num_buffers(num_buffers),
         NR_CORRELATED_BLOCKS_TO_ACCUMULATE(nr_blocks_to_accumulate),
-        h_weights(h_weights),
-        beam_steering_(std::move(beam_steering)),
+        h_weights(h_weights), beam_steering_(std::move(beam_steering)),
 
         correlator(cu::Device(0), tcc::Format::fp16, T::NR_PADDED_RECEIVERS,
                    T::NR_CHANNELS,
                    NR_BLOCKS_FOR_CORRELATION * NR_TIMES_PER_BLOCK,
                    T::NR_POLARIZATIONS, std::nullopt,
-                   T::NR_PADDED_RECEIVERS_PER_BLOCK,
-                   TCC_THREAD_BLOCKS_PER_SM),
+                   T::NR_PADDED_RECEIVERS_PER_BLOCK, TCC_THREAD_BLOCKS_PER_SM),
 
         tensor_16(extent, CUTENSOR_R_16F, 128),
         tensor_32(extent, CUTENSOR_R_32F, 128)
@@ -545,12 +505,12 @@ public:
                             sizeof(typename T::HalfPacketAlignedSamplesType)));
       CUDA_CHECK(cudaMalloc((void **)&d_samples_reordered[i],
                             sizeof(typename T::HalfPacketAlignedSamplesType)));
-      CUDA_CHECK(cudaMalloc(
-          (void **)&d_channelizer_input[i],
-          sizeof(typename FineChannelizer<T>::FilterInputType)));
-      CUDA_CHECK(cudaMalloc(
-          (void **)&d_channelizer_output[i],
-          sizeof(typename FineChannelizer<T>::FilterOutputType)));
+      CUDA_CHECK(
+          cudaMalloc((void **)&d_channelizer_input[i],
+                     sizeof(typename FineChannelizer<T>::FilterInputType)));
+      CUDA_CHECK(
+          cudaMalloc((void **)&d_channelizer_output[i],
+                     sizeof(typename FineChannelizer<T>::FilterOutputType)));
     }
 
     CUDA_CHECK(cudaMalloc((void **)&d_subpacket_delays,
@@ -559,24 +519,27 @@ public:
         cudaMemset(d_subpacket_delays, 0, sizeof(int) * T::NR_FPGA_SOURCES));
     {
       constexpr int NR_RECVS = T::NR_FPGA_SOURCES * T::NR_RECEIVERS_PER_PACKET;
-      constexpr int NR_PERM  = NR_RECVS * (int)T::NR_POLARIZATIONS;
-      CUDA_CHECK(cudaMalloc((void **)&d_stream_perm_recv, sizeof(int) * NR_PERM));
-      CUDA_CHECK(cudaMalloc((void **)&d_stream_perm_pol,  sizeof(int) * NR_PERM));
+      constexpr int NR_PERM = NR_RECVS * (int)T::NR_POLARIZATIONS;
+      CUDA_CHECK(
+          cudaMalloc((void **)&d_stream_perm_recv, sizeof(int) * NR_PERM));
+      CUDA_CHECK(
+          cudaMalloc((void **)&d_stream_perm_pol, sizeof(int) * NR_PERM));
       std::vector<int> identity_recv(NR_PERM), identity_pol(NR_PERM);
       for (int r = 0; r < NR_RECVS; ++r)
         for (int p = 0; p < (int)T::NR_POLARIZATIONS; ++p) {
           identity_recv[r * T::NR_POLARIZATIONS + p] = r;
-          identity_pol [r * T::NR_POLARIZATIONS + p] = p;
+          identity_pol[r * T::NR_POLARIZATIONS + p] = p;
         }
       CUDA_CHECK(cudaMemcpy(d_stream_perm_recv, identity_recv.data(),
                             sizeof(int) * NR_PERM, cudaMemcpyHostToDevice));
-      CUDA_CHECK(cudaMemcpy(d_stream_perm_pol,  identity_pol.data(),
+      CUDA_CHECK(cudaMemcpy(d_stream_perm_pol, identity_pol.data(),
                             sizeof(int) * NR_PERM, cudaMemcpyHostToDevice));
     }
     if constexpr (T::NR_FINE_CHANNELS > 1) {
       CUdevice cu_device_for_channelizer;
       cuDeviceGet(&cu_device_for_channelizer, 0);
-      channelizer_ = std::make_unique<FineChannelizer<T>>(cu_device_for_channelizer);
+      channelizer_ =
+          std::make_unique<FineChannelizer<T>>(cu_device_for_channelizer);
     }
 
     CUDA_CHECK(cudaMalloc((void **)&d_visibilities_accumulator,
@@ -688,7 +651,7 @@ public:
     if (std::getenv("SPATIAL_DISABLE_CUDA_GRAPH") == nullptr) {
       bool all_ok = true;
       for (auto i = 0; i < num_buffers; ++i) {
-        if (!capture_graph(
+        if (!capture_cuda_graph(
                 streams[i], [this, i]() { enqueue_main(i); }, graph_main[i])) {
           all_ok = false;
           break;
@@ -780,9 +743,12 @@ public:
     for (auto p : d_channelizer_output) {
       cudaFree(p);
     }
-    if (d_subpacket_delays) cudaFree(d_subpacket_delays);
-    if (d_stream_perm_recv) cudaFree(d_stream_perm_recv);
-    if (d_stream_perm_pol) cudaFree(d_stream_perm_pol);
+    if (d_subpacket_delays)
+      cudaFree(d_subpacket_delays);
+    if (d_stream_perm_recv)
+      cudaFree(d_stream_perm_recv);
+    if (d_stream_perm_pol)
+      cudaFree(d_stream_perm_pol);
 
     for (auto event : start_run) {
       cudaEventDestroy(event);
@@ -825,19 +791,8 @@ public:
         visibilities_total_packets);
     visibilities_start_seq_num = -1;
     visibilities_missing_packets = 0;
-    if (block_num != std::numeric_limits<size_t>::max()) {
-      void *landing_pointer =
-          output_->get_visibilities_landing_pointer(block_num);
-      cudaMemcpyAsync(landing_pointer, d_visibilities_accumulator,
-                      sizeof(TrimmedVisibilities), cudaMemcpyDefault,
-                      streams[0]);
-      auto *output_ctx = new OutputTransferCompleteContext{
-          .output = this->output_, .block_index = block_num};
-
-      cudaLaunchHostFunc(streams[0],
-                         output_visibilities_transfer_complete_host_func,
-                         output_ctx);
-    }
+    submit_visibilities_output(output_, block_num, d_visibilities_accumulator,
+                               sizeof(TrimmedVisibilities), streams[0]);
     cudaMemsetAsync(d_visibilities_accumulator, 0, sizeof(TrimmedVisibilities),
                     streams[0]);
     num_correlation_units_integrated.store(0);

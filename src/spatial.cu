@@ -137,12 +137,14 @@ void accumulate_visibilities(const float *d_visibilities,
 // accumulate_visibilities into a single kernel.
 //
 // TCC output:  float[n_ch][n_bl][pol][pol][2]  (CorrelatorOutput)
-// Accumulator: float[n_ch][n_up][pol][pol][2]  (TrimmedVisibilities, n_up ≤ n_bl)
+// Accumulator: float[n_ch][n_up][pol][pol][2]  (TrimmedVisibilities, n_up ≤
+// n_bl)
 //
-// For baseline a < n_up: accum[c*n_up*S + a*S + inner] += corr[c*n_bl*S + a*S + inner]
-// where S = inner_stride = pol*pol*2.  The full four-step chain collapses to
-// this identity mapping because the net permutation of (visCorrToBaseline ∘
-// visBaselineTrimmedToTrimmed) is the identity for elements where a < n_up.
+// For baseline a < n_up: accum[c*n_up*S + a*S + inner] += corr[c*n_bl*S + a*S +
+// inner] where S = inner_stride = pol*pol*2.  The full four-step chain
+// collapses to this identity mapping because the net permutation of
+// (visCorrToBaseline ∘ visBaselineTrimmedToTrimmed) is the identity for
+// elements where a < n_up.
 __global__ void accumulate_visibilities_from_corr_kernel(
     const float *corr_out, float *accum, const int n_ch, const int n_bl,
     const int n_up, const int inner_stride) {
@@ -175,8 +177,7 @@ void accumulate_visibilities_from_corr(const float *corr_out, float *accum,
 // accumulator).  Writes trimmed[c][a][inner] = corr[c][a][inner] for a < n_up.
 __global__ void corr_to_trimmed_kernel(const float *corr_out, float *trimmed,
                                        const int n_ch, const int n_bl,
-                                       const int n_up,
-                                       const int inner_stride) {
+                                       const int n_up, const int inner_stride) {
   const int total = n_ch * n_up * inner_stride;
   int idx = blockIdx.x * blockDim.x + threadIdx.x;
   const int grid_stride = blockDim.x * gridDim.x;

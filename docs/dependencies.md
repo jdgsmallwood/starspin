@@ -6,7 +6,7 @@ and notices when distributing source, containers, or linked binaries.
 
 | Dependency | Source or version selection |
 | --- | --- |
-| Tensor-Core Correlator | `extern/tcc` gitlink; current public availability blocker in `joss-readiness.md` |
+| Tensor-Core Correlator | Public upstream `13e143301be1059caef7a351c8edb3ff800772c5`, pinned by the `extern/tcc` gitlink; optional conda workaround in `README.md` |
 | ccglib, cudawrappers, xtensor, xtl, argparse, HighFive, spdlog, libpcap, googletest | Exact gitlinks in `.gitmodules` and the superproject tree |
 | gpu-filter | ASTRON, CMake revision `2026-09-03`; transitive dependencies recorded in its source |
 | nlohmann/json | Release 3.12.0 fetched by CMake |

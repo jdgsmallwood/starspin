@@ -18,8 +18,9 @@ public:
   virtual void set_antenna_gains(std::complex<float> *gains) {
     gains_ = gains;
   };
-  virtual void set_fine_delays(const float * /*delays_ns*/, double /*base_freq_hz*/,
-                               double /*channel_bw_hz*/, int /*min_freq_ch*/) {};
+  virtual void set_fine_delays(const float * /*delays_ns*/,
+                               double /*base_freq_hz*/,
+                               double /*channel_bw_hz*/, int /*min_freq_ch*/){};
   virtual void set_stream_permutation(const std::vector<int> & /*recv_perm*/,
                                       const std::vector<int> & /*pol_perm*/) {
     throw std::runtime_error(
@@ -36,7 +37,9 @@ public:
   // buffer + cudaMemcpyAsync. Default null means "no GPU-resident landing
   // buffer available" -- the CPU-memory ingest path (KernelSocketPacketCapture,
   // PCAPPacketCapture) never calls these and doesn't need an override.
-  virtual void *gpu_landing_samples_ptr(int /*buffer_index*/) { return nullptr; }
+  virtual void *gpu_landing_samples_ptr(int /*buffer_index*/) {
+    return nullptr;
+  }
   virtual void *gpu_landing_scales_ptr(int /*buffer_index*/) { return nullptr; }
 
 protected:

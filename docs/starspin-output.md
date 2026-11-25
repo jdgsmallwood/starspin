@@ -16,7 +16,7 @@ adds channelization and integration attributes in `apps/starspin.cu`.
 Read the baseline arrays rather than guessing physical antenna order. Packed
 receiver pairs enumerate `(i,j)` for `j=0..N-1`, `i=0..j`; there are `N(N+1)/2`
 baselines. Products use the convention `sum_t x_i,p(t) * conj(x_j,q(t))`, as
-checked by `scripts/check_codif_visibility_parity.py`. The last axis is real,
+checked by `tests/tools/check_codif_visibility_parity.py`. The last axis is real,
 then imaginary. Polarization indices refer to the captured stream map; do not
 infer a sky basis or Stokes products from the index alone.
 
@@ -34,7 +34,7 @@ Fine-channelized Starspin records `fine_fft_channels=32`,
 frequency plan, the centre for coarse channel `c` and FFT-shifted bin `k` is
 `c * 781250 + (k - 16) * (781250 / 27)` Hz, for `k=3..29`. Channels are ordered
 coarse-first, then fine. Use `unique_processing_frequencies_hz` in
-`scripts/fine_frequency_axis.py` for this layout. Older 28-bin captures require
+`tests/tools/fine_frequency_axis.py` for this layout. Older 28-bin captures require
 their own metadata-aware interpretation. Coarse-only targets have eight output
 channels and disable the fine PFB.
 

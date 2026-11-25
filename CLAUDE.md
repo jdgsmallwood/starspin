@@ -24,127 +24,41 @@ streams from FPGA-based receivers (the "LAMBDA" instrument), correlates and beam
 the GPU (via the Tensor Core Correlator and ccglib matrix-multiply libraries), applies adaptive
 spatial filtering / RFI mitigation via eigendecomposition, and writes results out as
 HDF5/PSRDADA/FITS/Redis streams. There's also a Python/marimo toolkit in `scripts/` for offline
-analysis of captured PCAP and HDF5 data, and a Textual TUI in `ui/` for configuring/running CMake
-builds.
+inspection of visibility and beam HDF5 data.
 
 ## Build & test
 
 For adaptive beamforming deployment and benchmarks, read
-`docs/agents/production-beamforming-handoff.md`. For test prerequisites and
+`benchmarks/README.md`. For test prerequisites and
 required monitoring checks, read `tests/TESTING.md`.
 
 Requires CUDA, cuTENSOR, HDF5, CFITSIO, CasaCore, and PSRDADA (`$PSRHOME` env var must point at a
 PSRDADA install). Dependencies in `extern/` are git submodules — run
 `git submodule update --init --recursive` if they're missing.
 
-### Building/testing in this docker container (the normal way you'll be run)
+### Build environment
 
-The container ships a conda environment at `/opt/conda` alongside system packages, and a few
-things need pointing at non-default locations for configure/build/run to all succeed. Use a fresh
-build directory (the checked-in `build/` has a stale cache pointing at a no-longer-existent path,
-`/tmp/cuda-spatial-filtering` — don't try to reconfigure it; make a new one, e.g. `build_test`):
+Use the tracked Dockerfile and the commands in `docs/reviewer-guide.md` for the
+core non-conda environment. Choose a fresh build directory and a numeric CUDA
+architecture (`89` on the local RTX 4060). Existing build caches can name other
+source mounts and toolchains; reuse downloaded dependency sources, not their
+compiled objects or caches.
 
-```bash
-mkdir build_test && cd build_test
+Run GPU tests and benchmarks outside the Codex sandbox. The sandbox can block
+GPU access and pinned host allocations before assertions execute. Container runs
+need `--gpus all`; use `--network none` once dependencies are available.
 
-# CUTENSOR_ROOT: the env var defaults to /usr/lib/x86_64-linux-gnu/libcutensor, which has
-# version-numbered subdirs (11/, 11.0/, 12/) and no top-level include/ -- find_cutensor.cmake
-# (cmake/find_cutensor.cmake) needs the flat ${CUTENSOR_ROOT}/include + ${CUTENSOR_ROOT}/lib
-# layout that /opt/conda happens to have instead:
-CUTENSOR_ROOT=/opt/conda cmake -DBUILD_TESTING=ON ..
-cmake --build . -- -j$(nproc)
+TCC is pinned to public upstream revision `13e143301be1059caef7a351c8edb3ff800772c5`.
+The reviewer build uses it unpatched. Its runtime CUDA-header lookup follows the
+loaded NVRTC library, not `CUDA_HOME` or `CONDA_PREFIX`. See README's known conda
+issue for the optional patch when those paths are separated.
 
-# CUDA_HOME: needed at *runtime* (not just configure time) -- see the NVRTC note below.
-export CUDA_HOME=/opt/conda/targets/x86_64-linux
-ctest                                    # run everything
-ctest -R ProcessorStateTest              # filter by test-suite name (regex)
-./tests/CUDASpatialFilteringTests --gtest_filter='*SimpleTest*'   # run a gtest binary directly
-```
+FineChannelizer uses gpu-filter's `cu::Stream` overload because the raw-pointer
+`Filter::launchAsync` overload hung in an isolated local reproduction. Preserve
+the non-owning stream/device-memory wrappers; see `docs/architecture.md` for the
+investigation.
 
-Two non-obvious things that will otherwise produce confusing failures:
-
-- **Run CUDA/GPU tests outside the Codex sandbox.** The sandbox can block OS/GPU operations that
-  these tests need, especially pinned host allocations (`cudaMallocHost`), causing errors like
-  `OS call failed or operation not supported on this OS` before any test assertions run. When
-  running GPU test binaries or GPU benchmarks from Codex, use an escalated/outside-sandbox command.
-- **Link errors like `undefined reference to 'arc4random@GLIBC_2.36'` /
-  `strlcpy@GLIBC_2.38'` / `__isoc23_strtoull@GLIBC_2.38'`** when linking any test binary (or
-  `apps/*`): the linker resolved `libc.so.6` against an *older* glibc than the system libraries it's
-  linking against (`libcurl`, `libpcap`, `gtest`, `libcasa_*`, ...) were built against. The cause:
-  `/opt/conda/bin/g++` sits earlier in `$PATH` than `/usr/bin/g++` and defaults to its own bundled
-  cross-sysroot glibc (capped at `GLIBC_2.35`, vs. the container's system glibc `2.39`). Fix by
-  forcing the link step to resolve against the system glibc — pass this when configuring (it's a
-  build-directory/cache setting; don't bake it into the repo's `CMakeLists.txt`, since it's purely
-  a function of this container's toolchain layering):
-  ```bash
-  CUTENSOR_ROOT=/opt/conda cmake -DBUILD_TESTING=ON \
-    -DCMAKE_EXE_LINKER_FLAGS="-Wl,--sysroot=/ -L/usr/lib/x86_64-linux-gnu -Wl,-rpath-link,/usr/lib/x86_64-linux-gnu" \
-    ..
-  ```
-- **`NVRTC_ERROR_COMPILATION` / "cannot open source file `cooperative_groups/memcpy_async.h`"
-  at runtime** (not a build failure — the binary links fine and fails when *run*): any test or app
-  that constructs a `tcc::Correlator` (i.e. builds a `LambdaGPUPipeline`-family pipeline)
-  JIT-compiles `TCCorrelator.cu` via NVRTC at runtime, and NVRTC needs the CUDA toolkit's
-  `include/` directory for headers like `cooperative_groups/*.h`.
-  `Correlator::findNVRTCincludePath()` (`extern/tcc/libtcc/Correlator.cc`) checks `$CUDA_HOME`,
-  then `$CUDA_PATH`, then `$CONDA_PREFIX` (looking for `<prefix>/include/cuda.h` or
-  `<prefix>/targets/x86_64-linux/include/cuda.h`) before falling back to introspecting
-  `libnvrtc.so`'s load path — so export one of those before running anything that touches the
-  correlator, e.g. `export CUDA_HOME=/opt/conda/targets/x86_64-linux`.
-
-(OzStar — not the primary environment, but documented for completeness — instead does
-`module load cuda/12.6.0 gcc/13.3.0 cmake/3.29.3`, which keeps the host compiler's glibc and the
-system's in sync and avoids both issues above.)
-
-- **`Could NOT find Boost`** (configure-time failure once `extern/gpu-filter` is in the build):
-  Boost headers aren't installed anywhere in this container (`libboost-dev` is in the Dockerfile
-  for future image rebuilds, but a *running* container built before that lands won't have it, and
-  you won't have root to `apt-get install` it). If you can't install the system package, point
-  CMake at a headers-only Boost extraction instead (no build/link needed — `gpu-filter`'s
-  `FilterBank` only uses header-only `boost::multi_array`):
-  ```bash
-  cmake ... -DBOOST_ROOT=/path/to/boost-X.Y.Z -DBoost_INCLUDE_DIR=/path/to/boost-X.Y.Z ..
-  ```
-- **`cuFFTDx requires GPU architecture sm_70 or higher`** at configure time, even though the
-  actual GPU is sm_70+: this project's own `CMAKE_CUDA_ARCHITECTURES` default is the string
-  `"native"` (set *after* `project(... LANGUAGES CUDA ...)` in the top-level `CMakeLists.txt`, so
-  CMake's built-in native-arch auto-resolution never fires and the literal string `"native"`
-  survives to configure time). `extern/gpu-filter`'s own architecture check
-  (`if(... CMAKE_CUDA_ARCHITECTURES LESS 70)`) does a numeric comparison against that string,
-  which is always false-y and trips the guard. Pass an explicit numeric value at configure time
-  (this also fixes the "native" issue for every other target, not just gpu-filter):
-  ```bash
-  cmake ... -DCMAKE_CUDA_ARCHITECTURES=89 ..   # 89 for an RTX 4060; use the actual compute capability
-  ```
-- **`undefined reference to 'nl_*@libnl_3'` / missing `libnl-route-3.so.200`** when linking any app
-  target (not test targets — only `apps/CMakeLists.txt`'s `gpu_app_common` links `IBVERBS_LIBRARY`):
-  conda ships its own `libibverbs.so`, built against conda's own *versioned* `libnl-3`/
-  `libnl-route-3` — incompatible with this container's *unversioned* system `libnl-3` and (if
-  `libnl-route-3-dev` isn't installed) entirely-missing system `libnl-route-3`. The repo's
-  `CMakeLists.txt` already prefers a system `libibverbs` (`/usr/lib/x86_64-linux-gnu` searched
-  first) and disables `libpcap`'s own independent `pkg_check_modules(libibverbs)` RDMA-sniffing
-  probe (`DISABLE_RDMA` — libpcap does this check unconditionally on Linux and would otherwise
-  pull conda's copy in a second, independent way even after the app-level preference is fixed).
-  This only fully resolves once `libibverbs-dev` + `libnl-route-3-dev` are installed (in the
-  Dockerfile for future rebuilds); on a *running* container without them and without root, force
-  ibverbs off entirely instead of fighting the conda/system split:
-  ```bash
-  cmake ... -DIBVERBS_LIBRARY:FILEPATH= -DIBVERBS_INCLUDE_DIR:PATH= ..   # empty (not NOTFOUND) so
-                                                                          # find_library doesn't re-search
-  ```
-- **`ppf::Filter::launchAsync`'s raw-pointer overload (`CUstream`/`CUdeviceptr` args) hangs
-  indefinitely in `cuLaunchKernel`**, regardless of CUDA context model — a real bug isolated via
-  a minimal repro (just one `Filter` instance, nothing else, not even TCC). `FineChannelizer`
-  (`pipeline/common.hpp`) works around it by calling gpu-filter's `cu::Stream`-based overload
-  directly, wrapping the raw stream/pointers into non-owning `cu::Stream`/`cu::DeviceMemory`
-  objects itself instead of letting `Filter::launchAsync` do it internally. If you're calling
-  `ppf::Filter::launchAsync` directly anywhere else, use the `cu::Stream`-based overload, not the
-  raw-pointer one. See `docs/architecture.md` Section 6's "Resolved" note for the full
-  investigation (including the wrong turns — an earlier theory blamed external GPU contention;
-  that was a misdiagnosis of ordinary desktop GPU usage, not the real cause).
-
-Test binaries (see `tests/CMakeLists.txt`): `CUDASpatialFilteringTests` (test_spatial.cpp, mostly
-disabled/commented-out correlation experiments), `PipelineTests` (test_pipeline.cu, GPU pipeline
+Test binaries (see `tests/CMakeLists.txt`): `PipelineTests` (test_pipeline.cu, GPU pipeline
 kernels), `CUDASpatialFilteringCPUTests` (test_packet_formats.cpp, CPU-only packet parsing),
 `WriterTests` (test_writers.cpp, HDF5 writers), `ProcessorTests` (test_processor.cu, the packet
 ring-buffer/`ProcessorState` machinery), `PipelineHarnessSelfTest` (support/test_harness_selftest.cu,
@@ -176,9 +90,6 @@ raw samples near a coarse channel's edge carry that channelizer's guard-band ali
 `gpu-filter`'s fine channels nearest those edges inherit; `channelizer_output_to_corr_input`
 (`spatial.cuh`) drops them, and `LambdaConfig::NR_CHANNELS` is sized by the trimmed
 `NR_EFFECTIVE_FINE_CHANNELS`, not the raw `NR_FINE_CHANNELS`.
-
-The Textual TUI in `ui/` (`cd ui && hatch run ui`, or `python ui.py`) is a convenience wrapper for
-setting these CMake cache variables and kicking off a build/configure.
 
 ## Architecture
 
@@ -242,20 +153,13 @@ Logging/error-check macros (`INFO_LOG`, `DEBUG_LOG`, `CUDA_CHECK`, `CUFFT_CHECK`
 against (see `src/CMakeLists.txt`). Note `src/packet_formats.cpp` and `src/pipeline.cpp` are
 currently empty stubs, and `include/spatial/adaptive_pipelines.hpp` is an empty placeholder header.
 
-### Apps (`apps/`, see `apps/CMakeLists.txt`)
+### Applications and tools
 
-All link `gpu_app_common` and share `parse_common_args`/`CommonArgs` from `common.hpp`. Each
-hard-codes its own `LambdaConfig` instantiation in `main()`:
-
-- `observe` — main live/PCAP-replay observing pipeline (correlate + beamform + dump visibilities).
-- `beamformed_bandpass` — beamformed spectra/bandpass output.
-- `adaptive_beamformed_bandpass` — adaptive (eigen-projection-based RFI-mitigated) beamforming.
-- `get_projection_matrix` — computes/dumps the eigenvector projection matrix used for adaptive
-  filtering (consumed later via HDF5 by `ProjectionWeightApplicator` in `beamformed-bandpass.cu`).
-- `fft_antenna_spectra` — per-antenna spectra via FFT.
-- `pulsar_fold` — folds beamformed data at a pulsar period.
-- `gpu_benchmark` — GPU kernel/pipeline benchmarking harness.
-- `udp_sender` — replays a PCAP file as a live UDP stream (for testing the live-capture path).
+The observing applications in `apps/` are `starspin_*`, `adaptive_beam`, and
+`pulsar_fold*`. Optional commissioning tools live in `diagnostics/`, experimental
+pipelines in `research/`, and performance tests in `benchmarks/`. The build
+keeps binary paths under `build/apps/`. See the [install instructions](README.md#installing-binaries)
+for target and component selection.
 
 ### Domain gotchas (from prior debugging — keep these in mind when touching GPU/tensor code)
 
@@ -296,15 +200,11 @@ hard-codes its own `LambdaConfig` instantiation in `main()`:
   delay-bridge-through-beamform sequence from scratch instead. Don't assume the two branches are
   numerically equivalent by construction the way they are everywhere else.
 
-## Python tooling (`scripts/`, `ui/`)
+## Python tooling
 
-- `scripts/` contains marimo notebooks (`correlate-pcap.py`, `read_visibilities.py`,
-  `explore_metrics.ipynb`) for visualizing captured PCAP/HDF5 data — run with
-  `source .venv/bin/activate && marimo edit` (see `scripts/README.md` for SSH port-forwarding to
-  view the marimo UI remotely), `create_pcap.py`/`udp_sender` for synthesizing test packet
-  captures, and `mlflow_save_benchmarks*.py` for logging benchmark runs to MLflow.
-- `ui/ui.py` is a Textual TUI (`CMakeBuilder`) that exposes the `NR_OBSERVING_*`/`NUMBER_BEAMS`
-  CMake cache variables as a form and drives `cmake`/`cmake --build` for you.
+- `scripts/` contains the visibility and beam HDF5 marimo viewers; see `scripts/README.md`.
+- `tests/tools/` contains synthetic fixtures and numerical references.
+- `benchmarks/` contains benchmark runners and native benchmark sources; see its README.
 
 ## Documentation
 
@@ -338,8 +238,8 @@ same commit.
 ## Notes
 
 - Several large generated/data artifacts (`.hdf5`, `.pcap`/`.pcapng`, `.ncu-rep`, `.nsys-rep`,
-  `dump.rdb`, `*.so`, etc.) live in the repo root and `scripts/` for benchmarking/profiling and
+  `dump.rdb`, `*.so`, etc.) may be present locally for benchmarking/profiling and
   analysis — they're build outputs or captured data, not source.
 - `extern/` (git submodules: tcc, ccglib, cudawrappers, libpcap, spdlog, xtensor/xtl, argparse,
-  highfive, googletest, rdma-core) is gitignored; the build `FetchContent_Declare`s each from its
+  highfive, googletest) is gitignored; the build `FetchContent_Declare`s each from its
   local `SOURCE_DIR`.

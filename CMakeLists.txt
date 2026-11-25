@@ -1,14 +1,12 @@
 # FetchContent EXCLUDE_FROM_ALL requires CMake 3.28.
 cmake_minimum_required(VERSION 3.28...4.0)
 
-# Project name and a few useful settings. Other commands can pick up the results
 project(
   CUDASpatialFiltering
   VERSION 0.1
   DESCRIPTION "CUDA implementation of spatial filtering algorithms."
   LANGUAGES C CUDA CXX)
 
-# Only do these if this is the main project, and not if it is included through add_subdirectory
 execute_process(
   COMMAND git -c safe.directory=${CMAKE_SOURCE_DIR} rev-parse HEAD
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
@@ -40,7 +38,6 @@ if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
   # of installed binaries so they can find HDF5, CasaCore, etc. at runtime.
   set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
 
-  # Let's ensure -std=c++xx instead of -std=g++xx
   set(CMAKE_CXX_EXTENSIONS OFF)
   set(CMAKE_CXX_STANDARD 17)
   set(CMAKE_CUDA_STANDARD 17)
@@ -50,27 +47,19 @@ if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
     set(CMAKE_CUDA_ARCHITECTURES "native" CACHE STRING
         "CUDA architectures to compile for (e.g. 'native', '80', '89', '80;89')")
   endif()
-  # Let's nicely support folders in IDEs
   set_property(GLOBAL PROPERTY USE_FOLDERS ON)
   set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "-O3 -g -DNDEBUG -fno-omit-frame-pointer" CACHE STRING "Flags used by the C++ compiler during RelWithDebInfo builds." FORCE)
-  # Save user choice in another variable
   set(USER_BUILD_TESTING ${BUILD_TESTING})
   # Disable testing for dependencies forcibly
   set(BUILD_TESTING OFF CACHE BOOL "Disable tests for dependencies" FORCE)
   find_package(CUDAToolkit REQUIRED)
-  # Testing only available if this is the main app
-  # Note this needs to be done in the main CMakeLists
-  # since it calls enable_testing, which must be in the
-  # main CMakeLists.
+  # CTest must enable testing in the top-level directory.
   include(CTest)
   list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
   include(cmake/find_cutensor.cmake)
   include(cmake/FindCFITSIO.cmake)
 endif()
 message(STATUS "install prefix ${CMAKE_INSTALL_PREFIX}")
-message(STATUS "install include dir: ${CMAKE_INSTALL_INCLUDEDIR}$")
-# FetchContent added in CMake 3.11, downloads during the configure step
-# FetchContent_MakeAvailable was added in CMake 3.14; simpler usage
 include(FetchContent)
 # Build all FetchContent dependencies as static libs so installed binaries
 # don't depend on .so files from the build directory.
@@ -87,8 +76,6 @@ FetchContent_MakeAvailable(json)
 set(CMAKE_SKIP_INSTALL_RULES FALSE)
 add_subdirectory(src)
 set(CMAKE_SKIP_INSTALL_RULES TRUE)
-
-# The executable code is here
 
 message(STATUS "Including dependencies...")
 message(STATUS "cudawrappers...")

@@ -25,7 +25,8 @@ using PlacementConfig =
                  20, // NR_RECEIVERS
                  2,  // NR_POLARIZATIONS
                  10, // NR_RECEIVERS_PER_PACKET
-                 6,  // NR_PACKETS_FOR_CORRELATION -- small, exercises rollover quickly
+                 6,  // NR_PACKETS_FOR_CORRELATION -- small, exercises rollover
+                     // quickly
                  1,  // NR_BEAMS
                  32, // NR_PADDED_RECEIVERS
                  32, // NR_PADDED_RECEIVERS_PER_BLOCK
@@ -36,7 +37,8 @@ using PlacementState = ProcessorState<PlacementConfig, NR_BUFFERS>;
 
 class MockPipeline : public GPUPipeline {
 public:
-  void execute_pipeline(FinalPacketData *packet_data, const bool = false) override {
+  void execute_pipeline(FinalPacketData *packet_data,
+                        const bool = false) override {
     // Mirrors SimpleMockPipeline (test_processor.cu): release immediately so
     // buffer rollover / current_buffer advancement behaves like a live run.
     if (state_) {
@@ -53,7 +55,8 @@ public:
 
   void build(std::array<int64_t, PlacementConfig::NR_FPGA_SOURCES> delays) {
     std::unordered_map<uint32_t, int> map;
-    for (uint32_t i = 0; i < PlacementConfig::NR_FPGA_SOURCES; ++i) map[i] = static_cast<int>(i);
+    for (uint32_t i = 0; i < PlacementConfig::NR_FPGA_SOURCES; ++i)
+      map[i] = static_cast<int>(i);
     state = new PlacementState(PlacementConfig::NR_PACKETS_FOR_CORRELATION,
                                PlacementConfig::NR_TIME_STEPS_PER_PACKET, 0,
                                delays, map);
@@ -67,7 +70,8 @@ public:
   // Mirrors test_processor.cu's create_lambda_packet, trimmed to what this
   // test needs (placement, not content correctness -- that's already
   // covered by ProcessorStateTest/ProcessorStateMultipleFPGATest).
-  void feed_packet(uint64_t sample_count, uint32_t fpga_id, uint16_t freq_channel) {
+  void feed_packet(uint64_t sample_count, uint32_t fpga_id,
+                   uint16_t freq_channel) {
     void *write_ptr = state->get_current_write_pointer();
     uint8_t *data_ptr = (uint8_t *)write_ptr;
 
@@ -93,7 +97,8 @@ public:
     data_ptr += sizeof(CustomHeader);
 
     auto *payload =
-        reinterpret_cast<typename PlacementConfig::PacketPayloadType *>(data_ptr);
+        reinterpret_cast<typename PlacementConfig::PacketPayloadType *>(
+            data_ptr);
     for (int r = 0; r < PlacementConfig::NR_RECEIVERS_PER_PACKET; r++)
       for (int p = 0; p < PlacementConfig::NR_POLARIZATIONS; p++)
         payload->scales[r][p] = 1;
@@ -104,7 +109,8 @@ public:
 
     const int total_length =
         sizeof(EthernetHeader) + sizeof(IPHeader) + sizeof(UDPHeader) +
-        sizeof(CustomHeader) + sizeof(typename PlacementConfig::PacketPayloadType);
+        sizeof(CustomHeader) +
+        sizeof(typename PlacementConfig::PacketPayloadType);
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
@@ -125,13 +131,15 @@ public:
     if (loc.status != PlacementState::PacketLocationStatus::kValid) {
       return; // covered by DiscardedPacketsAgreeBetweenPaths below
     }
-    auto &sample_pixel =
-        (*state->d_samples[loc.buffer_index]->samples)[freq_channel][loc.packet_index + 1]
-                                                        [fpga_index][0][0][0];
+    auto &sample_pixel = (*state->d_samples[loc.buffer_index]
+                               ->samples)[freq_channel][loc.packet_index + 1]
+                                         [fpga_index][0][0][0];
     EXPECT_EQ(sample_pixel, std::complex<int8_t>(1, 1))
         << "locate_packet predicted buffer=" << loc.buffer_index
-        << " packet_index=" << loc.packet_index << " but the reactive path didn't write there"
-        << " (sample_count=" << sample_count << " fpga_index=" << fpga_index << ")";
+        << " packet_index=" << loc.packet_index
+        << " but the reactive path didn't write there"
+        << " (sample_count=" << sample_count << " fpga_index=" << fpga_index
+        << ")";
   }
 };
 
@@ -154,7 +162,8 @@ TEST_F(LocatePacketTest, SingleFpgaInOrderStreamMatchesReactivePath) {
 }
 
 TEST_F(LocatePacketTest, MultipleFpgaWithNonzeroDelaysMatchesReactivePath) {
-  build({0, 13}); // fpga 1 has a nonzero packet-adjacent delay, like ProcessorStateMultipleFPGATest
+  build({0, 13}); // fpga 1 has a nonzero packet-adjacent delay, like
+                  // ProcessorStateMultipleFPGATest
   const int NPC = PlacementConfig::NR_PACKETS_FOR_CORRELATION;
   const int NTS = PlacementConfig::NR_TIME_STEPS_PER_PACKET;
   const uint64_t start = 10000;
@@ -195,7 +204,8 @@ TEST_F(LocatePacketTest, StalePacketAgreesWithReactiveDiscard) {
   const int NTS = PlacementConfig::NR_TIME_STEPS_PER_PACKET;
   const uint64_t start = 10000;
 
-  feed_packet(start, 0, 0); // triggers initialize_buffers(), buffer_0.start_seq[0]=start
+  feed_packet(start, 0,
+              0); // triggers initialize_buffers(), buffer_0.start_seq[0]=start
   state->process_all_available_packets();
 
   // Far in the past -- below buffer 0's start_seq by more than one

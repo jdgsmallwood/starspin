@@ -4,16 +4,18 @@
 [![Checks](https://github.com/jdgsmallwood/cuda-spatial-filtering/actions/workflows/checks.yml/badge.svg)](https://github.com/jdgsmallwood/cuda-spatial-filtering/actions/workflows/checks.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE.md)
 
-Starspin is a CUDA C++ correlator used for commissioning the **LAMBDA telescope**.
-It ingests live FPGA packets or recorded PCAP files, aligns antenna voltages,
-optionally applies fine channelization, and writes integrated full-polarization
-visibilities and capture provenance to HDF5.
+starspin is a CUDA signal-processing package used to commission the **LAMBDA telescope**.
+Its correlator produces integrated full-polarization visibilities. Its adaptive
+beamformer uses short-term correlation matrices to suppress interference before
+forming beams. The pulsar application supplies beam voltages or detected
+intensity to a PSRDADA ring for downstream folding.
 
 Start with the [reviewer guide](docs/reviewer-guide.md) for installation and a
 small offline replay with an independent numerical check. See the
 [output format](docs/starspin-output.md), [architecture](docs/architecture.md),
 and [deployment configuration](docs/deployment.md) and [kernel loopback test](docs/kernel-loopback.md) for details.
 The [submission checklist](docs/joss-readiness.md) records remaining release gates.
+Use the [marimo viewers](scripts/README.md) to inspect visibility or complex-voltage beam HDF5 output.
 
 ## Statement of need
 
@@ -25,11 +27,14 @@ Recorded-packet replay allows the same processing path to be checked without an
 operating telescope. Starspin uses ASTRON's Tensor-Core Correlator and gpu-filter
 rather than implementing replacement correlation and PFB libraries.
 
-This repository also contains companion beamforming, adaptive spatial-filtering,
-and pulsar applications. Those applications share infrastructure but their outputs
-and performance are distinct from Starspin's correlator-only workflow. GPU kernel
-benchmarks and host-only ingest rates must not be interpreted as end-to-end
-Starspin throughput.
+The source is organised by use:
+
+| Directory | Build targets and purpose |
+| --- | --- |
+| [apps](apps/) | `starspin_*` for visibilities, `adaptive_beam` for paired unfiltered and filtered voltages, and `pulsar_fold*` for pulsar observing. |
+| [diagnostics](diagnostics/) | `pointing_enu`, antenna spectra, delay capture and correlation, and packet senders for network checks. |
+| [research](research/) | `adaptive_beamformed_bandpass` for automatic mode selection and shrinkage, projection export and saved-projection bandpasses, and the combined `observe_*` pipeline. |
+| [benchmarks](benchmarks/README.md) | Native benchmarks, capture-only variants, and Python runners for measuring individual stages and end-to-end replay. |
 
 ## Prerequisites
 
@@ -43,6 +48,7 @@ Starspin throughput.
 | PSRDADA | pinned in Dockerfile | `$PSRHOME` points at the install prefix |
 | Boost, FFTW3, hiredis | distribution development packages | Required by gpu-filter and Redis output dependencies |
 | CMake | ≥3.28 | FetchContent and cmake_path support |
+| Python | ≥3.10 | Reference tests and offline tools; install `requirements-test.txt` |
 
 Dependencies in `extern/` (TCC, ccglib, cudawrappers, spdlog, xtensor, argparse, HighFive,
 googletest, xtl, libpcap) are git submodules — run
@@ -70,49 +76,57 @@ cmake -S . -B build -DBUILD_TESTING=ON -DCMAKE_CUDA_ARCHITECTURES=89
 cmake --build build --target starspin_1_8 StarspinTests --parallel 2
 ```
 
-If you see link errors (`arc4random@GLIBC_2.36`, `strlcpy@GLIBC_2.38`, etc.), the conda g++
-is resolving against its bundled older glibc. Add the sysroot flags:
-
-```bash
-CUTENSOR_ROOT=/opt/conda cmake -DBUILD_TESTING=ON \
-  -DCMAKE_EXE_LINKER_FLAGS="-Wl,--sysroot=/ -L/usr/lib/x86_64-linux-gnu -Wl,-rpath-link,/usr/lib/x86_64-linux-gnu" \
-  -S . -B build
-```
-
 ### On OzStar
 
 ```bash
 module load cuda/12.6.0 gcc/13.3.0 cmake/3.29.3
 mkdir -p build
-cmake -S . -B build -DBUILD_TESTING=ON
+cmake -S . -B build -DBUILD_TESTING=ON -DCMAKE_CUDA_ARCHITECTURES=80  # A100 example
 cmake --build build -- -j$(nproc)
 ```
 
+### Apptainer
+
+The Apptainer definition converts the core Docker image so both runtimes use
+the same dependencies. Build it on a machine with Docker daemon access, then
+copy the SIF to the GPU host:
+
+```bash
+docker build -t starspin-dev .
+apptainer build starspin.sif apptainer.def
+apptainer exec --nv --bind "$PWD":/workspace starspin.sif \
+  bash -lc 'cd /workspace && cmake -S . -B build_apptainer -DBUILD_TESTING=ON -DCMAKE_CUDA_ARCHITECTURES=89'
+```
+
+Use a separate build directory for each runtime. This follows Apptainer's
+[Docker-daemon bootstrap workflow](https://apptainer.org/docs/user/latest/appendix.html#docker-daemon-bootstrap-agent).
+
 ### Installing binaries
 
-Build and install all application binaries (including variants and benchmarks):
+Build the observing targets you need, then install them into a fresh prefix.
+The `observing` component includes built correlator, adaptive beam, and pulsar
+observing binaries, their packaged runtime support, and the correlator replay fixture.
 
 ```bash
 export STARSPIN_DIR=/path/to/starspin
 cmake -S . -B build -DCMAKE_INSTALL_PREFIX="$STARSPIN_DIR"
-cmake --build build --parallel 2
-cmake --install build
+cmake --build build --parallel 2 --target starspin_1_8 adaptive_beam pulsar_fold_intensity_4_40
+cmake --install build --component observing --prefix "$STARSPIN_DIR"
 ```
 
-Binaries are installed into `$STARSPIN_DIR/bin`. On a fresh configuration,
-`STARSPIN_DIR` supplies the default install prefix; if unset or empty, the
-project root is used. The explicit prefix above also updates existing build
-caches. Override the destination with `cmake --install build --prefix /other/path`
-(which installs into `/other/path/bin`). Test executables are not installed.
-
-To install only the application binaries built for an observing run, use the
-`observing` component from the `apps` build directory. Unbuilt app variants
-are skipped, and this avoids unrelated dependency install rules:
+Diagnostics and research programs are built by target name. To add selected
+tools to the same prefix, install their component after building them:
 
 ```bash
-cmake --build build --target starspin_4_40 pulsar_fold_intensity_4_40 starspin_4_8_coarse --parallel 4
-cmake --install build/apps --component observing --prefix "$STARSPIN_DIR"
+cmake --build build --parallel 2 --target pointing_enu adaptive_beamformed_bandpass
+cmake --install build --component diagnostics --prefix "$STARSPIN_DIR"
+cmake --install build --component research --prefix "$STARSPIN_DIR"
 ```
+
+Each component installs its already-built variants. Executables retain their
+`build/apps/` paths and install into `bin/`. The optional `delay_correlation`
+library installs into `lib/` with the diagnostics component. Benchmarks and
+synthetic pulsar replay targets are explicit build targets only.
 
 For ibverbs capture, grant `cap_net_raw=ep` to each installed binary after
 installing it. Reinstalling a binary removes its previous file capability.
@@ -158,10 +172,6 @@ The header's sample-period field accepts both LAMBDA's documented frame count
 ```bash
 cd build
 
-# CUDA_HOME is needed at runtime by any test that constructs a LambdaGPUPipeline
-# (it JIT-compiles TCCorrelator.cu via NVRTC and needs the CUDA toolkit headers)
-export CUDA_HOME=/usr/local/cuda
-
 ctest --output-on-failure                   # after building all test targets
 ./tests/StarspinTests                      # run the core correlator suite
 ./tests/CorrBeamPipelineTests --gtest_filter='*ExactValues*'  # run gtest binary directly
@@ -175,7 +185,42 @@ python3 -m pytest -q -ra tests
 ```
 
 Tests needing the separate `lambda_commissioning` package explicitly skip when
-it is absent. The Checks badge covers Python and citation checks, not GPU tests.
+it is absent. The Checks badge covers formatting, Python and citation checks,
+not GPU tests. See [contributing](CONTRIBUTING.md#code-style) for lint and formatter commands.
+
+## Known issue: conda CUDA installations
+
+The core Docker environment uses the system compiler and CUDA toolkit; conda is
+optional. TCC is pinned to public upstream commit
+`13e143301be1059caef7a351c8edb3ff800772c5` (upstream's default branch is `master`).
+It locates CUDA headers relative to the loaded `libnvrtc.so`. Conda installations
+can separate those locations, causing runtime compilation to fail with missing
+headers such as `cooperative_groups/memcpy_async.h`. Setting `CUDA_HOME` alone
+does not change this upstream lookup.
+
+For that layout, apply the optional patch before configuring a **fresh** build:
+
+```bash
+git -C extern/tcc apply --check ../../patches/tcc/cuda-include-production.patch
+git -C extern/tcc apply ../../patches/tcc/cuda-include-production.patch
+cmake -S . -B build_conda -DBUILD_TESTING=ON -DCMAKE_CUDA_ARCHITECTURES=89
+cmake --build build_conda --parallel 2 --target starspin_1_8 StarspinTests
+```
+
+The patch supplies the CUDA include directory discovered by CMake to TCC's
+runtime compiler. It is not applied in the standard Docker/reviewer build.
+Preserve any existing submodule edits before applying it. The patch targets the current public TCC pin.
+
+Conda's compiler can also resolve system dependencies against an older bundled
+glibc, producing link errors such as `arc4random@GLIBC_2.36` or
+`strlcpy@GLIBC_2.38`. Prefer the documented Docker environment or the system
+compiler. In an existing mixed environment, these host-specific linker flags
+may be needed:
+
+```bash
+CUTENSOR_ROOT=/opt/conda cmake -S . -B build_conda \
+  -DCMAKE_EXE_LINKER_FLAGS="-Wl,--sysroot=/ -L/usr/lib/x86_64-linux-gnu -Wl,-rpath-link,/usr/lib/x86_64-linux-gnu"
+```
 
 ## Test Suites
 
@@ -190,7 +235,6 @@ it is absent. The Checks badge covers Python and citation checks, not GPU tests.
 | `PipelineHarnessSelfTest` | `support/test_harness_selftest.cu` | Validates the shared pipeline test harness reproduces `Ex1` exact values and passes physical invariants end-to-end through the real `ProcessorState → Pipeline → Output` seam |
 | `PulsarFoldTests` | `test_pulsar_fold.cu` | `LambdaPulsarFoldPipeline`: beams are non-zero with non-zero weights, zero-weights produce zero output, tracking weights are applied |
 | `WriterTests` | `test_writers.cpp` | HDF5 beam/visibility/FFT writer round-trips |
-| `CUDASpatialFilteringTests` | `test_spatial.cpp` | Legacy correlation experiments (mostly disabled) |
 
 See `tests/TESTING.md` for the design principles behind the shared harness in `tests/support/`.
 

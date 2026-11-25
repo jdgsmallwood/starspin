@@ -26,13 +26,13 @@ struct FakeProcessorState : public ProcessorStateBase {
   void *get_next_write_pointer() override { return nullptr; };
   void *get_current_write_pointer() override { return nullptr; };
   void add_received_packet_metadata(const int length,
-                                    const sockaddr_in &client_addr) override {};
+                                    const sockaddr_in &client_addr) override{};
   int reserve_write_batch(int, void **, int *) override { return 0; }
   void commit_write_batch(int, const int *, const int *,
                           const sockaddr_in *) override {}
-  void set_pipeline(GPUPipeline *pipeline) override {};
-  void process_all_available_packets() override {};
-  void handle_buffer_completion(bool force_flush = false) override {};
+  void set_pipeline(GPUPipeline *pipeline) override{};
+  void process_all_available_packets() override{};
+  void handle_buffer_completion(bool force_flush = false) override{};
 };
 
 // A fake FinalPacketData for tests, minimal stub
@@ -66,7 +66,7 @@ template <typename T> struct DummyFinalPacketData : public FinalPacketData {
     return sizeof(typename T::ArrivalsOutputType);
   }
 
-  void zero_missing_packets() override {};
+  void zero_missing_packets() override{};
   int get_num_missing_packets() override { return -1; };
 };
 
@@ -1206,8 +1206,8 @@ TEST_F(CudaIsolatedTest, GainsTest) {
   // AntennaGains is [channel][polarization][receiver].
   for (auto pol = 0; pol < Config::NR_POLARIZATIONS; ++pol) {
     for (auto receiver = 0; receiver < Config::NR_RECEIVERS; ++receiver) {
-      const auto value = static_cast<float>(
-          receiver * Config::NR_POLARIZATIONS + pol);
+      const auto value =
+          static_cast<float>(receiver * Config::NR_POLARIZATIONS + pol);
       gains[pol * Config::NR_RECEIVERS + receiver] = {value, value};
     }
   }
@@ -1310,8 +1310,8 @@ TEST_F(CudaIsolatedTest, GainsOnlyOneFPGAPresentTest) {
   // AntennaGains is [channel][polarization][receiver].
   for (auto pol = 0; pol < Config::NR_POLARIZATIONS; ++pol) {
     for (auto receiver = 0; receiver < Config::NR_RECEIVERS; ++receiver) {
-      const auto value = static_cast<float>(
-          receiver * Config::NR_POLARIZATIONS + pol);
+      const auto value =
+          static_cast<float>(receiver * Config::NR_POLARIZATIONS + pol);
       gains[pol * Config::NR_RECEIVERS + receiver] = {value, value};
     }
   }
@@ -1434,9 +1434,9 @@ TEST_F(CudaIsolatedTest, ComputeSteeringWeightsMatchesGeometricPhaseFormula) {
 };
 
 TEST_F(CudaIsolatedTest, BeamCalibrationIsAppliedIndependentlyPerFineChannel) {
-  using FineConfig = LambdaConfig<
-      1, 1, 64, 4, 2, 4, 1, 1, 32, 32, 1, false, 4,
-      /*NR_FINE_CHANNELS=*/8, /*NR_FINE_CHANNEL_EDGE_TRIM=*/1>;
+  using FineConfig =
+      LambdaConfig<1, 1, 64, 4, 2, 4, 1, 1, 32, 32, 1, false, 4,
+                   /*NR_FINE_CHANNELS=*/8, /*NR_FINE_CHANNEL_EDGE_TRIM=*/1>;
   static_assert(FineConfig::NR_CHANNELS == 6);
 
   typename FineConfig::FineAntennaGains corrections{};
@@ -1573,28 +1573,30 @@ TEST_F(CudaIsolatedTest, BeamSteeringInactiveWithoutTargetsIsNoOp) {
   CUDA_CHECK(cudaStreamDestroy(stream));
 };
 
-TEST_F(CudaIsolatedTest, FixedRaDecTrackingUpdatesDeviceWeightsWithObservationTime) {
+TEST_F(CudaIsolatedTest,
+       FixedRaDecTrackingUpdatesDeviceWeightsWithObservationTime) {
   const std::unordered_map<int, ENUPosition> positions{
-      {0, {0, 0, 0}}, {1, {25, -10, 1.5}},
-      {2, {0, 0, 0}}, {3, {0, 0, 0}}};
+      {0, {0, 0, 0}}, {1, {25, -10, 1.5}}, {2, {0, 0, 0}}, {3, {0, 0, 0}}};
   const std::unordered_map<int, int> mapping{{0, 0}, {1, 1}, {2, 2}, {3, 3}};
-  BeamSteering<Config> steering(
-      {{"radec", 83.633, 22.014}}, positions, mapping, {100e6, 781250}, 0,
-      {-30.31, 149.55, 240}, 60.0, 1, nullptr, "2026-10-29T02:00:00Z");
+  BeamSteering<Config> steering({{"radec", 83.633, 22.014}}, positions, mapping,
+                                {100e6, 781250}, 0, {-30.31, 149.55, 240}, 60.0,
+                                1, nullptr, "2026-10-29T02:00:00Z");
   auto weights = make_device_ptr<BeamWeightsT<Config>>();
   cudaStream_t stream;
   CUDA_CHECK(cudaStreamCreate(&stream));
   steering.register_buffer(weights.get(), stream);
 
-  // Independent Astropy FK5(J2000) -> vacuum AltAz, then exp(-i*2*pi*f*r.s/c)/4.
-  const std::complex<float> expected[] = {
-      {0.24027332f, 0.06905602f}, {-0.06355993f, 0.24178531f}};
+  // Independent Astropy FK5(J2000) -> vacuum AltAz, then
+  // exp(-i*2*pi*f*r.s/c)/4.
+  const std::complex<float> expected[] = {{0.24027332f, 0.06905602f},
+                                          {-0.06355993f, 0.24178531f}};
   for (int hour = 0; hour < 2; ++hour) {
     const uint64_t sequence = 1000 + uint64_t(hour) * 3333333333ULL;
     ASSERT_TRUE(steering.maybe_refresh_for_block(sequence));
     CUDA_CHECK(cudaStreamSynchronize(stream));
     BeamWeightsT<Config> actual{};
-    CUDA_CHECK(cudaMemcpy(&actual, weights.get(), sizeof(actual), cudaMemcpyDefault));
+    CUDA_CHECK(
+        cudaMemcpy(&actual, weights.get(), sizeof(actual), cudaMemcpyDefault));
     for (size_t pol = 0; pol < Config::NR_POLARIZATIONS; ++pol) {
       const auto weight = actual.weights[0][pol][0][1];
       EXPECT_NEAR(__half2float(weight.real()), expected[hour].real(), 0.002);

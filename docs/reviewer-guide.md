@@ -1,6 +1,6 @@
 # Starspin reviewer guide
 
-This guide exercises the correlator used for LAMBDA commissioning without a
+This guide exercises the correlator and adaptive beamformer used by starspin without a
 network interface or telescope. The small generated CODIF fixture passes through
 the real application and HDF5 writer, then an independent NumPy reference checks
 its visibilities. See [readiness](joss-readiness.md) for current validation results
@@ -14,12 +14,11 @@ cd cuda-spatial-filtering
 git submodule update --init --recursive
 ```
 
-**Current release blocker:** the recorded `extern/tcc` commit
-`d71f1b4d0f1dc03f02bedde738fc9b80818a42fd` is unavailable from its configured public
-remote. Do not substitute an arbitrary upstream version. Local preparation is
-using the preserved `36e5edc3bc49772670edb5451f7b397342d26602` revision at the
-maintainer's direction while the TCC publication issue is resolved. This does
-not yet establish that an independent recursive clone can build.
+The `extern/tcc` submodule pins public upstream commit
+`13e143301be1059caef7a351c8edb3ff800772c5`, selected from upstream's default branch
+(`master`). The core Docker build uses this revision without local patches or
+conda. The optional conda CUDA-header workaround is documented in the
+[README](../README.md#known-issue-conda-cuda-installations).
 
 The core environment is Linux x86-64, C++17, CUDA 12.8, CMake 3.28 or later,
 cuTENSOR 2.2, HDF5, CFITSIO, casacore, PSRDADA, Boost, FFTW3, and hiredis. The Dockerfile
@@ -50,7 +49,7 @@ build directory created in another environment.
 cmake -S . -B build -DBUILD_TESTING=ON \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=89
 cmake --build build --parallel 2 --target \
-  starspin_1_8 StarspinTests FineChannelizedStarspinTests \
+  starspin_1_8 adaptive_beam StarspinTests FineChannelizedStarspinTests \
   CUDASpatialFilteringCPUTests ProcessorTests WriterTests RunAuditTests
 ```
 
@@ -63,21 +62,21 @@ python3 -m pip install -r requirements-test.txt
 python3 -m pytest -q -ra tests
 ```
 
-Some sky-calibration integration tests need the separate `lambda_commissioning`
-package and report explicit skips when it is absent. The GitHub Checks workflow
-covers Python tests and citation metadata; it does not imply GPU tests passed.
+Sky-calibration array tests run without the separate `lambda_commissioning`
+package; sky-model and telescope-timing workflows still need their observing
+environment. The GitHub Checks workflow
+covers formatting, Python tests and citation metadata; it does not imply GPU tests passed.
 
 ## GPU checks and replay
 
 ```bash
-export CUDA_HOME=/usr/local/cuda
 ./build/tests/StarspinTests
 ./build/tests/FineChannelizedStarspinTests
 ./build/tests/CUDASpatialFilteringCPUTests
 ./build/tests/ProcessorTests
 ./build/tests/WriterTests
 ./build/tests/RunAuditTests
-python3 scripts/review_starspin.py --binary build/apps/starspin_1_8 \
+python3 tests/tools/review_starspin.py --binary build/apps/starspin_1_8 \
   --output-dir build/reviewer-replay
 ```
 
@@ -98,6 +97,61 @@ acceptance tolerance. This is a correctness test, not a real-time benchmark.
 For a full GPU regression run, build the remaining test targets and run
 `ctest --test-dir build --output-on-failure`. Do not interpret unbuilt tests or
 skips as passes. `tests/TESTING.md` describes the synthetic packet harness.
+
+### Adaptive beam replay
+
+With the default one-FPGA, eight-channel configuration, run the paired-beam
+test from the source checkout:
+
+```bash
+ADAPTIVE_BEAM_BINARY="$PWD/build/apps/adaptive_beam" python3 -m pytest -q \
+  'tests/test_adaptive_beam_app.py::test_replay_writes_paired_complex_voltages[fine-rank-one-unity]'
+```
+
+Expect one passing test. It replays synthetic packets, applies fine-channel
+decomposition with rank-one Sun protection, and reads the resulting HDF5
+files. The beam axis contains the unfiltered voltage first and the filtered
+voltage second. The test checks for finite, nonzero beam data and checks the
+dimensions and autocorrelations of the recorded pre-whitening matrices.
+
+### Two-mode spatial filtering
+
+Build and run the numerical check of the GPU filter used by `adaptive_beam`:
+
+```bash
+cmake --build build --parallel 2 --target AdaptivePipelineTests
+./build/tests/AdaptivePipelineTests --gtest_filter=AdaptivePipelineTest.UnprotectedRankTwoNullsBothModesWithUnequalReceiverPower
+```
+
+Expect one passing test. For the first 32 samples, all four receivers carry
+the same signal. For the next 32, only the first receiver carries a signal.
+These two spatial patterns give the correlation matrix rank two and the first
+receiver higher total power. With nulling rank two and source protection off,
+the test checks that the real and imaginary parts of the filtered voltage
+are each within 0.03 of zero for every sample in both polarizations.
+
+### Replay from the installed prefix
+
+In the build container, stage the `observing` component in a fresh directory
+on the host-mounted workspace.
+
+```bash
+cmake --install build --prefix /workspace/starspin-install --component observing
+```
+
+From the host, mount just that prefix in a fresh container. This runs the
+installed synthetic replay **example** and writes the results to a separate
+host directory.
+
+```bash
+mkdir -p starspin-install-results
+docker run --rm --gpus all --network none --workdir /tmp \
+  -v "$PWD/starspin-install":/opt/starspin:ro \
+  -v "$PWD/starspin-install-results":/results \
+  starspin-dev env -u LD_LIBRARY_PATH CUDA_CACHE_DISABLE=1 \
+  python3 /opt/starspin/share/starspin/examples/tests/tools/review_starspin.py \
+  --binary /opt/starspin/bin/starspin_1_8 --output-dir /results/replay
+```
 
 ## Live commissioning and performance
 

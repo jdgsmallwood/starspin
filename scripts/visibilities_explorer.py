@@ -1,24 +1,22 @@
 import marimo
 
-__generated_with = "0.18.1"
+__generated_with = "0.25.2"
 app = marimo.App(width="full")
 
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(r"""
-    # LAMBDA Visibilities Explorer
+    _intro = """
+    # Starspin Visibilities Explorer
 
-    Select a visibility HDF5 file to inspect its schema, run attributes,
-    canonical receiver/antenna mapping, packed baseline order, zeroed inputs,
-    missing-packet statistics, and visibility amplitude/phase.
+    Select a visibility HDF5 file to inspect its schema, capture metadata,
+    receiver mapping, packed baselines, packet loss, and visibility amplitude/phase.
 
-    Launch with `marimo run scripts/visibilities_explorer.py`. If needed, install
-    `marimo h5py pandas matplotlib` into the analysis environment.
-
-    New files are self-describing. If a matching `*.streams.csv` sidecar is
-    present, the raw FPGA datastream wiring is shown as well.
-    """)
+    Launch with `marimo run scripts/visibilities_explorer.py` after installing
+    `requirements-viewer.txt`. New files are self-describing; a matching
+    `*.streams.csv` sidecar also shows the FPGA datastream wiring.
+    """
+    mo.md(_intro)
     return
 
 
@@ -52,17 +50,14 @@ def _(Path, mo):
 def _(Path, dir_input, mo):
     _dir = Path(dir_input.value)
     _matches = (
-        sorted(
-            p for p in _dir.iterdir()
-            if p.name.startswith("visibilities_") and p.suffix in (".h5", ".hdf5")
-        )
+        sorted(p for p in _dir.iterdir() if p.suffix.lower() in (".h5", ".hdf5"))
         if _dir.is_dir()
         else []
     )
     file_picker = mo.ui.dropdown(
         options={p.name: p for p in _matches},
-        value=_matches[0].name if _matches else None,
-        label="Visibility file (visibilities_*.h5/.hdf5)",
+        value=None,
+        label="Visibility HDF5 file",
         searchable=True,
     )
     file_picker
@@ -77,6 +72,11 @@ def _(file_picker, h5py, json, mo, np, pd):
     )
 
     visibility_path = file_picker.value
+    try:
+        with h5py.File(visibility_path, "r"):
+            pass
+    except OSError as _error:
+        mo.stop(True, mo.callout(str(_error), kind="danger"))
     _inventory_rows = []
     _file_attributes = {}
     with h5py.File(visibility_path, "r") as _hdf:
@@ -109,9 +109,7 @@ def _(file_picker, h5py, json, mo, np, pd):
 
         _hdf.visititems(_collect_item)
         visibility_shape = (
-            tuple(_hdf["visibilities"].shape)
-            if "visibilities" in _hdf
-            else None
+            tuple(_hdf["visibilities"].shape) if "visibilities" in _hdf else None
         )
         antenna_ids = (
             _hdf["antenna_ids"][:].astype(int)
@@ -176,15 +174,15 @@ def _(file_picker, h5py, json, mo, np, pd):
         _baseline_count = visibility_shape[2]
         _pairs = [
             (receiver_1, receiver_2)
-            for receiver_2 in range(
-                int((np.sqrt(1 + 8 * _baseline_count) - 1) / 2)
-            )
+            for receiver_2 in range(int((np.sqrt(1 + 8 * _baseline_count) - 1) / 2))
             for receiver_1 in range(receiver_2 + 1)
         ]
         baseline_receivers = np.asarray(_pairs, dtype=int)
 
     if baseline_antennas.size == 0 and baseline_ids.size:
-        _invalid_id = int(_file_attributes.get("invalid_baseline_id", np.iinfo(np.int32).min))
+        _invalid_id = int(
+            _file_attributes.get("invalid_baseline_id", np.iinfo(np.int32).min)
+        )
         _valid_ids = baseline_ids != _invalid_id
         baseline_antennas = np.full((len(baseline_ids), 2), -1, dtype=int)
         baseline_antennas[_valid_ids, 0] = baseline_ids[_valid_ids] // 256
@@ -197,12 +195,7 @@ def _(file_picker, h5py, json, mo, np, pd):
         [{"attribute": key, "value": value} for key, value in _file_attributes.items()]
     )
     sidecar_path = visibility_path.with_suffix(".streams.csv")
-    stream_df = (
-        pd.read_csv(sidecar_path)
-        if sidecar_path.exists()
-        else pd.DataFrame()
-    )
-
+    stream_df = pd.read_csv(sidecar_path) if sidecar_path.exists() else pd.DataFrame()
     return (
         antenna_ids,
         antenna_zeroed,
@@ -211,10 +204,10 @@ def _(file_picker, h5py, json, mo, np, pd):
         baseline_ids,
         baseline_receivers,
         baseline_zeroed,
-        inventory_df,
-        missing_stats,
-        manifest,
         forward_mapping_df,
+        inventory_df,
+        manifest,
+        missing_stats,
         reverse_mapping_df,
         sequence_numbers,
         sidecar_path,
@@ -228,10 +221,16 @@ def _(file_picker, h5py, json, mo, np, pd):
 def _(forward_mapping_df, manifest, mo, pd, reverse_mapping_df):
     if manifest:
         _build_df = pd.DataFrame(
-            [{"field": key, "value": value} for key, value in manifest.get("build", {}).items()]
+            [
+                {"field": key, "value": value}
+                for key, value in manifest.get("build", {}).items()
+            ]
         )
         _environment_df = pd.DataFrame(
-            [{"variable": key, "value": value} for key, value in manifest.get("environment", {}).items()]
+            [
+                {"variable": key, "value": value}
+                for key, value in manifest.get("environment", {}).items()
+            ]
         )
         _input_files_df = pd.DataFrame(
             [
@@ -349,9 +348,7 @@ def _(
                 else np.full(_baseline_count, -1)
             ),
             "packed_baseline_id": (
-                baseline_ids
-                if len(baseline_ids)
-                else np.full(_baseline_count, -1)
+                baseline_ids if len(baseline_ids) else np.full(_baseline_count, -1)
             ),
             "zeroed": (
                 baseline_zeroed
@@ -421,17 +418,41 @@ def _(forward_mapping_df, mo, np, plt):
         figsize=(max(8, _n_slots * 1.1), _n_fpgas * 1.6 + 0.8),
         constrained_layout=True,
     )
-    _im = _ax.imshow(_color, aspect="auto", interpolation="nearest", cmap=_cmap,
-                     vmin=0, vmax=max(1, int(_color.max()) if not _color.mask.all() else 1))
+    _im = _ax.imshow(
+        _color,
+        aspect="auto",
+        interpolation="nearest",
+        cmap=_cmap,
+        vmin=0,
+        vmax=max(1, int(_color.max()) if not _color.mask.all() else 1),
+    )
     for _fi in range(_n_fpgas):
         for _s in range(_n_slots):
             if _disconnected[_fi, _s]:
-                _ax.text(_s, _fi, "—", ha="center", va="center", fontsize=9, color="#999")
+                _ax.text(
+                    _s, _fi, "—", ha="center", va="center", fontsize=9, color="#999"
+                )
             else:
-                _ax.text(_s, _fi - 0.15, f"A{_ant_id[_fi, _s]}",
-                         ha="center", va="center", fontsize=9, fontweight="bold", color="white")
-                _ax.text(_s, _fi + 0.25, f"R{_canon[_fi, _s]}",
-                         ha="center", va="center", fontsize=7, color="white", alpha=0.85)
+                _ax.text(
+                    _s,
+                    _fi - 0.15,
+                    f"A{_ant_id[_fi, _s]}",
+                    ha="center",
+                    va="center",
+                    fontsize=9,
+                    fontweight="bold",
+                    color="white",
+                )
+                _ax.text(
+                    _s,
+                    _fi + 0.25,
+                    f"R{_canon[_fi, _s]}",
+                    ha="center",
+                    va="center",
+                    fontsize=7,
+                    color="white",
+                    alpha=0.85,
+                )
 
     _ax.set_xticks(np.arange(_n_slots))
     _ax.set_xticklabels([f"slot {_s}" for _s in range(_n_slots)])
@@ -447,7 +468,7 @@ def _(forward_mapping_df, mo, np, plt):
 
 
 @app.cell
-def _(Path, mo, visibility_path):
+def _(mo, visibility_path):
     _default = str(visibility_path.parent / "config.json")
     layout_config_input = mo.ui.text(
         value=_default,
@@ -459,7 +480,15 @@ def _(Path, mo, visibility_path):
 
 
 @app.cell(hide_code=True)
-def _(Path, forward_mapping_df, json, layout_config_input, mo, np, plt, receiver_df):
+def _(
+    Path,
+    forward_mapping_df,
+    json,
+    layout_config_input,
+    mo,
+    plt,
+    receiver_df,
+):
     _cfg_path = Path(layout_config_input.value)
     mo.stop(
         not _cfg_path.exists(),
@@ -481,7 +510,9 @@ def _(Path, forward_mapping_df, json, layout_config_input, mo, np, plt, receiver
     # antenna_id → FPGA (from forward mapping if available)
     _ant_to_fpga = {}
     if not forward_mapping_df.empty:
-        for _row in forward_mapping_df[forward_mapping_df["raw_polarization"] == 0].itertuples():
+        for _row in forward_mapping_df[
+            forward_mapping_df["raw_polarization"] == 0
+        ].itertuples():
             if int(_row.antenna_id) >= 0:
                 _ant_to_fpga[int(_row.antenna_id)] = int(_row.fpga_id)
 
@@ -502,8 +533,14 @@ def _(Path, forward_mapping_df, json, layout_config_input, mo, np, plt, receiver
         _fpga = _ant_to_fpga.get(_aid, -1)
         _color = _fpga_colors.get(_fpga, "gray")
         _lbl = f"FPGA {_fpga}" if _fpga >= 0 else "unknown"
-        _ax.scatter([_e], [_n], color=_color, s=70, zorder=4,
-                    label=None if _fpga in _seen_fpgas else _lbl)
+        _ax.scatter(
+            [_e],
+            [_n],
+            color=_color,
+            s=70,
+            zorder=4,
+            label=None if _fpga in _seen_fpgas else _lbl,
+        )
         _seen_fpgas.add(_fpga)
         _canon = int(_row.canonical_receiver_index)
         _ax.annotate(
@@ -518,8 +555,11 @@ def _(Path, forward_mapping_df, json, layout_config_input, mo, np, plt, receiver
 
     _ax.set_xlabel("East (m)")
     _ax.set_ylabel("North (m)")
-    _ax.set_title("Physical antenna layout (ENU)  —  A = antenna_id, R = canonical receiver index")
-    _ax.legend(title="FPGA", fontsize=8)
+    _ax.set_title(
+        "Physical antenna layout (ENU)  —  A = antenna_id, R = canonical receiver index"
+    )
+    if _seen_fpgas:
+        _ax.legend(title="FPGA", fontsize=8)
     _ax.grid(True, alpha=0.25)
     mo.vstack([mo.md("## Physical antenna layout"), _fig])
     return
@@ -561,14 +601,7 @@ def _(baseline_df, mo, visibility_shape):
 
 
 @app.cell
-def _(
-    baseline_picker,
-    h5py,
-    np,
-    pol_1_picker,
-    pol_2_picker,
-    visibility_path,
-):
+def _(baseline_picker, h5py, np, pol_1_picker, pol_2_picker, visibility_path):
     with h5py.File(visibility_path, "r") as _hdf:
         _raw_visibility = _hdf["visibilities"][
             :,
@@ -658,10 +691,20 @@ def _(mo, visibility_shape):
     )
     corr_log_picker = mo.ui.checkbox(label="Log scale (amplitude only)", value=False)
     mo.hstack(
-        [corr_channel_picker, corr_integration_picker, corr_display_picker, corr_log_picker],
+        [
+            corr_channel_picker,
+            corr_integration_picker,
+            corr_display_picker,
+            corr_log_picker,
+        ],
         justify="start",
     )
-    return corr_channel_picker, corr_display_picker, corr_integration_picker, corr_log_picker
+    return (
+        corr_channel_picker,
+        corr_display_picker,
+        corr_integration_picker,
+        corr_log_picker,
+    )
 
 
 @app.cell
@@ -679,7 +722,10 @@ def _(
             _raw = _hdf["visibilities"][
                 corr_integration_picker.value,
                 corr_channel_picker.value,
-                :, :, :, :,
+                :,
+                :,
+                :,
+                :,
             ]
         _vis = _raw[..., 0] + 1j * _raw[..., 1]  # (n_baselines, 2, 2)
         _n_recv = int(baseline_receivers.max()) + 1
@@ -707,7 +753,10 @@ def _(
     np,
     plt,
 ):
-    mo.stop(mo_stop_corr, mo.callout("No baseline data available for correlation matrix.", kind="warn"))
+    mo.stop(
+        mo_stop_corr,
+        mo.callout("No baseline data available for correlation matrix.", kind="warn"),
+    )
     _n = corr_matrix.shape[0]
     _ant_labels = (
         [str(_aid) for _aid in antenna_ids]
@@ -725,7 +774,9 @@ def _(
     ):
         _block = corr_matrix[:, :, _p1, _p2]
         _tiled[_qr * _n : (_qr + 1) * _n, _qc * _n : (_qc + 1) * _n] = (
-            np.abs(_block) if corr_display_picker.value == "Amplitude" else np.angle(_block)
+            np.abs(_block)
+            if corr_display_picker.value == "Amplitude"
+            else np.angle(_block)
         )
 
     _im_kwargs = {}
@@ -762,10 +813,15 @@ def _(
         ("YY", 3 * _n / 2 - 0.5, 3 * _n / 2 - 0.5),
     ]:
         _ax.text(
-            _qcx, _qcy, _qlabel,
-            ha="center", va="center",
-            fontsize=14, fontweight="bold",
-            color="white", alpha=0.55,
+            _qcx,
+            _qcy,
+            _qlabel,
+            ha="center",
+            va="center",
+            fontsize=14,
+            fontweight="bold",
+            color="white",
+            alpha=0.55,
         )
 
     # Ticks: N per pol block, labeled by antenna ID repeated for X then Y
@@ -825,7 +881,9 @@ def _(dataset_picker, h5py, mo, np, pd, visibility_path):
     with h5py.File(visibility_path, "r") as _hdf:
         _dataset = _hdf[dataset_picker.value]
         _selection = tuple(slice(0, min(2, size)) for size in _dataset.shape)
-        _preview_array = np.asarray(_dataset[_selection] if _selection else _dataset[()])
+        _preview_array = np.asarray(
+            _dataset[_selection] if _selection else _dataset[()]
+        )
         _preview_flat = _preview_array.reshape(-1)[:200]
     _preview_df = pd.DataFrame(
         {"flat_preview_index": range(len(_preview_flat)), "value": _preview_flat}

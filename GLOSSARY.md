@@ -5,6 +5,14 @@ needed to estimate spatial filters.
 
 ## Language
 
+**Beam steering**:
+Alignment of antenna signals in phase so their sum follows a selected sky
+direction. Calibration gains can also correct the receiver responses in that sum.
+
+**Observing run**:
+A period of live packet capture or file replay that produces a set of observation
+outputs. Several observing runs can share one verified FPGA boot and delay solution.
+
 **Coarse channel**:
 A frequency channel supplied by the FPGA channelizer, before further fine
 channelization.

@@ -21,31 +21,27 @@ private:
 
   // a = unpadded baselines
   // b = block
-  // c = channel (always NR_FPGA_CHANNELS here -- this pipeline has no post-channelization
-  //     cuTensor-permuted tensor, so unlike LambdaGPUPipeline there's no need for a separate
-  //     widened-'c'/coarse-'C' split)
+  // c = channel (always NR_FPGA_CHANNELS here -- this pipeline has no
+  // post-channelization
+  //     cuTensor-permuted tensor, so unlike LambdaGPUPipeline there's no need
+  //     for a separate widened-'c'/coarse-'C' split)
   // d = padded receivers
   // f = fpga
-  // g = packets for correlation + 2 (pre-alignment padding, dropped by apply_delays_launch)
-  // l = baseline
-  // m = beam
-  // n = receivers per packet
-  // o = packets for correlation
-  // p = polarization
-  // q = second polarization
-  // r = receiver
-  // s = time consolidated <block x time>
-  // t = times per block
-  // u = time steps per packet
-  // z = complex
+  // g = packets for correlation + 2 (pre-alignment padding, dropped by
+  // apply_delays_launch) l = baseline m = beam n = receivers per packet o =
+  // packets for correlation p = polarization q = second polarization r =
+  // receiver s = time consolidated <block x time> t = times per block u = time
+  // steps per packet z = complex
 
   inline static const std::vector<int> modePacket{'c', 'g', 'f', 'u',
                                                   'n', 'p', 'z'};
-  // Only actually invoked when T::NR_FINE_CHANNELS > 1 -- bridges d_samples_half into the
-  // [f,g,u,c,n,p,z] layout apply_delays_launch/reorder_streams_launch/reorder_to_filter_input
-  // expect (same "packetToPreAlign" pattern LambdaGPUPipeline uses ahead of channelization; see
-  // that file's modePacket/modePacketPreAlign comment for why this reordering step is required
-  // rather than feeding raw packet layout straight into reorder_to_filter_input).
+  // Only actually invoked when T::NR_FINE_CHANNELS > 1 -- bridges
+  // d_samples_half into the [f,g,u,c,n,p,z] layout
+  // apply_delays_launch/reorder_streams_launch/reorder_to_filter_input expect
+  // (same "packetToPreAlign" pattern LambdaGPUPipeline uses ahead of
+  // channelization; see that file's modePacket/modePacketPreAlign comment for
+  // why this reordering step is required rather than feeding raw packet layout
+  // straight into reorder_to_filter_input).
   inline static const std::vector<int> modePacketPreAlign{'f', 'g', 'u', 'c',
                                                           'n', 'p', 'z'};
   // o and u need to end up together and will be interpreted as b x t in the
@@ -89,18 +85,24 @@ private:
       d_cufft_downsampled_output;
   std::vector<typename T::PacketScalesType *> d_scales;
 
-  // Fine-channelization path (only populated/used when T::NR_FINE_CHANNELS > 1).
+  // Fine-channelization path (only populated/used when T::NR_FINE_CHANNELS >
+  // 1).
   std::vector<typename T::HalfPacketSamplesType *> d_samples_pre_align;
   std::vector<typename T::HalfPacketAlignedSamplesType *> d_samples_aligned,
       d_samples_reordered;
-  std::vector<typename FineChannelizer<T>::FilterInputType *> d_channelizer_input;
-  std::vector<typename FineChannelizer<T>::FilterOutputType *> d_channelizer_output;
+  std::vector<typename FineChannelizer<T>::FilterInputType *>
+      d_channelizer_input;
+  std::vector<typename FineChannelizer<T>::FilterOutputType *>
+      d_channelizer_output;
   std::unique_ptr<FineChannelizer<T>> channelizer_;
-  // [NR_FPGA_SOURCES], zeroed -- this pipeline never supported delay correction; these tables
-  // exist only so apply_delays_launch/reorder_streams_launch can bridge samples_pre_align into
-  // reorder_to_filter_input's expected samples_reordered layout as a true no-op reshape.
+  // [NR_FPGA_SOURCES], zeroed -- this pipeline never supported delay
+  // correction; these tables exist only so
+  // apply_delays_launch/reorder_streams_launch can bridge samples_pre_align
+  // into reorder_to_filter_input's expected samples_reordered layout as a true
+  // no-op reshape.
   int *d_subpacket_delays = nullptr;
-  int *d_stream_perm_recv = nullptr, *d_stream_perm_pol = nullptr; // identity by default
+  int *d_stream_perm_recv = nullptr,
+      *d_stream_perm_pol = nullptr; // identity by default
 
   static constexpr int fft_total_packets_per_block =
       T::NR_CHANNELS * T::NR_PACKETS_FOR_CORRELATION * T::NR_FPGA_SOURCES;
@@ -126,18 +128,17 @@ public:
         dummy_run);
 
     if constexpr (T::NR_FINE_CHANNELS > 1) {
-      tensor_16.runPermutation(
-          "packetToPreAlign", alpha, (__half *)d_samples_half[current_buffer],
-          (__half *)d_samples_pre_align[current_buffer],
-          streams[current_buffer]);
+      tensor_16.runPermutation("packetToPreAlign", alpha,
+                               (__half *)d_samples_half[current_buffer],
+                               (__half *)d_samples_pre_align[current_buffer],
+                               streams[current_buffer]);
 
-      apply_delays_launch(
-          (__half *)d_samples_pre_align[current_buffer],
-          (__half *)d_samples_aligned[current_buffer], d_subpacket_delays,
-          T::NR_RECEIVERS_PER_PACKET, T::NR_FPGA_SOURCES,
-          T::NR_PACKETS_FOR_CORRELATION, T::NR_POLARIZATIONS,
-          T::NR_FPGA_CHANNELS, T::NR_TIME_STEPS_PER_PACKET,
-          streams[current_buffer]);
+      apply_delays_launch((__half *)d_samples_pre_align[current_buffer],
+                          (__half *)d_samples_aligned[current_buffer],
+                          d_subpacket_delays, T::NR_RECEIVERS_PER_PACKET,
+                          T::NR_FPGA_SOURCES, T::NR_PACKETS_FOR_CORRELATION,
+                          T::NR_POLARIZATIONS, T::NR_FPGA_CHANNELS,
+                          T::NR_TIME_STEPS_PER_PACKET, streams[current_buffer]);
 
       reorder_streams_launch<T::NR_FPGA_SOURCES, T::NR_PACKETS_FOR_CORRELATION,
                              T::NR_TIME_STEPS_PER_PACKET, T::NR_FPGA_CHANNELS,
@@ -146,21 +147,22 @@ public:
           (__half *)d_samples_reordered[current_buffer], d_stream_perm_recv,
           d_stream_perm_pol, streams[current_buffer]);
 
-      reorder_to_filter_input<
-          T::NR_FPGA_CHANNELS, T::NR_POLARIZATIONS, T::NR_RECEIVERS,
-          T::NR_RECEIVERS_PER_PACKET, T::NR_TIME_STEPS_PER_PACKET,
-          T::NR_PACKETS_FOR_CORRELATION, FineChannelizer<T>::NR_TAPS,
-          T::NR_FINE_CHANNELS>((__half *)d_samples_reordered[current_buffer],
-                               (float2 *)d_channelizer_input[current_buffer],
-                               streams[current_buffer]);
+      reorder_to_filter_input<T::NR_FPGA_CHANNELS, T::NR_POLARIZATIONS,
+                              T::NR_RECEIVERS, T::NR_RECEIVERS_PER_PACKET,
+                              T::NR_TIME_STEPS_PER_PACKET,
+                              T::NR_PACKETS_FOR_CORRELATION,
+                              FineChannelizer<T>::NR_TAPS, T::NR_FINE_CHANNELS>(
+          (__half *)d_samples_reordered[current_buffer],
+          (float2 *)d_channelizer_input[current_buffer],
+          streams[current_buffer]);
 
       channelizer_->launchAsync(streams[current_buffer],
                                 d_channelizer_input[current_buffer],
                                 d_channelizer_output[current_buffer]);
 
       channelizer_output_to_antenna_power<
-          T::NR_FPGA_CHANNELS, T::NR_FINE_CHANNELS, T::NR_FINE_CHANNEL_EDGE_TRIM,
-          T::NR_POLARIZATIONS, T::NR_RECEIVERS,
+          T::NR_FPGA_CHANNELS, T::NR_FINE_CHANNELS,
+          T::NR_FINE_CHANNEL_EDGE_TRIM, T::NR_POLARIZATIONS, T::NR_RECEIVERS,
           FineChannelizer<T>::NR_SAMPLES_PER_FINE_CHANNEL,
           FineChannelizer<T>::NR_TIMES_PER_OUTPUT_BLOCK>(
           (const __half2 *)d_channelizer_output[current_buffer],
@@ -183,9 +185,10 @@ public:
           T::NR_POLARIZATIONS, NR_TIME_STEPS_FOR_CORRELATION, T::NR_RECEIVERS,
           streams[current_buffer]);
 
-      CUFFT_CHECK(cufftXtExec(
-          fft_plan[current_buffer], (void *)d_samples_cufft_input[current_buffer],
-          (void *)d_samples_cufft_output[current_buffer], CUFFT_FORWARD));
+      CUFFT_CHECK(cufftXtExec(fft_plan[current_buffer],
+                              (void *)d_samples_cufft_input[current_buffer],
+                              (void *)d_samples_cufft_output[current_buffer],
+                              CUFFT_FORWARD));
 
       detect_and_downsample_multi_channel_fft_launch<
           typename T::MultiChannelFFTCUFFTOutputType,
@@ -202,22 +205,10 @@ public:
       // pol to be passed but this implementation does not use it.
       size_t fft_block_num =
           output_->register_fft_block(start_seq_num, end_seq_num);
-      // size_t::max means no FFT writer attached -- the landing pointer
-      // would be nullptr.
-      if (fft_block_num != std::numeric_limits<size_t>::max()) {
-        auto *fft_output_pointer =
-            (void *)output_->get_fft_landing_pointer(fft_block_num);
-        cudaMemcpyAsync(fft_output_pointer,
+      submit_fft_output(output_, fft_block_num,
                         d_cufft_downsampled_output[current_buffer],
                         sizeof(typename T::MultiChannelAntennaFFTOutputType),
-                        cudaMemcpyDefault, streams[current_buffer]);
-
-        auto *fft_output_ctx = new OutputTransferCompleteContext{
-            .output = this->output_, .block_index = fft_block_num};
-        cudaLaunchHostFunc(streams[current_buffer],
-                           fft_output_transfer_complete_host_func,
-                           fft_output_ctx);
-      }
+                        streams[current_buffer]);
     }
 
     // Rotate buffer indices
@@ -290,18 +281,19 @@ public:
         CUDA_CHECK(
             cudaMalloc((void **)&d_samples_reordered[i],
                        sizeof(typename T::HalfPacketAlignedSamplesType)));
-        CUDA_CHECK(cudaMalloc(
-            (void **)&d_channelizer_input[i],
-            sizeof(typename FineChannelizer<T>::FilterInputType)));
-        CUDA_CHECK(cudaMalloc(
-            (void **)&d_channelizer_output[i],
-            sizeof(typename FineChannelizer<T>::FilterOutputType)));
+        CUDA_CHECK(
+            cudaMalloc((void **)&d_channelizer_input[i],
+                       sizeof(typename FineChannelizer<T>::FilterInputType)));
+        CUDA_CHECK(
+            cudaMalloc((void **)&d_channelizer_output[i],
+                       sizeof(typename FineChannelizer<T>::FilterOutputType)));
       }
     }
 
-    // Default (unity) calibration gains, per T::NR_FPGA_CHANNELS -- matches every other
-    // pipeline's constructor; previously never allocated/initialized here (a latent bug: an
-    // uninitialized d_gains was passed straight into ingest_and_scale's gain-scaling kernel).
+    // Default (unity) calibration gains, per T::NR_FPGA_CHANNELS -- matches
+    // every other pipeline's constructor; previously never
+    // allocated/initialized here (a latent bug: an uninitialized d_gains was
+    // passed straight into ingest_and_scale's gain-scaling kernel).
     CUDA_CHECK(cudaMalloc((void **)&d_gains, sizeof(typename T::AntennaGains)));
     auto default_gains = get_default_gains<T::NR_FPGA_CHANNELS, T::NR_RECEIVERS,
                                            T::NR_POLARIZATIONS>();
@@ -317,10 +309,13 @@ public:
       CUDA_CHECK(
           cudaMemset(d_subpacket_delays, 0, sizeof(int) * T::NR_FPGA_SOURCES));
       {
-        constexpr int NR_RECVS = T::NR_FPGA_SOURCES * T::NR_RECEIVERS_PER_PACKET;
+        constexpr int NR_RECVS =
+            T::NR_FPGA_SOURCES * T::NR_RECEIVERS_PER_PACKET;
         constexpr int NR_PERM = NR_RECVS * (int)T::NR_POLARIZATIONS;
-        CUDA_CHECK(cudaMalloc((void **)&d_stream_perm_recv, sizeof(int) * NR_PERM));
-        CUDA_CHECK(cudaMalloc((void **)&d_stream_perm_pol, sizeof(int) * NR_PERM));
+        CUDA_CHECK(
+            cudaMalloc((void **)&d_stream_perm_recv, sizeof(int) * NR_PERM));
+        CUDA_CHECK(
+            cudaMalloc((void **)&d_stream_perm_pol, sizeof(int) * NR_PERM));
         std::vector<int> identity_recv(NR_PERM), identity_pol(NR_PERM);
         for (int i = 0; i < NR_RECVS; ++i)
           for (int p = 0; p < (int)T::NR_POLARIZATIONS; ++p) {

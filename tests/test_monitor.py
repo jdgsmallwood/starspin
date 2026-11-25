@@ -2,6 +2,7 @@
 
 Run integration mode separately with monitoring/check_stack.py.
 """
+
 import json
 import os
 from pathlib import Path
@@ -26,14 +27,33 @@ def monitor_binary(tmp_path_factory):
     compiler = shutil.which("g++")
     if not compiler:
         unavailable("g++ unavailable")
-    probe = subprocess.run([compiler, "-std=c++17", "-x", "c++", "-fsyntax-only", "-"],
-                           input="#include <hiredis/hiredis.h>\n#include <nlohmann/json.hpp>\n", text=True,
-                           capture_output=True)
+    probe = subprocess.run(
+        [compiler, "-std=c++17", "-x", "c++", "-fsyntax-only", "-"],
+        input="#include <hiredis/hiredis.h>\n#include <nlohmann/json.hpp>\n",
+        text=True,
+        capture_output=True,
+    )
     if probe.returncode:
-        unavailable("install libhiredis-dev and nlohmann-json3-dev for monitor checks\n" + probe.stderr)
+        unavailable(
+            "install libhiredis-dev and nlohmann-json3-dev for monitor checks\n"
+            + probe.stderr
+        )
     binary = tmp_path_factory.mktemp("monitor") / "test-monitor"
-    subprocess.run([compiler, "-std=c++17", "-O1", "-pthread", "-I", str(ROOT / "include"),
-                    str(ROOT / "tests/test_monitor.cpp"), "-lhiredis", "-o", str(binary)], check=True)
+    subprocess.run(
+        [
+            compiler,
+            "-std=c++17",
+            "-O1",
+            "-pthread",
+            "-I",
+            str(ROOT / "include"),
+            str(ROOT / "tests/test_monitor.cpp"),
+            "-lhiredis",
+            "-o",
+            str(binary),
+        ],
+        check=True,
+    )
     return binary
 
 
@@ -45,8 +65,13 @@ def test_missing_redis_never_blocks(monitor_binary):
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]  # bound but not listening
-        result = subprocess.run([monitor_binary, "publisher", str(port)], capture_output=True,
-                                text=True, check=True, timeout=6)
+        result = subprocess.run(
+            [monitor_binary, "publisher", str(port)],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=6,
+        )
     assert "failures=0" not in result.stdout
     assert "capture continues" in result.stderr
 
@@ -89,11 +114,17 @@ def test_unresponsive_server_and_recovery(monitor_binary):
                         pass
                     finally:
                         stream.close()
+
         thread = threading.Thread(target=serve)
         thread.start()
         try:
-            result = subprocess.run([monitor_binary, "publisher", str(port)], text=True,
-                                    capture_output=True, check=True, timeout=6)
+            result = subprocess.run(
+                [monitor_binary, "publisher", str(port)],
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=6,
+            )
         finally:
             done.set()
             thread.join(timeout=2)
@@ -101,17 +132,31 @@ def test_unresponsive_server_and_recovery(monitor_binary):
         assert "failures=0" not in result.stdout
         assert "published=0 " not in result.stdout
         assert any(command[-1] == b"299" for command in commands)
-        assert sum(len(command) > 1 and command[1] == b"monitor-test:setup" for command in commands) >= 2
+        assert (
+            sum(
+                len(command) > 1 and command[1] == b"monitor-test:setup"
+                for command in commands
+            )
+            >= 2
+        )
 
 
 def test_dashboard_and_optional_stack_contract():
-    dashboard = json.loads((ROOT / "monitoring/grafana/dashboards/starspin.json").read_text())
+    dashboard = json.loads(
+        (ROOT / "monitoring/grafana/dashboards/starspin.json").read_text()
+    )
     assert dashboard["refresh"] == "5s"
-    assert {v["name"] for v in dashboard["templating"]["list"]} == {"run", "input", "baseline"}
+    assert {v["name"] for v in dashboard["templating"]["list"]} == {
+        "run",
+        "input",
+        "baseline",
+    }
     assert any(p["type"] == "heatmap" for p in dashboard["panels"])
     for panel in dashboard["panels"]:
         if panel["type"] == "xychart":
-            assert panel["pluginVersion"] == "12.2.1"  # prevent migration as a pre-11.1 chart
+            assert (
+                panel["pluginVersion"] == "12.2.1"
+            )  # prevent migration as a pre-11.1 chart
             assert panel["options"]["series"][0]["frame"]["matcher"]["id"] == "byIndex"
         for target in panel["targets"]:
             assert target["command"] in {"ts.range", "ts.mrange", "json.get"}
@@ -136,11 +181,16 @@ def test_shutdown_interrupts_a_continuously_trickling_reply(monitor_binary):
                         connection.sendall(b"x")
                 except OSError:
                     pass
+
         thread = threading.Thread(target=trickle)
         thread.start()
         try:
-            subprocess.run([monitor_binary, "publisher", str(port)], check=True, timeout=6,
-                           capture_output=True)
+            subprocess.run(
+                [monitor_binary, "publisher", str(port)],
+                check=True,
+                timeout=6,
+                capture_output=True,
+            )
         finally:
             done.set()
             thread.join(timeout=2)

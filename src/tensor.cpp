@@ -24,13 +24,11 @@ CutensorSetup::CutensorSetup(const std::unordered_map<int, int64_t> &extentMap,
                              cutensorDataType_t dataType, uint32_t alignment)
     : extentMap(extentMap), dataType(dataType), alignment(alignment) {
 
-  // Initialize cuTENSOR handle
   cutensorStatus_t status = cutensorCreate(&handle);
   if (status != CUTENSOR_STATUS_SUCCESS) {
     throw std::runtime_error("Failed to create cuTENSOR handle");
   }
 
-  // Create plan preference with default algorithm
   status = cutensorCreatePlanPreference(
       handle, &planPref, CUTENSOR_ALGO_DEFAULT, CUTENSOR_JIT_MODE_NONE);
   if (status != CUTENSOR_STATUS_SUCCESS) {
@@ -81,7 +79,6 @@ void CutensorSetup::addTensor(const std::vector<int> &modes,
   meta->elements = calculateElements(reversed_modes);
   meta->sizeBytes = calculateSizeBytes(reversed_modes);
 
-  // Create tensor descriptor
   createTensorDescriptor(*meta, reversed_modes);
 
   auto modes_str =
@@ -108,7 +105,6 @@ void CutensorSetup::addPermutation(const std::string &fromTensorName,
                              "' already exists");
   }
 
-  // Check if tensors exist
   auto fromIt = tensors.find(fromTensorName);
   auto toIt = tensors.find(toTensorName);
 
@@ -123,7 +119,6 @@ void CutensorSetup::addPermutation(const std::string &fromTensorName,
 
   auto op = std::make_unique<PermutationOp>(fromTensorName, toTensorName);
 
-  // Create permutation operation descriptor
   cutensorStatus_t status = cutensorCreatePermutation(
       handle, &(op->desc), fromIt->second->desc, fromIt->second->modes.data(),
       CUTENSOR_OP_IDENTITY, toIt->second->desc, toIt->second->modes.data(),
@@ -133,7 +128,6 @@ void CutensorSetup::addPermutation(const std::string &fromTensorName,
     throw std::runtime_error("Failed to create permutation operation");
   }
 
-  // Create execution plan
   status = cutensorCreatePlan(handle, &(op->plan), op->desc, planPref, 0);
   if (status != CUTENSOR_STATUS_SUCCESS) {
     throw std::runtime_error("Failed to create execution plan");

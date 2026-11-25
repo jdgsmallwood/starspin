@@ -48,8 +48,6 @@ googletest) are git submodules — run
 
 ```bash
 cd build
-export CUDA_HOME=/usr/local/cuda   # needed by NVRTC at runtime
-
 ctest --output-on-failure                           # after building all test targets
 ./tests/ProcessorTests                             # run the processor suite
 ./tests/CorrBeamPipelineTests --gtest_filter='*ExactValues*'  # run a single test
@@ -60,14 +58,28 @@ how to add new tests using the shared harness in `tests/support/`.
 
 ## Code style
 
-- C++ follows the conventions already present in the codebase (clang-format configuration is
-  in progress; match the style of nearby code when in doubt).
+- C, C++ and CUDA use clang-format 14 and the root `.clang-format` configuration.
+- Python uses Black 25.1.0 and Pyflakes 3.4.0, pinned in `requirements-dev.txt`.
 - CUDA kernels live in `src/spatial.cu` / `include/spatial/spatial.cuh`. New kernels should have a
   corresponding test in `tests/` using the shared pipeline harness.
 - Template parameters follow the `LambdaConfig<T>` convention — prefer extending the existing
   template rather than adding free functions.
 - No comments that restate what the code already says. Comments should explain *why* (hidden
   constraints, non-obvious invariants, CUDA-specific gotchas).
+
+Install the Python development requirements and clang-format 14, then run the
+same checks as CI from the repository root. These commands check tracked source,
+including analysis and experimental tools, while excluding third-party submodules:
+
+```bash
+python3 -m pip install -r requirements-dev.txt
+git ls-files -z '*.py' ':!:extern/*' | xargs -0 python3 -m black --check
+git ls-files -z '*.py' ':!:extern/*' | xargs -0 python3 -m pyflakes
+git ls-files -z '*.c' '*.h' '*.cpp' '*.hpp' '*.cu' '*.cuh' ':!:extern/*' | xargs -0 clang-format-14 --dry-run --Werror
+```
+
+To apply formatting, remove Black's `--check` or replace clang-format's
+`--dry-run --Werror` with `-i`. Include new files explicitly until they are tracked.
 
 ## Opening issues and pull requests
 

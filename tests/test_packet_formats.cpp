@@ -255,19 +255,20 @@ TEST(PacketFormatTests, TestFreqChannelPreserved) {
 // StreamAntennaMap tests
 // ---------------------------------------------------------------------------
 
-// Build a StreamAntennaMap from a hand-crafted entries table (no JSON file needed).
-// "stream" = flat index within FPGA: stream k = receiver_slot (k/2), pol_slot (k%2).
-// FPGA 0: recv slot 0 = ant 3 (normal), recv slot 1 = ant 1 (pol-swapped), recv slot 2 = disconnected.
-// FPGA 1: recv slot 0 = ant 2, recv slot 1 = ant 4, recv slot 2 = disconnected.
+// Build a StreamAntennaMap from a hand-crafted entries table (no JSON file
+// needed). "stream" = flat index within FPGA: stream k = receiver_slot (k/2),
+// pol_slot (k%2). FPGA 0: recv slot 0 = ant 3 (normal), recv slot 1 = ant 1
+// (pol-swapped), recv slot 2 = disconnected. FPGA 1: recv slot 0 = ant 2, recv
+// slot 1 = ant 4, recv slot 2 = disconnected.
 static StreamAntennaMap make_test_map() {
   StreamAntennaMap m;
   // FPGA 0
-  m.entries[0][0] = {3,  0};   // (recv 0, pol 0) = ant 3 X
-  m.entries[0][1] = {3,  1};   // (recv 0, pol 1) = ant 3 Y
-  m.entries[0][2] = {1,  1};   // (recv 1, pol 0) = ant 1 Y  (pol-swapped)
-  m.entries[0][3] = {1,  0};   // (recv 1, pol 1) = ant 1 X  (pol-swapped)
-  m.entries[0][4] = {-1, 0};   // (recv 2, pol 0) = disconnected
-  m.entries[0][5] = {-1, 1};   // (recv 2, pol 1) = disconnected
+  m.entries[0][0] = {3, 0};  // (recv 0, pol 0) = ant 3 X
+  m.entries[0][1] = {3, 1};  // (recv 0, pol 1) = ant 3 Y
+  m.entries[0][2] = {1, 1};  // (recv 1, pol 0) = ant 1 Y  (pol-swapped)
+  m.entries[0][3] = {1, 0};  // (recv 1, pol 1) = ant 1 X  (pol-swapped)
+  m.entries[0][4] = {-1, 0}; // (recv 2, pol 0) = disconnected
+  m.entries[0][5] = {-1, 1}; // (recv 2, pol 1) = disconnected
   // FPGA 1
   m.entries[1][0] = {2, 0};
   m.entries[1][1] = {2, 1};
@@ -280,42 +281,44 @@ static StreamAntennaMap make_test_map() {
 
 TEST(StreamAntennaMapTest, PermutationSortsByAntennaId) {
   auto m = make_test_map();
-  // 2 FPGAs × 3 recv_per_fpga × 2 pol = 12 total slots; 4 connected antennas × 2 pol = 8 used.
+  // 2 FPGAs × 3 recv_per_fpga × 2 pol = 12 total slots; 4 connected antennas ×
+  // 2 pol = 8 used.
   auto [recv_perm, pol_perm] = m.build_permutation({0, 1}, 3, 2);
 
   ASSERT_EQ((int)recv_perm.size(), 12);
   ASSERT_EQ((int)pol_perm.size(), 12);
 
-  // Canonical recv 0 = ant 1 (pol-swapped at FPGA 0 recv slot 1, hw_flat = 0*3+1 = 1)
+  // Canonical recv 0 = ant 1 (pol-swapped at FPGA 0 recv slot 1, hw_flat =
+  // 0*3+1 = 1)
   //   X pol: stream 3 → hw_recv=1, hw_pol=1
   EXPECT_EQ(recv_perm[0], 1);
-  EXPECT_EQ(pol_perm[0],  1);
+  EXPECT_EQ(pol_perm[0], 1);
   //   Y pol: stream 2 → hw_recv=1, hw_pol=0
   EXPECT_EQ(recv_perm[1], 1);
-  EXPECT_EQ(pol_perm[1],  0);
+  EXPECT_EQ(pol_perm[1], 0);
 
   // Canonical recv 1 = ant 2 → FPGA 1 recv slot 0, hw_flat = 1*3+0 = 3
   //   X pol: stream 0 → hw_recv=3, hw_pol=0
   EXPECT_EQ(recv_perm[2], 3);
-  EXPECT_EQ(pol_perm[2],  0);
+  EXPECT_EQ(pol_perm[2], 0);
   //   Y pol: stream 1 → hw_recv=3, hw_pol=1
   EXPECT_EQ(recv_perm[3], 3);
-  EXPECT_EQ(pol_perm[3],  1);
+  EXPECT_EQ(pol_perm[3], 1);
 
   // Canonical recv 2 = ant 3 → FPGA 0 recv slot 0, hw_flat = 0*3+0 = 0
   EXPECT_EQ(recv_perm[4], 0);
-  EXPECT_EQ(pol_perm[4],  0);
+  EXPECT_EQ(pol_perm[4], 0);
   EXPECT_EQ(recv_perm[5], 0);
-  EXPECT_EQ(pol_perm[5],  1);
+  EXPECT_EQ(pol_perm[5], 1);
 
   // Canonical recv 3 = ant 4 → FPGA 1 recv slot 1, hw_flat = 1*3+1 = 4
   EXPECT_EQ(recv_perm[6], 4);
-  EXPECT_EQ(pol_perm[6],  0);
+  EXPECT_EQ(pol_perm[6], 0);
   EXPECT_EQ(recv_perm[7], 4);
-  EXPECT_EQ(pol_perm[7],  1);
+  EXPECT_EQ(pol_perm[7], 1);
 
   // Slots 8-11 (canonical recvs 4 and 5) are unused
-  EXPECT_EQ(recv_perm[8],  -1);
+  EXPECT_EQ(recv_perm[8], -1);
   EXPECT_EQ(recv_perm[10], -1);
 }
 
@@ -325,10 +328,10 @@ TEST(StreamAntennaMapTest, CanonicalAntennaMappingMatchesSortedOrder) {
 
   auto canon = m.build_canonical_antenna_mapping({0, 1}, 3, 2);
 
-  EXPECT_EQ(canon.at(0), 1); // canonical recv 0 = ant 1
-  EXPECT_EQ(canon.at(1), 2); // canonical recv 1 = ant 2
-  EXPECT_EQ(canon.at(2), 3); // canonical recv 2 = ant 3
-  EXPECT_EQ(canon.at(3), 4); // canonical recv 3 = ant 4
+  EXPECT_EQ(canon.at(0), 1);  // canonical recv 0 = ant 1
+  EXPECT_EQ(canon.at(1), 2);  // canonical recv 1 = ant 2
+  EXPECT_EQ(canon.at(2), 3);  // canonical recv 2 = ant 3
+  EXPECT_EQ(canon.at(3), 4);  // canonical recv 3 = ant 4
   EXPECT_EQ(canon.at(4), -1); // unused
   EXPECT_EQ(canon.at(5), -1); // unused
 }

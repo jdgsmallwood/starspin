@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <complex>
 #include <cstdint>
+#include <cstddef>
 #include <cuda_fp16.h>
 #include <fitsio.h>
 #include <fstream>
@@ -19,6 +20,7 @@
 #include <immintrin.h>
 #include <memory>
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -58,13 +60,9 @@ extern "C" {
 #include "multilog.h"
 }
 
-template <typename T> struct hdf5_storage_type {
-  using type = T;
-};
+template <typename T> struct hdf5_storage_type { using type = T; };
 
-template <> struct hdf5_storage_type<__half> {
-  using type = uint16_t;
-};
+template <> struct hdf5_storage_type<__half> { using type = uint16_t; };
 
 template <> struct hdf5_storage_type<std::complex<__half>> {
   using type = uint16_t;
@@ -126,7 +124,7 @@ struct EigenBlock {
   size_t end_seq_num;
   bool transfer_complete;
 
-  EigenBlock() : start_seq_num(0), end_seq_num(0), transfer_complete(false) {};
+  EigenBlock() : start_seq_num(0), end_seq_num(0), transfer_complete(false){};
 
   bool is_ready() const { return transfer_complete; }
   void reset_state() { transfer_complete = false; }
@@ -139,7 +137,7 @@ template <typename FFTOutputType> struct FFTBlock {
   size_t end_seq_num;
   bool transfer_complete;
 
-  FFTBlock() : start_seq_num(0), end_seq_num(0), transfer_complete(false) {};
+  FFTBlock() : start_seq_num(0), end_seq_num(0), transfer_complete(false){};
 
   void *data_landing_pointer() { return (void *)&fft_output; };
 
@@ -149,8 +147,13 @@ template <typename FFTOutputType> struct FFTBlock {
 
 template <typename T> class Writer {
 public:
-  Writer(const size_t buffer_size)
+  Writer(const std::ptrdiff_t buffer_size)
       : buffer_size_(buffer_size), read_idx_(0), write_idx_(0) {
+    // One slot stays empty to distinguish a full ring from an empty ring.
+    if (buffer_size < 2) {
+      throw std::invalid_argument(
+          "Writer ring buffer requires at least 2 slots");
+    }
     blocks_.resize(buffer_size);
   }
 
@@ -216,7 +219,8 @@ protected:
     auto now = std::chrono::steady_clock::now();
     if (now - last_log >= std::chrono::seconds(1)) {
       last_log = now;
-      ERROR_LOG("{} ring buffer is full. Waiting...", std::string(writer_name()));
+      ERROR_LOG("{} ring buffer is full. Waiting...",
+                std::string(writer_name()));
     }
     while ((write_idx_.load(std::memory_order_acquire) + 1) % buffer_size_ ==
            read_idx_.load(std::memory_order_acquire)) {
@@ -264,7 +268,7 @@ template <typename BeamT, typename ArrivalsT, typename TCount = std::nullptr_t>
 class BeamWriter : public Writer<BeamBlock<BeamT, ArrivalsT, TCount>> {
 public:
   using BlockType = BeamBlock<BeamT, ArrivalsT, TCount>;
-  BeamWriter(const int num_blocks = 100) : Writer<BlockType>(num_blocks) {};
+  BeamWriter(const int num_blocks = 100) : Writer<BlockType>(num_blocks){};
   virtual ~BeamWriter() = default;
   virtual const char *writer_name() const override { return "BeamWriter"; };
   using Writer<BlockType>::register_block;
@@ -312,7 +316,7 @@ class VisibilitiesWriter : public Writer<VisBlock<VisibilitiesOutputType>> {
 public:
   using BlockType = VisBlock<VisibilitiesOutputType>;
   VisibilitiesWriter(const int num_blocks = 100)
-      : Writer<BlockType>(num_blocks) {};
+      : Writer<BlockType>(num_blocks){};
   virtual ~VisibilitiesWriter() = default;
   virtual const char *writer_name() const override { return "VisWriter"; };
   using Writer<BlockType>::register_block;
@@ -341,7 +345,7 @@ template <typename TVal, typename TVec, typename TCount = std::nullptr_t>
 class EigenWriter : public Writer<EigenBlock<TVal, TVec, TCount>> {
 public:
   using BlockType = EigenBlock<TVal, TVec, TCount>;
-  EigenWriter(const int num_blocks = 100) : Writer<BlockType>(num_blocks) {};
+  EigenWriter(const int num_blocks = 100) : Writer<BlockType>(num_blocks){};
   virtual ~EigenWriter() = default;
   virtual const char *writer_name() const override { return "EigenWriter"; };
   using Writer<BlockType>::register_block;
@@ -381,7 +385,7 @@ public:
 template <typename T> class FFTWriter : public Writer<FFTBlock<T>> {
 public:
   using BlockType = FFTBlock<T>;
-  FFTWriter(const int num_blocks = 100) : Writer<BlockType>(num_blocks) {};
+  FFTWriter(const int num_blocks = 100) : Writer<BlockType>(num_blocks){};
   virtual ~FFTWriter() = default;
   virtual const char *writer_name() const override { return "FFTWriter"; };
   using Writer<BlockType>::register_block;
@@ -429,8 +433,7 @@ public:
         batch_size_(num_blocks) {
     using namespace HighFive;
     arrivals_element_count_ = sizeof(ArrivalsT) / sizeof(bool);
-    beam_storage_element_count_ =
-        sizeof(BeamT) / sizeof(beam_storage_type);
+    beam_storage_element_count_ = sizeof(BeamT) / sizeof(beam_storage_type);
     beam_dims_ = get_array_dims<BeamT>();
     if constexpr (is_complex_half<beam_type>::value) {
       beam_dims_.push_back(2);
@@ -461,7 +464,6 @@ public:
     std::vector<hsize_t> arrivals_chunk = {static_cast<hsize_t>(batch_size_)};
     arrivals_chunk.insert(arrivals_chunk.end(), arrivals_dims_.begin(),
                           arrivals_dims_.end());
-    // Create beam dataset
     DataSpace beam_space(beam_dataset_dims, beam_dataset_max_dims);
     DataSetCreateProps beam_props;
     beam_props.add(Chunking(beam_chunk));
@@ -472,7 +474,6 @@ public:
     beam_dataset_ = file_.createDataSet<beam_storage_type>(
         "beam_data", beam_space, beam_props);
 
-    // Create arrivals dataset
     DataSpace arrivals_space(arrivals_dataset_dims, arrivals_dataset_max_dims);
     DataSetCreateProps arrivals_props;
     arrivals_props.add(Chunking(arrivals_chunk));
@@ -482,7 +483,6 @@ public:
     DataSetCreateProps beam_seq_props;
     beam_seq_props.add(
         Chunking(std::vector<hsize_t>{static_cast<hsize_t>(batch_size_), 2}));
-    // Create sequence number dataset
     beam_seq_dataset_ = file_.createDataSet<size_t>(
         "beam_seq_nums", DataSpace({0, 2}, {DataSpace::UNLIMITED, 2}),
         beam_seq_props);
@@ -506,13 +506,14 @@ public:
       count_dataset_ = file_.createDataSet<int32_t>(
           "nulled_eigenmode_counts",
           DataSpace(count_dataset_dims, count_dataset_max_dims), count_props);
-      count_dataset_.createAttribute<std::string>("DIMENSION_LABELS",
-                                                  std::string("time,channel,polarization"));
+      count_dataset_.createAttribute<std::string>(
+          "DIMENSION_LABELS", std::string("time,channel,polarization"));
     }
   }
 
   void process_block(
-      const typename BeamWriter<BeamT, ArrivalsT, TCount>::BlockType &block) override {
+      const typename BeamWriter<BeamT, ArrivalsT, TCount>::BlockType &block)
+      override {
     const auto *beam_ptr =
         reinterpret_cast<const beam_storage_type *>(&block.beam_data);
     beam_buffer_.insert(beam_buffer_.end(), beam_ptr,
@@ -568,8 +569,8 @@ public:
     arrivals_count.insert(arrivals_count.end(), arrivals_dims_.begin(),
                           arrivals_dims_.end());
     arrivals_dataset_.select(arrivals_offset, arrivals_count)
-        .write_raw(reinterpret_cast<const arrival_type *>(
-            arrivals_buffer_.data()));
+        .write_raw(
+            reinterpret_cast<const arrival_type *>(arrivals_buffer_.data()));
 
     beam_seq_dataset_.resize({current_size + buffer_count_, 2});
     beam_seq_dataset_.select({current_size, 0}, {buffer_count_, 2})
@@ -806,7 +807,8 @@ public:
   std::function<void(size_t)> monitor_written;
 
   void process_block(const VisBlock<T> &block) override {
-    if (monitor_block) monitor_block(block);
+    if (monitor_block)
+      monitor_block(block);
     const float *vis_ptr = reinterpret_cast<const float *>(&block.data);
     vis_buffer_.insert(vis_buffer_.end(), vis_ptr, vis_ptr + element_count_);
 
@@ -859,17 +861,19 @@ public:
         .write_raw(missing_buffer_.data());
 
     n_blocks_written_ += buffer_count_;
-    if (monitor_written) monitor_written(n_blocks_written_);
+    if (monitor_written)
+      monitor_written(n_blocks_written_);
     vis_buffer_.clear();
     seq_buffer_.clear();
     missing_buffer_.clear();
     buffer_count_ = 0;
 #ifdef SPATIAL_TIMING_DIAGNOSTICS
     const auto flush_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - flush_start).count();
+                              std::chrono::steady_clock::now() - flush_start)
+                              .count();
     std::cout << "TIMING VisFlush blocks=" << flushed_blocks
-              << " bytes=" << flushed_blocks * sizeof(T)
-              << " ms=" << flush_ms << std::endl;
+              << " bytes=" << flushed_blocks * sizeof(T) << " ms=" << flush_ms
+              << std::endl;
 #endif
   }
 
@@ -885,7 +889,8 @@ private:
     std::vector<uint8_t> antenna_zeroed(nr_antennas, 1);
     for (size_t receiver = 0; receiver < nr_antennas; ++receiver) {
       auto it = antenna_map_.find(static_cast<int>(receiver));
-      if (it != antenna_map_.end()) antenna_ids[receiver] = it->second;
+      if (it != antenna_map_.end())
+        antenna_ids[receiver] = it->second;
       antenna_zeroed[receiver] =
           zero_negative_antenna_slots_ && antenna_ids[receiver] < 0 ? 1 : 0;
     }
@@ -903,36 +908,43 @@ private:
       for (size_t receiver_1 = 0; receiver_1 <= receiver_2; ++receiver_1) {
         const int antenna_1 = antenna_ids[receiver_1];
         const int antenna_2 = antenna_ids[receiver_2];
-        baseline_ids.push_back(
-            antenna_1 < 0 || antenna_2 < 0
-                ? std::numeric_limits<int32_t>::min()
-                : 256 * antenna_1 + antenna_2);
+        baseline_ids.push_back(antenna_1 < 0 || antenna_2 < 0
+                                   ? std::numeric_limits<int32_t>::min()
+                                   : 256 * antenna_1 + antenna_2);
         baseline_receiver_indices.push_back(static_cast<int>(receiver_1));
         baseline_receiver_indices.push_back(static_cast<int>(receiver_2));
         baseline_antenna_ids.push_back(antenna_1);
         baseline_antenna_ids.push_back(antenna_2);
-        baseline_zeroed.push_back(
-            zero_negative_antenna_slots_ &&
-                    (antenna_1 < 0 || antenna_2 < 0)
-                ? 1 : 0);
+        baseline_zeroed.push_back(zero_negative_antenna_slots_ &&
+                                          (antenna_1 < 0 || antenna_2 < 0)
+                                      ? 1
+                                      : 0);
       }
     }
 
-    file_.createDataSet<int>("antenna_ids", HighFive::DataSpace::From(antenna_ids))
+    file_
+        .createDataSet<int>("antenna_ids",
+                            HighFive::DataSpace::From(antenna_ids))
         .write(antenna_ids);
-    file_.createDataSet<uint8_t>("antenna_zeroed",
-                                 HighFive::DataSpace::From(antenna_zeroed))
+    file_
+        .createDataSet<uint8_t>("antenna_zeroed",
+                                HighFive::DataSpace::From(antenna_zeroed))
         .write(antenna_zeroed);
-    file_.createDataSet<int>("baseline_ids", HighFive::DataSpace::From(baseline_ids))
+    file_
+        .createDataSet<int>("baseline_ids",
+                            HighFive::DataSpace::From(baseline_ids))
         .write(baseline_ids);
-    file_.createDataSet<int>("baseline_receiver_indices",
-                             HighFive::DataSpace({nr_baselines, size_t{2}}))
+    file_
+        .createDataSet<int>("baseline_receiver_indices",
+                            HighFive::DataSpace({nr_baselines, size_t{2}}))
         .write_raw(baseline_receiver_indices.data());
-    file_.createDataSet<int>("baseline_antenna_ids",
-                             HighFive::DataSpace({nr_baselines, size_t{2}}))
+    file_
+        .createDataSet<int>("baseline_antenna_ids",
+                            HighFive::DataSpace({nr_baselines, size_t{2}}))
         .write_raw(baseline_antenna_ids.data());
-    file_.createDataSet<uint8_t>("baseline_zeroed",
-                                 HighFive::DataSpace::From(baseline_zeroed))
+    file_
+        .createDataSet<uint8_t>("baseline_zeroed",
+                                HighFive::DataSpace::From(baseline_zeroed))
         .write(baseline_zeroed);
   }
 
@@ -998,12 +1010,16 @@ public:
               << ", channels_per_write: " << channels_per_write_
               << ", num_slots: " << num_slots_ << std::endl;
 
-    redis.setup([this](const auto &create) { create_all_timeseries_keys(create); });
+    redis.setup(
+        [this](const auto &create) { create_all_timeseries_keys(create); });
     preallocate_madd_args();
     redis.start();
   }
 
-  ~RedisEigendataWriter() override { this->stop(); redis.stop(); }
+  ~RedisEigendataWriter() override {
+    this->stop();
+    redis.stop();
+  }
 
   void process_block(const EigenBlock<TVal, TVec, TCount> &block) override {
     long long ts = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1138,7 +1154,8 @@ private:
     }
   }
 
-  void create_all_timeseries_keys(const spatial_monitor::RedisPublisher::Create &create) {
+  void create_all_timeseries_keys(
+      const spatial_monitor::RedisPublisher::Create &create) {
     const int N = NR_RECEIVERS;
     const std::vector<std::string> val_components = {"val"};
     const std::vector<std::string> vec_components = {"re", "im"};
@@ -1169,10 +1186,21 @@ private:
           for (const auto &component : val_components) {
             std::string key = "ts:ch:" + channel_id + ":p:" + pol_pair +
                               ":k:" + k_id + ":" + component;
-            std::vector<std::string> args = {
-                "TS.CREATE",    key, "RETENTION", "86400000", "DUPLICATE_POLICY", "LAST", "LABELS",    "channel", channel_id,
-                "polarization", pol_pair, "eigen_idx", k_id,      "component",
-                component};
+            std::vector<std::string> args = {"TS.CREATE",
+                                             key,
+                                             "RETENTION",
+                                             "86400000",
+                                             "DUPLICATE_POLICY",
+                                             "LAST",
+                                             "LABELS",
+                                             "channel",
+                                             channel_id,
+                                             "polarization",
+                                             pol_pair,
+                                             "eigen_idx",
+                                             k_id,
+                                             "component",
+                                             component};
             create(args);
           }
 
@@ -1182,12 +1210,23 @@ private:
               std::string key = "ts:ch:" + channel_id + ":p:" + pol_pair +
                                 ":k:" + k_id + ":vec:j:" + j_id + ":" +
                                 component;
-              std::vector<std::string> args = {
-                  "TS.CREATE", key, "RETENTION", "86400000", "DUPLICATE_POLICY", "LAST", "LABELS",
-                  "channel",   channel_id,  "polarization",
-                  pol_pair,    "eigen_idx", k_id,
-                  "vec_idx",   j_id,        "component",
-                  component};
+              std::vector<std::string> args = {"TS.CREATE",
+                                               key,
+                                               "RETENTION",
+                                               "86400000",
+                                               "DUPLICATE_POLICY",
+                                               "LAST",
+                                               "LABELS",
+                                               "channel",
+                                               channel_id,
+                                               "polarization",
+                                               pol_pair,
+                                               "eigen_idx",
+                                               k_id,
+                                               "vec_idx",
+                                               j_id,
+                                               "component",
+                                               component};
               create(args);
             }
           }
@@ -1272,7 +1311,8 @@ public:
               << ", NR_POLARIZATIONS: " << NR_POLARIZATIONS
               << ", channels_per_write: " << channels_per_write_
               << ", num_slots: " << num_slots_ << std::endl;
-    redis.setup([this](const auto &create) { create_all_timeseries_keys(create); });
+    redis.setup(
+        [this](const auto &create) { create_all_timeseries_keys(create); });
 
     // Pre-allocate one madd_args vector per slot with keys pre-seeded.
     slot_madd_args_.resize(num_slots_);
@@ -1300,7 +1340,10 @@ public:
     redis.start();
   }
 
-  ~RedisBeamFFTWriter() override { this->stop(); redis.stop(); }
+  ~RedisBeamFFTWriter() override {
+    this->stop();
+    redis.stop();
+  }
 
   void process_block(const FFTBlock<T> &block) override {
     long long ts = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1348,7 +1391,8 @@ private:
   int num_slots_;
   int current_slot_;
   std::vector<std::vector<std::string>> slot_madd_args_;
-  void create_all_timeseries_keys(const spatial_monitor::RedisPublisher::Create &create) {
+  void create_all_timeseries_keys(
+      const spatial_monitor::RedisPublisher::Create &create) {
     std::cout << "Preparing FFT TimeSeries setup..." << std::endl;
     for (int ch = 0; ch < NR_CHANNELS; ++ch) {
       for (int pol = 0; pol < NR_POLARIZATIONS; ++pol) {
@@ -1364,7 +1408,9 @@ private:
             std::vector<std::string> args = {"TS.CREATE",
                                              key,
                                              "RETENTION",
-                                             "60000", "DUPLICATE_POLICY", "LAST",
+                                             "60000",
+                                             "DUPLICATE_POLICY",
+                                             "LAST",
                                              "LABELS",
                                              "type",
                                              "raw",
