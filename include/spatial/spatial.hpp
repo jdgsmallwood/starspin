@@ -916,6 +916,8 @@ public:
         copy_nt(&samples, pkt.sample_data(),
                 sizeof(typename T::PacketDataStructure), defer_nt_fence);
         pkt.copy_scales(&scales);
+        buffer->record_packet_time(freq_channel, packet_index + 1, fpga_index,
+                                   pkt);
         arrival = true;
         num_copied += 1;
 

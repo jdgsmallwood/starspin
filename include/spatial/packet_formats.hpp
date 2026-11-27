@@ -181,6 +181,10 @@ struct LambdaFinalPacketData : public FinalPacketData {
 
   size_t get_arrivals_size() override { return sizeof(ArrivalsType); };
 
+  // Diagnostics can retain wire timing alongside the assembled samples.
+  template <typename Packet>
+  void record_packet_time(size_t, size_t, size_t, const Packet &) {}
+
   void zero_missing_packets() override {
     // we want to zero out missing packets including the extended ones.
     for (auto i = 0; i < NR_CHANNELS; ++i) {

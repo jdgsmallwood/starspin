@@ -32,7 +32,7 @@ The source is organised by use:
 | Directory | Build targets and purpose |
 | --- | --- |
 | [apps](apps/) | `starspin_*` for visibilities, `adaptive_beam` for paired unfiltered and filtered voltages, and `pulsar_fold*` for pulsar observing. |
-| [diagnostics](diagnostics/) | `pointing_enu`, antenna spectra, delay capture and correlation, and packet senders for network checks. |
+| [diagnostics](diagnostics/) | `pointing_enu`, antenna spectra, delay capture and correlation, [eight-channel voltage recording](docs/starspin-output.md#eight-channel-antenna-voltage-recorder), and packet senders for network checks. |
 | [research](research/) | `adaptive_beamformed_bandpass` for automatic mode selection and shrinkage, projection export and saved-projection bandpasses, and the combined `observe_*` pipeline. |
 | [benchmarks](benchmarks/README.md) | Native benchmarks, capture-only variants, and Python runners for measuring individual stages and end-to-end replay. |
 

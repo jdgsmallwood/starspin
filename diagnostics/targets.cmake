@@ -39,3 +39,8 @@ target_link_libraries(pointing_enu PRIVATE ${CASACORE_LIBRARIES})
 install(TARGETS pointing_enu capture_delay_samples fft_antenna_spectra udp_sender ibverbs_pcap_sender
     RUNTIME DESTINATION bin COMPONENT diagnostics OPTIONAL EXCLUDE_FROM_ALL)
 install(TARGETS delay_correlation LIBRARY DESTINATION lib COMPONENT diagnostics OPTIONAL EXCLUDE_FROM_ALL)
+
+add_executable(record_voltages_4_8 EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/diagnostics/record_voltages.cu)
+target_link_libraries(record_voltages_4_8 PRIVATE gpu_app_common)
+set_target_properties(record_voltages_4_8 PROPERTIES BUILD_RPATH "${SPATIAL_APP_BUILD_RPATH}")
+install(TARGETS record_voltages_4_8 RUNTIME DESTINATION bin COMPONENT diagnostics OPTIONAL EXCLUDE_FROM_ALL)
