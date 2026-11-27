@@ -200,3 +200,14 @@ For older CUDA images, casacore may have DE200/DE405 under
 lookup must point to the installed table, not the reverse. Rebuild the repository
 Dockerfile for the persistent fix; avoid treating a startup ephemeris failure as
 a pipeline numerical failure.
+
+### Voltage recorder
+
+In a CUDA build configured with `BUILD_TESTING=ON`, run
+`cmake --build build --target check_voltage_recorder`. This target builds the
+recorder, checks exact quantizer bytes on the GPU, then replays four synthetic
+FPGA streams through to HDF5 and compares them with a NumPy PFB and FFT.
+The target also checks committed data after a temporary write stall, queue
+overflow and a failed scale write. It uses pytest, NumPy, h5py, a C compiler
+and the HDF5 development package available through pkg-config. The standalone
+GPU test is also registered with CTest as `VoltageQuantization.ExactBytesAndScales`.

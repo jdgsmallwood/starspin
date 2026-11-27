@@ -4,7 +4,8 @@ constexpr size_t ticks = Config::NR_TIME_STEPS_PER_FINE_CHANNEL;
 constexpr size_t samples = Config::NR_TIME_STEPS_FOR_CORRELATION;
 constexpr size_t history = (Filter::NR_TAPS - 1) * 32;
 constexpr size_t bins = Config::NR_EFFECTIVE_FINE_CHANNELS;
-constexpr size_t scale_ticks = 16;
+using voltage_recording::scale_ticks;
+static_assert(bins == voltage_recording::bins);
 
 __global__ void prepare_filter(const char2 *raw, const int16_t *scale,
                                Filter::FilterInputType *input) {
@@ -18,42 +19,6 @@ __global__ void prepare_filter(const char2 *raw, const int16_t *scale,
   const int gain = scale[packet * 80 + s];
   (*input)[ch][s / 2][s % 2][history + time] =
       make_float2(v.x * gain, v.y * gain);
-}
-
-// One warp packs the 27 retained bins for one stream over 16 fine ticks.
-// A common scale preserves relative amplitudes across those bins and ticks.
-__global__ void pack_fine(const Filter::FilterOutputType *fine,
-                          const uint8_t *valid, const int *streams,
-                          char2 *packed, float *scales) {
-  const int col = blockIdx.x, group = blockIdx.y, ch = blockIdx.z;
-  const int bin = threadIdx.x, s = streams[col], nstreams = gridDim.x;
-  float2 values[scale_ticks];
-  float peak = 0;
-  for (int t = 0; t < scale_ticks; ++t) {
-    const int tick = group * scale_ticks + t;
-    values[t] = make_float2(0, 0);
-    if (bin < bins && valid[(ch * ticks + tick) * 4 + s / 20]) {
-      constexpr int width = Filter::NR_TIMES_PER_OUTPUT_BLOCK;
-      values[t] =
-          (*fine)[ch][bin + 3][tick / width][s / 2][s % 2][tick % width];
-      peak = fmaxf(peak, fmaxf(fabsf(values[t].x), fabsf(values[t].y)));
-    }
-  }
-  for (int offset = 16; offset; offset /= 2)
-    peak = fmaxf(peak, __shfl_xor_sync(0xffffffff, peak, offset));
-  const float scale = peak / 127.f;
-  if (!bin)
-    scales[(ch * (ticks / scale_ticks) + group) * nstreams + col] = scale;
-  if (bin < bins) {
-    for (int t = 0; t < scale_ticks; ++t) {
-      const int tick = group * scale_ticks + t;
-      const float2 v = values[t];
-      packed[((ch * ticks + tick) * nstreams + col) * bins + bin] =
-          scale > 0 ? make_char2(__float2int_rn(v.x / scale),
-                                 __float2int_rn(v.y / scale))
-                    : make_char2(0, 0);
-    }
-  }
 }
 
 class VoltageChannelizer {
@@ -82,9 +47,10 @@ public:
         reinterpret_cast<const int16_t *>(scale.get()), input.get());
     CUDA_CHECK(cudaGetLastError());
     filter.launchAsync(nullptr, input.get(), output.get());
-    pack_fine<<<dim3(columns, ticks / scale_ticks, 8), 32>>>(
-        output.get(), d_valid.get(), d_streams.get(), d_iq.get(),
-        d_scales.get());
+    voltage_recording::pack_fine<Filter>
+        <<<dim3(columns, ticks / scale_ticks, 8), 32>>>(
+            output.get(), d_valid.get(), d_streams.get(), d_iq.get(),
+            d_scales.get());
     CUDA_CHECK(cudaGetLastError());
     // Close the FIR window across assembly blocks. Use a separate copy to
     // avoid overlapping cudaMemcpy2D source and destination allocations.

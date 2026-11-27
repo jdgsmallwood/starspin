@@ -1,4 +1,5 @@
 // Direct-to-disk diagnostic for eight LAMBDA coarse channels.
+#include "pack_fine.cuh"
 #include "spatial/observing_run.hpp"
 
 namespace {
