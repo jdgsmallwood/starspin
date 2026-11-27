@@ -95,7 +95,20 @@ def test_voltage_recorder(tmp_path, packet_format):
     if packet_format == "lambda":
         (tmp_path / "anchor.json").write_text(json.dumps(anchor))
         args += ["--utc-anchor", "anchor.json"]
-    subprocess.run(args, cwd=tmp_path, check=True, timeout=60)
+    streams = np.arange(80)
+    if packet_format == "codif":
+        # Non-adjacent raw slots and both polarizations mixed across FPGAs.
+        streams = np.delete(streams, [1, 7, 22, 24, 43, 48, 66, 79])
+        entries = {str(i): {"streams": []} for i in range(4)}
+        for raw in range(80):
+            index = np.flatnonzero(streams == raw)
+            ant, pol = divmod(int(index[0]), 2) if len(index) else (-1, 0)
+            entries[str(raw // 20)]["streams"].append(
+                {"stream": raw % 20, "antenna_id": ant, "polarization": pol}
+            )
+        (tmp_path / "streams.json").write_text(json.dumps({"fpgas": entries}))
+        args += ["--stream-antenna-map", "streams.json"]
+    subprocess.run(args, cwd=tmp_path, check=True, timeout=120)
     with h5py.File(tmp_path / "out.h5") as f:
         if packet_format == "lambda":
             assert json.loads(f.attrs["utc_anchor_json"]) == anchor
@@ -114,14 +127,11 @@ def test_voltage_recorder(tmp_path, packet_format):
                     valid[67, 1] = 0
                 np.testing.assert_array_equal(arrived, valid)
                 timing = f["packet_time"][b, ch]
-                data = f["iq"][b, ch]
-                scales = f["scale"][b, ch]
                 for p in range(256):
                     frame = b * 256 + p
                     for fpga in range(4):
                         if not valid[p, fpga]:
                             assert np.all(timing[p, fpga] == np.iinfo("u8").max)
-                            assert not data[p, fpga].any() and not scales[p, fpga].any()
                             continue
                         assert timing[p, fpga, 0] == first_count + frame * 64
                         ns = (
@@ -130,7 +140,51 @@ def test_voltage_recorder(tmp_path, packet_format):
                             else np.iinfo("u8").max
                         )
                         assert int(timing[p, fpga, 1]) == ns
-                        np.testing.assert_array_equal(
-                            data[p, fpga].reshape(64, 20, 2), iq(frame, ch, fpga)
-                        )
-                        np.testing.assert_array_equal(scales[p, fpga], [[2, 4]] * 10)
+
+        np.testing.assert_array_equal(f["raw_stream_index"], streams)
+        np.testing.assert_array_equal(f["raw_fine_bin"], np.arange(3, 30))
+        np.testing.assert_allclose(np.diff(f["frequency_hz"]), 781250 / 27)
+        assert f.attrs["fine_sample_interval_ns"] == 34560
+        assert f.attrs["fine_centre_offset_ns"] == -242460
+
+        # Compute the 16-tap PFB independently across the block boundary.
+        # These coefficients follow the gpu-filter prototype used in the
+        # correlator parity test. The FFT reference runs one stream at a time.
+        import sys
+
+        sys.path.insert(0, str(Path(__file__).parent / "tools"))
+        from check_codif_visibility_parity import pfb_coefficients
+
+        taps = pfb_coefficients()
+        for ch in range(8):
+            valid = f["fine_valid"][:, ch].reshape(1024, 4).astype(bool)
+            expected = np.ones((1024, 4), dtype=bool)
+            expected[:15] = False
+            if ch == 2:
+                expected[134:151, 1] = False
+            np.testing.assert_array_equal(valid, expected)
+            quantized = f["iq"][:, ch].reshape(1024, len(streams), 27, 2)
+            scales = f["scale"][:, ch].reshape(64, len(streams))
+            for col, src in enumerate(streams):
+                fpga, adc_index = divmod(src, 20)
+                time = np.arange(32768)
+                real = (
+                    time % 64 + adc_index + time // 64 + 7 * ch + 11 * fpga
+                ) % 251 - 125
+                raw = real * (1 - 1j) * (4 if adc_index % 2 else 2)
+                groups = np.pad(raw, (480, 0)).reshape(-1, 32)
+                filtered = sum(groups[i : i + 1024] * tap for i, tap in enumerate(taps))
+                fine = np.fft.fftshift(np.fft.fft(filtered, axis=1), axes=1)[:, 3:30]
+                fine[~valid[:, fpga]] = 0
+                values = np.stack((fine.real, fine.imag), axis=-1)
+                step = scales[:, col]
+                np.testing.assert_allclose(
+                    step,
+                    np.max(np.abs(values.reshape(64, 16, 27, 2)), axis=(1, 2, 3)) / 127,
+                    rtol=1e-5,
+                    atol=1e-5,
+                )
+                step = np.repeat(step, 16)[:, None, None]
+                assert np.all(
+                    np.abs(quantized[:, col] * step - values) <= 0.501 * step + 1e-3
+                )

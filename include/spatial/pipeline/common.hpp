@@ -700,7 +700,8 @@ template <typename T> struct LambdaPipelineIngest {
 // channelization in the frequency domain) is intentionally left disabled here
 // -- wiring real delay values through is deferred to the call site that retires
 // the old apply_fine_delay_correction() path.
-template <typename T, size_t NR_FILTER_RECEIVERS = T::NR_RECEIVERS>
+template <typename T, size_t NR_FILTER_RECEIVERS = T::NR_RECEIVERS,
+          typename ComplexOutput = __half2>
 struct FineChannelizer {
   static constexpr size_t NR_FINE = T::NR_FINE_CHANNELS;
   static constexpr size_t NR_COARSE = T::NR_FPGA_CHANNELS;
@@ -727,7 +728,9 @@ struct FineChannelizer {
   // confirmed identical formula in gpu-filter's own kernel
   // (NR_TIMES_PER_OUTPUT_BLOCK = 128/bits(output format)), so gpu-filter's
   // output needs no block-regrouping to feed TCC's CorrelatorInput.
-  static constexpr size_t NR_TIMES_PER_OUTPUT_BLOCK = 8;
+  static_assert(std::is_same_v<ComplexOutput, __half2> ||
+                std::is_same_v<ComplexOutput, float2>);
+  static constexpr size_t NR_TIMES_PER_OUTPUT_BLOCK = 32 / sizeof(ComplexOutput);
   static_assert(NR_FINE == 1 ||
                     NR_SAMPLES_PER_FINE_CHANNEL % NR_TIMES_PER_OUTPUT_BLOCK ==
                         0,
@@ -735,7 +738,7 @@ struct FineChannelizer {
                 "NR_TIMES_PER_OUTPUT_BLOCK");
 
   // Per-coarse-channel input: contiguous [receiver][pol][time] complex-float
-  // time series, with NR_TAPS-1 trailing look-ahead samples after the
+  // time series, with NR_TAPS-1 extra groups of NR_FINE samples surrounding the
   // NR_SAMPLES_PER_FINE_CHANNEL*NR_FINE "real" samples (see
   // reorder_to_filter_input in spatial.cuh). float, not half: gpu-filter's
   // InputSample only implements i16/i8/fp32 in its kernel -- fp16 hits a
@@ -745,11 +748,11 @@ struct FineChannelizer {
             [(NR_SAMPLES_PER_FINE_CHANNEL + NR_TAPS - 1) * NR_FINE];
 
   // Per-coarse-channel output: gpu-filter's native layout,
-  // [fine_channel][block][receiver][pol][time_in_block], complex-half --
-  // bit-identical to TCC's CorrelatorInput's trailing [COMPLEX] axis
-  // (cuda::std::complex<__half> == __half[2]).
+  // [fine_channel][block][receiver][pol][time_in_block]. The default
+  // complex-half format feeds TCC. The voltage recorder packs float32 output
+  // directly to signed 8-bit I/Q using measured scales.
   using FilterOutputType =
-      __half2[NR_COARSE][NR_FINE]
+      ComplexOutput[NR_COARSE][NR_FINE]
              [NR_SAMPLES_PER_FINE_CHANNEL / NR_TIMES_PER_OUTPUT_BLOCK]
              [NR_FILTER_RECEIVERS][T::NR_POLARIZATIONS]
              [NR_TIMES_PER_OUTPUT_BLOCK];
@@ -796,7 +799,9 @@ struct FineChannelizer {
     args.fft.shift = true; // ascending-frequency channel order -- confirmed
                            // against the kernel
     args.fft.mirror = false;
-    args.output.sampleFormat = ppf::FilterArgs::fp16;
+    args.output.sampleFormat = std::is_same_v<ComplexOutput, float2>
+                                   ? ppf::FilterArgs::fp32
+                                   : ppf::FilterArgs::fp16;
     // gpu-filter applies this in float before narrowing to half. Scaling
     // downstream of that conversion cannot recover an overflowed sample.
     if (output_voltage_scale != 1.0f)

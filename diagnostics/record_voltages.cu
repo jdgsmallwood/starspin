@@ -4,7 +4,7 @@
 namespace {
 using Geometry =
     LambdaConfig<8, 4, 64, 40, 2, 10, NR_OBSERVING_PACKETS_FOR_CORRELATION, 1,
-                 40, 16, 1, true>;
+                 40, 16, 1, true, 256, 32, 2, 40, 1>;
 constexpr uint64_t sample_interval_ns = 1080;
 constexpr size_t packets = Geometry::NR_PACKETS_FOR_CORRELATION;
 
@@ -27,8 +27,26 @@ struct Config : Geometry {
   };
 };
 
-// Extend only the block axis. Each channel in a block can be copied directly
-// from the assembler, skipping its two duplicate guard packets.
+#include "voltage_channelizer.cuh"
+
+std::vector<int> connected_streams(const CommonArgs &args) {
+  std::vector<int> streams;
+  for (int raw = 0; raw < 80; ++raw) {
+    if (!args.stream_antenna_map_filename.empty()) {
+      const auto it = args.raw_stream_antenna_mapping.find(raw);
+      if (it == args.raw_stream_antenna_mapping.end() || it->second < 0)
+        continue;
+    }
+    streams.push_back(raw);
+  }
+  if (streams.empty())
+    throw std::runtime_error(
+        "No connected voltage streams in selected FPGA map");
+  return streams;
+}
+
+// Extend only the block axis and chunk multidimensional datasets by coarse
+// channel.
 template <typename T>
 HighFive::DataSet make_dataset(HighFive::File &file, const char *name,
                                std::vector<size_t> chunk, const char *axes) {
@@ -49,12 +67,15 @@ HighFive::DataSet make_dataset(HighFive::File &file, const char *name,
 
 class VoltageRecorder final : public GPUPipeline {
 public:
-  explicit VoltageRecorder(HighFive::File &file)
-      : iq(make_dataset<int8_t>(
-            file, "iq", {1, 1, packets, 4, 64, 10, 2, 2},
-            "block,coarse,packet,fpga,time,receiver,pol,iq")),
-        scales(make_dataset<int16_t>(file, "scale", {1, 1, packets, 4, 10, 2},
-                                     "block,coarse,packet,fpga,receiver,pol")),
+  VoltageRecorder(HighFive::File &file, const std::vector<int> &streams)
+      : channelizer(streams), columns(streams.size()),
+        iq(make_dataset<int8_t>(file, "iq", {1, 1, ticks, columns, bins, 2},
+                                "block,coarse,fine_time,stream,fine_bin,iq")),
+        scales(make_dataset<float>(file, "scale",
+                                   {1, 1, ticks / scale_ticks, columns},
+                                   "block,coarse,fine_time_group,stream")),
+        fine_valid(make_dataset<uint8_t>(file, "fine_valid", {1, 1, ticks, 4},
+                                         "block,coarse,fine_time,fpga")),
         arrivals(make_dataset<uint8_t>(file, "arrived", {1, 1, packets, 4},
                                        "block,coarse,packet,fpga")),
         timing(make_dataset<uint64_t>(
@@ -165,39 +186,56 @@ private:
     extend(scales, blocks + 1);
     extend(arrivals, blocks + 1);
     extend(timing, blocks + 1);
-    for (size_t ch = 0; ch < Config::NR_FPGA_CHANNELS; ++ch) {
-      // Missing slots in a recycled buffer can still contain earlier IQ.
-      // Clear only those slots; preserve genuine zero-valued samples.
+    extend(fine_valid, blocks + 1);
+    std::array<uint8_t, 8 * ticks * 4> valid;
+    for (size_t ch = 0; ch < 8; ++ch) {
       std::array<uint8_t, packets * 4> mask;
       for (size_t p = 0; p < packets; ++p) {
         for (size_t f = 0; f < 4; ++f) {
-          const bool valid = (*data.arrivals)[ch][p + 1][f];
-          mask[p * 4 + f] = valid;
-          if (!valid) {
-            data.timing[ch][p + 1][f][0] = UINT64_MAX;
-            data.timing[ch][p + 1][f][1] = UINT64_MAX;
-            auto &slot = (*data.samples)[ch][p + 1][f];
-            std::memset(static_cast<void *>(&slot), 0, sizeof(slot));
+          const bool arrived = (*data.arrivals)[ch][p + 1][f];
+          mask[p * 4 + f] = arrived;
+          auto &stamp = data.timing[ch][p + 1][f];
+          auto &last = previous[ch][f];
+          auto &run = consecutive[ch][f];
+          if (!arrived) {
+            stamp[0] = stamp[1] = UINT64_MAX;
           }
+          if (!arrived || stamp[0] != last[0] + 64 ||
+              ((stamp[1] != UINT64_MAX || last[1] != UINT64_MAX) &&
+               (last[1] == UINT64_MAX ||
+                stamp[1] != last[1] + 64 * sample_interval_ns)))
+            run = 0;
+          for (size_t half = 0; half < 2; ++half) {
+            if (arrived && run < Filter::NR_TAPS)
+              ++run;
+            valid[(ch * ticks + p * 2 + half) * 4 + f] = run == Filter::NR_TAPS;
+          }
+          last = {stamp[0], stamp[1]};
         }
       }
-      iq.select({blocks, ch, 0, 0, 0, 0, 0, 0},
-                {1, 1, packets, 4, 64, 10, 2, 2})
-          .write_raw(reinterpret_cast<const int8_t *>(&(*data.samples)[ch][1]));
-      scales.select({blocks, ch, 0, 0, 0, 0}, {1, 1, packets, 4, 10, 2})
-          .write_raw(&(*data.scales)[ch][1][0][0]);
       timing.select({blocks, ch, 0, 0, 0}, {1, 1, packets, 4, 2})
           .write_raw(&data.timing[ch][1][0][0]);
       arrivals.select({blocks, ch, 0, 0}, {1, 1, packets, 4})
           .write_raw(mask.data());
     }
+    channelizer.process(data, valid.data());
+    iq.select({blocks, 0, 0, 0, 0, 0}, {1, 8, ticks, columns, bins, 2})
+        .write_raw(reinterpret_cast<const int8_t *>(channelizer.iq.data()));
+    scales.select({blocks, 0, 0, 0}, {1, 8, ticks / scale_ticks, columns})
+        .write_raw(channelizer.scales.data());
+    fine_valid.select({blocks, 0, 0, 0}, {1, 8, ticks, 4})
+        .write_raw(valid.data());
     extend(seq, blocks + 1);
     seq.select({blocks}, {1}).write_raw(&data.start_seq_id);
     committed.write(uint64_t(blocks + 1));
     ++blocks;
   }
 
-  HighFive::DataSet iq, scales, arrivals, timing, seq;
+  VoltageChannelizer channelizer;
+  size_t columns;
+  std::array<uint64_t, 2> previous[8][4]{};
+  unsigned consecutive[8][4]{};
+  HighFive::DataSet iq, scales, fine_valid, arrivals, timing, seq;
   HighFive::Attribute committed;
   size_t blocks = 0;
   std::exception_ptr error;
@@ -232,6 +270,7 @@ int main(int argc, char **argv) {
           !anchor.at("unix_ns").is_number_unsigned())
         throw std::runtime_error("Invalid UTC anchor for selected FPGAs");
     }
+    const auto streams = connected_streams(args);
     std::signal(SIGINT, signal_handler);
     auto logger = setup_logger(args.debug_logging);
     ProcessorState<Config, NR_OBSERVING_PACKET_BUFFERS,
@@ -246,7 +285,7 @@ int main(int argc, char **argv) {
     auto finished = file.createAttribute<int>("finished", 0);
     file.createAttribute<int>("first_coarse_channel", args.min_freq_channel);
     file.createAttribute<std::string>("format",
-                                      std::string("lambda-coarse-iq-v1"));
+                                      std::string("lambda-fine-iq-v1"));
     std::vector<int64_t> whole, residual;
     for (auto delay : delays) {
       const auto split = nearest_multiple(delay, 64);
@@ -256,7 +295,26 @@ int main(int argc, char **argv) {
     file.createDataSet("packet_delay_samples", whole);
     file.createDataSet("residual_delay_samples", residual);
     file.createAttribute<uint64_t>("sample_interval_ns", sample_interval_ns);
-    VoltageRecorder recorder(file);
+    file.createAttribute<uint64_t>("fine_sample_interval_ns",
+                                   32 * sample_interval_ns);
+    // The FIR centre is 224.5 input samples before the current 32-sample group.
+    file.createAttribute<int64_t>("fine_centre_offset_ns", -242460);
+    file.createAttribute<int>("fine_ticks_per_scale", scale_ticks);
+    file.createDataSet("raw_stream_index", streams);
+    std::vector<int> raw_bins;
+    std::vector<double> frequencies;
+    auto plan = args.frequency_plan;
+    if (plan.channel_bandwidth_hz == 0)
+      plan.channel_bandwidth_hz = 781250.0;
+    for (size_t j = 0; j < 8 * bins; ++j) {
+      if (j < bins)
+        raw_bins.push_back(j + 3);
+      frequencies.push_back(processing_channel_to_frequency_hz(
+          j, args.min_freq_channel, plan, 32, 2, 27.0, 1));
+    }
+    file.createDataSet("raw_fine_bin", raw_bins);
+    file.createDataSet("frequency_hz", frequencies);
+    VoltageRecorder recorder(file, streams);
     state.synchronous_pipeline = true;
     state.set_pipeline(&recorder);
     recorder.set_state(&state);

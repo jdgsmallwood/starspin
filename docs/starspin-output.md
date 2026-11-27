@@ -61,26 +61,35 @@ variables set:
 build/apps/record_voltages_4_8 -i 0,1,2,3 --capture-backend ibverbs \
   -c "$STATION_CONFIG" --stream-antenna-map "$STREAM_MAP" \
   -y "$BOOT_DELAYS" -f "$FIRST_COARSE" --obs-length 1000 \
-  -v "$CAPTURE_DIR/crab-coarse-iq.h5"
+  -v "$CAPTURE_DIR/crab-fine-iq.h5"
 ```
 
-The recorder strips packet headers and preserves the FPGA's signed 8-bit I/Q
-and per-packet scale factors. It writes all 40 receiver slots in raw input order,
-including both polarizations. No gains, subpacket delay correction, or fine
-channelizer are applied. Use `audit/forward_stream_mapping` for physical
-antenna and polarization labels. The run manifest includes the supplied config
-and delay file. Keep the boot verification, channel readbacks and delay closure
-with the file.
+The recorder applies the packet scale factors, runs Starspin’s 16-tap, 32-bin
+polyphase filter on each coarse channel and retains FFT-shifted bins 3–29.
+The eight coarse channels yield 216 unique frequency centres at 28.935 kHz
+spacing. The filter carries its 480-sample history across assembly blocks.
+It preserves individual antenna voltages for offline calibration and delay
+correction. With a stream map, the file contains the connected raw inputs in
+hardware order. Without a stream map it contains all 80 polarization streams.
+Keep the boot verification, channel readbacks and delay closure with the file.
 
 | HDF5 field | Interpretation |
 |---|---|
-| `iq` | Signed bytes indexed by block, coarse channel, packet, FPGA input, time (0–63), receiver slot (0–9), raw polarization, I/Q. |
-| `scale` | Signed 16-bit factor for each block, coarse channel, packet, FPGA input, receiver slot and polarization. Multiply each I and Q by this factor in a wider type to restore native voltage units. |
-| `arrived` | One validity flag per block, channel, packet and FPGA. A missing packet has flag 0 and zero I/Q and scales. Its time slot stays in the array. |
+| `iq` | Signed 8-bit I/Q indexed by block, coarse channel, fine time, saved stream, retained bin and I/Q. |
+| `scale` | Float32 factor indexed by block, coarse channel, group of 16 fine times and saved stream. Multiply I and Q by this factor to recover the channelized voltage in native units to the nearest quantization step. |
+| `raw_stream_index` | For each saved stream, the row of `audit/forward_stream_mapping` that gives the antenna, polarization and source FPGA. Integer division by 20 gives the FPGA input index for the timing and validity arrays. |
+| `frequency_hz`, `raw_fine_bin` | Frequency centres in coarse-major order and the 27 retained bin indices within each coarse channel. |
+| `arrived`, `fine_valid` | Per-FPGA flags for raw packets and fine time samples respectively. A fine voltage is valid only when its entire 512-sample filter window has arrived with continuous counters and, for CODIF, continuous header times. Invalid fine voltages are zero. |
 | `packet_time[..., 0]` | First sample counter from each received packet, before delay correction. Add the within-packet time index to get the individual sample counter. |
 | `packet_time[..., 1]` | For CODIF, the exact header time of the packet's first sample in integer nanoseconds since 2000-01-01 00:00:00 UTC, using the firmware's epoch/seconds/frame convention. Add `1080 * time_index` ns. For legacy packets this field is UINT64_MAX. Both fields are UINT64_MAX for a missing packet. |
 | `first_sample` | Nominal first FPGA-input-0 counter of each assembled block. Use the per-packet fields for measured times. |
 | `packet_delay_samples`, `residual_delay_samples` | Whole-packet offset used for assembly and remaining sample delay, in FPGA input order. Their sum is the supplied delay. |
+
+For fine time index `t`, use the packet at `t // 2` on the stream’s FPGA.
+The filter-window centre occurs at the packet start time plus
+`(t % 2) * 34560 - 242460` ns. The file stores both constants as
+`fine_sample_interval_ns` and `fine_centre_offset_ns`. The first 15 fine
+times after startup or a discontinuity are invalid while filter history fills.
 
 **UTC for legacy packets.** A legacy packet contains a sample counter only.
 To attach a measured UTC reference from the same boot, pass
@@ -94,10 +103,11 @@ Without a verified reference the legacy recording supports relative timing
 only. CODIF absolute accuracy also depends on the FPGA clock synchronization.
 Disk write times never enter either calculation.
 
-**Disk capacity and stalls.** Eight overlapping FPGA coarse channels at one
-complex sample per 1,080 ns require 1.185 GB/s for the I/Q payload. The scales,
-timestamps and masks bring this to about **1.212 GB/s**, or **1.21 TB for
-1,000 s**, plus HDF5 overhead. The writer runs on a separate thread and keeps
+**Disk capacity and stalls.** Each saved polarization stream contributes
+12.5 MB/s of fine-channel I/Q. With 36 dual-polarization antennas, the I/Q is
+900 MB/s. Budget about **0.913 TB per 1,000 s** including scales and flags,
+plus HDF5 overhead. With all 80 streams, the corresponding figure is **1.013 TB**.
+The writer runs on a separate thread and keeps
 ownership of each buffer until its write completes. With the default eight
 assembly buffers and 256 packets per block, it can hold six blocks, including
 the active write. That is about **106 ms of signal** when starting with an empty
@@ -108,7 +118,7 @@ On queue exhaustion the recorder stops accepting blocks, drains the accepted
 blocks in order once I/O resumes, and exits nonzero. A write error also returns
 nonzero. Read only block indices below the `blocks_written` attribute. A normal
 close sets `finished=1`. A queue overflow leaves `finished=0` and sets
-`writer_overflow=1`. Check `arrived` even on a normal close. A successful
+`writer_overflow=1`. Check `fine_valid` even on a normal close. A successful
 close can include network packet loss. These markers describe ordinary
 shutdown and write errors when the file remains readable. A filesystem or
 power failure can also damage the HDF5 file itself.
