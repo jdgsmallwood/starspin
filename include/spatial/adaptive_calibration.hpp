@@ -1,7 +1,16 @@
 #pragma once
 
-// Prepared before opening output files; no invalid receptor silently becomes
-// unity.
+#include "spatial/common.hpp"
+#include <algorithm>
+#include <cmath>
+#include <complex>
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+// Prepared before opening output files; invalid receptors are zeroed and
+// recorded in `exclusions` rather than silently replaced with unity.
 template <typename T> struct AdaptiveCalibration {
   typename T::FineAntennaGains gains{};
   std::vector<uint8_t> enabled;

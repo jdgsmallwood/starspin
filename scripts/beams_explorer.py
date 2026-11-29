@@ -23,7 +23,7 @@ def _():
 def _(mo):
     mo.md(
         """
-    # Starspin Beam Explorer
+    # starspin Beam Explorer
 
     Inspect complex-voltage `beam_data` HDF5 output. Power is in native units,
     without flux calibration. Select one block, polarization and beam; only the

@@ -16,27 +16,48 @@ import sys
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("binary", type=Path)
-    p.add_argument("output", type=Path)
+    p.add_argument(
+        "binary", type=Path, help="Path to the bench_weights_pipeline executable"
+    )
+    p.add_argument(
+        "output", type=Path, help="Empty directory for trial logs and summary tables"
+    )
     p.add_argument(
         "--modes",
         nargs="+",
         choices=("weights-only", "coarse", "fine"),
         default=["coarse", "fine"],
+        help="Adaptive beamforming modes to compare",
     )
     p.add_argument(
-        "--buffers", nargs="+", type=int, choices=(1, 2, 3), default=[1, 2, 3]
+        "--buffers",
+        nargs="+",
+        type=int,
+        choices=(1, 2, 3),
+        default=[1, 2, 3],
+        help="GPU pipeline buffer counts to compare",
     )
     p.add_argument(
         "--protection",
         nargs="+",
         choices=("off", "rank-one"),
         default=["off", "rank-one"],
+        help="Source protection modes to compare",
     )
-    p.add_argument("--blocks", type=int, default=192)
-    p.add_argument("--repeats", type=int, default=3)
-    p.add_argument("--timeout", type=float, default=300)
-    p.add_argument("--dry-run", action="store_true")
+    p.add_argument(
+        "--blocks", type=int, default=192, help="Timed blocks per trial (1-1000)"
+    )
+    p.add_argument(
+        "--repeats", type=int, default=3, help="Number of randomized repeats"
+    )
+    p.add_argument(
+        "--timeout", type=float, default=300, help="Per-trial timeout in seconds"
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print planned trials as JSON and exit",
+    )
     args = p.parse_args()
     if (
         not 1 <= args.blocks <= 1000

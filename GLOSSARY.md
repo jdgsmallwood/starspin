@@ -1,7 +1,7 @@
-# Adaptive beamforming
+# starspin glossary
 
-Spatial RFI suppression for beamformed observations, including the correlation
-needed to estimate spatial filters.
+Domain terminology for correlation, adaptive spatial RFI suppression, and
+beamformed observations.
 
 ## Language
 

@@ -12,8 +12,8 @@ private:
   int num_buffers;
   std::vector<cudaStream_t> streams;
 
-  // We are converting it to fp16 so this should not be changable anymore.
-  static constexpr int NR_TIMES_PER_BLOCK = 128 / 16; // NR_BITS;
+  // Fixed fp16 correlator block length (128 bits / 16 bits per half).
+  static constexpr int NR_TIMES_PER_BLOCK = 128 / 16;
 
   static constexpr int NR_BLOCKS_FOR_CORRELATION =
       (T::NR_PACKETS_FOR_CORRELATION * T::NR_TIME_STEPS_PER_PACKET /
@@ -83,64 +83,16 @@ private:
   // u = time steps per packet
   // z = complex
 
-  inline static const std::vector<int> modePacket{'c', 'o', 'f', 'u',
-                                                  'n', 'p', 'z'};
-  // Separate from modePacket above (which stays untouched -- it's only read by
-  // the dead packetToPlanar/packetToCUFFTInput permutations below) --
-  // source/destination pair for the NR_FINE_CHANNELS > 1 delay/reorder bridge,
-  // matching HalfPacketSamplesType's actual raw memory layout (including the +2
-  // lookahead/init-packet frames, 'y') and the layout apply_delays_launch
-  // expects (FPGA outermost), same convention as the other pipelines'
-  // packetToPreAlign.
   inline static const std::vector<int> modePacketRaw{'C', 'y', 'f', 'u',
                                                      'n', 'p', 'z'};
   inline static const std::vector<int> modePacketPreAlign{'f', 'y', 'u', 'C',
                                                           'n', 'p', 'z'};
-  // o and u need to end up together and will be interpreted as b x t in the
-  // next transformation. Similarly f x n = r in next transformation.
-  inline static const std::vector<int> modePacketPadding{'f', 'n', 'c', 'o',
-                                                         'u', 'p', 'z'};
-  inline static const std::vector<int> modePacketPadded{'d', 'c', 'b',
-                                                        't', 'p', 'z'};
-  inline static const std::vector<int> modeCorrelatorInput{'c', 'b', 'd',
-                                                           'p', 't', 'z'};
-  inline static const std::vector<int> modePlanar{'c', 'p', 'z', 'f',
-                                                  'n', 'o', 'u'};
-  inline static const std::vector<int> modeCUFFTInput{'c', 'p', 'f', 'n',
-                                                      'o', 'u', 'z'};
-  // We need the planar samples matrix to be in column-major memory layout
-  // which is equivalent to transposing time and receiver structure here.
-  // We also squash the b,t axes into s = block * time
-  // CCGLIB requires that we have BLOCK x COMPLEX x COL x ROW structure.
-  inline static const std::vector<int> modePlanarCons = {'c', 'p', 'z',
-                                                         'f', 'n', 's'};
-  inline static const std::vector<int> modePlanarColMajCons = {'c', 'p', 'z',
-                                                               's', 'f', 'n'};
-  // Fused: packet → col-maj-cons in one step (replaces packetToPlanar +
-  // consToColMajCons). o,u adjacent in output with u inner gives stride(s)=
-  // stride(u), same layout as ['c','p','z','s','f','n'] with s=o*u.
-  inline static const std::vector<int> modePacketDirectColMajCons = {
-      'c', 'p', 'z', 'o', 'u', 'f', 'n'};
-  inline static const std::vector<int> modeVisCorr{'c', 'l', 'p', 'q', 'z'};
-  inline static const std::vector<int> modeVisCorrBaseline{'l', 'c', 'p', 'q',
-                                                           'z'};
-  inline static const std::vector<int> modeVisCorrBaselineTrimmed{'a', 'c', 'p',
-                                                                  'q', 'z'};
-
-  inline static const std::vector<int> modeVisCorrTrimmed{'c', 'a', 'p', 'q',
-                                                          'z'};
-  inline static const std::vector<int> modeVisDecomp{'c', 'p', 'q', 'a', 'z'};
-  // Convert back to interleaved instead of planar output.
-  // This is not strictly necessary to do in the pipeline.
-  inline static const std::vector<int> modeBeamCCGLIB{'c', 'p', 'z', 'm', 's'};
-  inline static const std::vector<int> modeBeamOutput{'c', 'p', 'm', 's', 'z'};
   inline static const std::vector<int> modeWeightsInput{'c', 'p', 'm', 'r',
                                                         'z'};
   inline static const std::vector<int> modeWeightsCCGLIB{'c', 'p', 'z', 'm',
                                                          'r'};
 
   inline static const std::unordered_map<int, int64_t> extent = {
-
       {'a', NR_UNPADDED_BASELINES},
       {'b', NR_BLOCKS_FOR_CORRELATION},
       {'c', T::NR_CHANNELS},
@@ -152,22 +104,18 @@ private:
       {'n', T::NR_RECEIVERS_PER_PACKET},
       {'o', T::NR_PACKETS_FOR_CORRELATION},
       {'p', T::NR_POLARIZATIONS},
-      {'q', T::NR_POLARIZATIONS}, // 2nd polarization for baselines
+      {'q', T::NR_POLARIZATIONS},
       {'r', T::NR_RECEIVERS},
       {'s', NR_BLOCKS_FOR_CORRELATION *NR_TIMES_PER_BLOCK},
       {'t', NR_TIMES_PER_BLOCK},
       {'u', T::NR_TIME_STEPS_PER_PACKET},
       {'y', T::NR_PACKETS_FOR_CORRELATION + 2},
-      {'z', 2}, // real, imaginary
-
+      {'z', 2},
   };
 
   CutensorSetup tensor_16;
-  CutensorSetup tensor_32;
 
   int current_buffer;
-  std::atomic<int> last_frame_processed;
-  std::atomic<int> num_integrated_units_processed;
   std::atomic<int> num_correlation_units_integrated;
 
   std::vector<std::unique_ptr<ccglib::pipeline::Pipeline>> gemm_handles;
@@ -223,18 +171,13 @@ private:
   std::vector<typename T::PacketScalesType *> d_scales;
 
   BeamWeights *h_weights;
-  // See the comment on this member in LambdaGPUPipeline (pipeline.hpp above)
-  // -- same helper, same inert-when-unsteered contract. Note this pipeline
-  // keeps its weights in d_weights[buffer_index]/streams[buffer_index]
-  // (rather than buffers[i].weights/.stream); register_buffer() doesn't care
-  // -- it just needs each buffer's device pointer and stream.
   BeamSteering<T> beam_steering_;
 
-  int visibilities_start_seq_num;
-  int visibilities_end_seq_num;
+  uint64_t visibilities_start_seq_num = 0;
+  bool visibilities_has_start_seq = false;
   static constexpr int visibilities_total_packets_per_block =
-      T::NR_CHANNELS * T::NR_PACKETS_FOR_CORRELATION * T::NR_FPGA_SOURCES;
-  int visibilities_missing_packets;
+      T::NR_FPGA_CHANNELS * T::NR_PACKETS_FOR_CORRELATION * T::NR_FPGA_SOURCES;
+  int visibilities_missing_packets = 0;
 
 public:
   static constexpr size_t NR_BENCHMARKING_RUNS = 100;
@@ -242,31 +185,20 @@ public:
   cudaEvent_t start_run[NR_BENCHMARKING_RUNS], stop_run[NR_BENCHMARKING_RUNS];
   void execute_pipeline(FinalPacketData *packet_data,
                         const bool dummy_run = false) override {
-
-    if (visibilities_start_seq_num == -1) {
-      visibilities_start_seq_num = packet_data->start_seq_id;
+    if (!dummy_run) {
+      if (!visibilities_has_start_seq) {
+        visibilities_start_seq_num = packet_data->start_seq_id;
+        visibilities_has_start_seq = true;
+      }
+      visibilities_missing_packets += packet_data->get_num_missing_packets();
     }
-    visibilities_missing_packets += packet_data->get_num_missing_packets();
 
-    // Re-steer tracked beams if due -- inert no-op when steering is disabled
-    // (no --targets-filename). A due refresh enqueues the new weights onto
-    // *every* buffer's stream in this one call (the d_weights[i]/streams[i]
-    // pairs registered in the constructor below), so all buffers always run
-    // with identical weights. Must run here, before anything below reads
-    // d_weights[current_buffer], and only from this single-threaded
-    // pipeline_feeder context -- see the BeamSteering<T> comment block
-    // (pipeline.hpp above) for why that ordering is what makes this safe
-    // without extra synchronization.
     beam_steering_.maybe_refresh_for_block(packet_data->start_seq_id,
                                            dummy_run);
 
     // Record GPU start event
     cudaEventRecord(start_run[benchmark_runs_done], streams[current_buffer]);
 
-    // dummy_run must be forwarded: on the constructor's warmup run state_
-    // is not set yet and packet_data->buffer_index is meaningless, so the
-    // release_buffer host func has to skip the release (a hardcoded false
-    // here made the warmup segfault in release_buffer_host_func).
     const size_t block_num =
         output_ != nullptr && !dummy_run
             ? output_->register_beam_data_block_with_arrivals(*packet_data)
@@ -439,8 +371,7 @@ public:
                    T::NR_POLARIZATIONS, std::nullopt,
                    T::NR_PADDED_RECEIVERS_PER_BLOCK, TCC_THREAD_BLOCKS_PER_SM),
 
-        tensor_16(extent, CUTENSOR_R_16F, 128),
-        tensor_32(extent, CUTENSOR_R_32F, 128)
+        tensor_16(extent, CUTENSOR_R_16F, 128)
 
   {
     std::cout << "Correlator instantiated with NR_CHANNELS: " << T::NR_CHANNELS
@@ -544,6 +475,8 @@ public:
 
     CUDA_CHECK(cudaMalloc((void **)&d_visibilities_accumulator,
                           sizeof(TrimmedVisibilities)));
+    CUDA_CHECK(
+        cudaMemset(d_visibilities_accumulator, 0, sizeof(TrimmedVisibilities)));
     CUDA_CHECK(cudaEventCreateWithFlags(&visibilities_reset_done,
                                         cudaEventDisableTiming));
     graph_main.assign(num_buffers, nullptr);
@@ -552,8 +485,6 @@ public:
       CUDA_CHECK(cudaEventCreateWithFlags(&accumulate_done[i],
                                           cudaEventDisableTiming));
     }
-    last_frame_processed = 0;
-    num_integrated_units_processed = 0;
     num_correlation_units_integrated = 0;
     current_buffer = 0;
     CUdevice cu_device;
@@ -591,39 +522,15 @@ public:
     }
 
     cudaDeviceSynchronize();
-    tensor_16.addTensor(modePacket, "packet");
     tensor_16.addTensor(modePacketRaw, "packetRaw");
     tensor_16.addTensor(modePacketPreAlign, "prealign");
-    tensor_16.addTensor(modePlanar, "planar");
-    tensor_16.addTensor(modePlanarCons, "planarCons");
-    tensor_16.addTensor(modePlanarColMajCons, "planarColMajCons");
-    tensor_16.addTensor(modeCUFFTInput, "cufftInput");
-
     tensor_16.addTensor(modeWeightsInput, "weightsInput");
     tensor_16.addTensor(modeWeightsCCGLIB, "weightsCCGLIB");
-    tensor_32.addTensor(modeVisCorr, "visCorr");
-    tensor_32.addTensor(modeVisDecomp, "visDecomp");
-    tensor_32.addTensor(modeVisCorrBaseline, "visBaseline");
-    tensor_32.addTensor(modeVisCorrBaselineTrimmed, "visBaselineTrimmed");
-    tensor_32.addTensor(modeVisCorrTrimmed, "visCorrTrimmed");
 
-    tensor_16.addPermutation("packet", "cufftInput", CUTENSOR_COMPUTE_DESC_16F,
-                             "packetToCUFFTInput");
-    tensor_16.addPermutation("packet", "planar", CUTENSOR_COMPUTE_DESC_16F,
-                             "packetToPlanar");
     tensor_16.addPermutation("packetRaw", "prealign", CUTENSOR_COMPUTE_DESC_16F,
                              "packetToPreAlign");
-    tensor_16.addPermutation("planarCons", "planarColMajCons",
-                             CUTENSOR_COMPUTE_DESC_16F, "consToColMajCons");
     tensor_16.addPermutation("weightsInput", "weightsCCGLIB",
                              CUTENSOR_COMPUTE_DESC_16F, "weightsInputToCCGLIB");
-    tensor_32.addPermutation("visCorrTrimmed", "visDecomp",
-                             CUTENSOR_COMPUTE_DESC_32F, "visCorrToDecomp");
-    tensor_32.addPermutation("visCorr", "visBaseline",
-                             CUTENSOR_COMPUTE_DESC_32F, "visCorrToBaseline");
-    tensor_32.addPermutation("visBaselineTrimmed", "visCorrTrimmed",
-                             CUTENSOR_COMPUTE_DESC_32F,
-                             "visBaselineTrimmedToTrimmed");
 
     // Warm up the pipeline *before* attempting graph capture. This is the
     // first-ever call to most cuTENSOR permutations, the TCC correlator, and
@@ -675,19 +582,22 @@ public:
       cudaDeviceSynchronize();
     }
 
-    // these need to be set after the dummy run(s).
-    visibilities_start_seq_num = -1;
-    visibilities_end_seq_num = -1;
+    // Reset accumulator and counters after warmup runs.
+    CUDA_CHECK(
+        cudaMemset(d_visibilities_accumulator, 0, sizeof(TrimmedVisibilities)));
+    visibilities_start_seq_num = 0;
+    visibilities_has_start_seq = false;
     visibilities_missing_packets = 0;
-  };
+  }
   ~LambdaCorrBeamOnlyGPUPipeline() {
-    // If there are visibilities in the accumulator on the GPU - dump them
-    // out to disk. These will get tagged with a -1 end_seq_id currently
-    // which is not fully ideal.
-
     for (auto stream : streams) {
       cudaStreamDestroy(stream);
     }
+
+    if (d_gains)
+      cudaFree(d_gains);
+    if (d_visibilities_accumulator)
+      cudaFree(d_visibilities_accumulator);
 
     for (auto sample : d_samples_entry) {
       cudaFree(sample);
@@ -770,10 +680,12 @@ public:
   };
 
   void dump_visibilities(const uint64_t end_seq_num = 0) override {
-
-    INFO_LOG("Dumping correlations to host...");
     int current_num_integrated_units_processed =
         num_correlation_units_integrated;
+    if (current_num_integrated_units_processed == 0 || output_ == nullptr) {
+      return;
+    }
+    INFO_LOG("Dumping correlations to host...");
     INFO_LOG("Current num integrated units processed is {}",
              current_num_integrated_units_processed);
     // GPU-side wait (not a host-blocking sync): make streams[0]'s upcoming
@@ -789,7 +701,8 @@ public:
     size_t block_num = output_->register_visibilities_block(
         visibilities_start_seq_num, end_seq_num, visibilities_missing_packets,
         visibilities_total_packets);
-    visibilities_start_seq_num = -1;
+    visibilities_start_seq_num = 0;
+    visibilities_has_start_seq = false;
     visibilities_missing_packets = 0;
     submit_visibilities_output(output_, block_num, d_visibilities_accumulator,
                                sizeof(TrimmedVisibilities), streams[0]);

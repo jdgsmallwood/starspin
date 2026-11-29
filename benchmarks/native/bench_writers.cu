@@ -2,8 +2,8 @@
 #include <chrono>
 #include <cstring>
 
-// Fixed representative configs for the LAMBDA instrument -- same shapes as
-// bench_processor so the writer numbers are directly comparable.
+// Representative channel and FPGA shapes matching bench_processor so writer
+// throughput numbers are directly comparable.
 //                                    ch  fp   ts   rx  pol rxpp corr  bm  pad
 //                                    blk       acc
 using Cfg1ch1fpga = LambdaConfig<1, 1, 64, 10, 2, 10, 256, 1, 32, 32, 10000000>;
@@ -74,8 +74,9 @@ WriterBenchResult run_writers_bench(double duration_s, int num_blocks,
       writer.notify();
       blocks_written++;
     }
-    const auto end = std::chrono::steady_clock::now();
     writer.stop();
+    file.flush();
+    const auto end = std::chrono::steady_clock::now();
     const double elapsed = std::chrono::duration<double>(end - start).count();
 
     r.vis_blocks = blocks_written;
@@ -113,8 +114,9 @@ WriterBenchResult run_writers_bench(double duration_s, int num_blocks,
       writer.notify();
       blocks_written++;
     }
-    const auto end = std::chrono::steady_clock::now();
     writer.stop();
+    file.flush();
+    const auto end = std::chrono::steady_clock::now();
     const double elapsed = std::chrono::duration<double>(end - start).count();
 
     r.eigen_blocks = blocks_written;

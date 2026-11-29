@@ -1,9 +1,7 @@
-// Tests for the pure, GPU-free coordinate-transform helpers in
-// spatial/pointing.hpp. Built as its own plain-C++ executable (PointingTests
-// in tests/CMakeLists.txt) rather than folded into the nvcc-compiled
-// PipelineTests, since topocentric_direction()'s casacore-calling
-// implementation must be compiled by the system C++ compiler -- see the
-// comment blocks in pointing.hpp and src/CMakeLists.txt.
+// Tests for the GPU-free coordinate-transform helpers in spatial/pointing.hpp.
+// Built as a plain-C++ executable (PointingTests) because
+// topocentric_direction() calls casacore and is compiled with the host C++
+// compiler.
 
 #include "spatial/pointing.hpp"
 

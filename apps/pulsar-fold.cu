@@ -5,8 +5,7 @@
 #include <optional>
 
 int main(int argc, char *argv[]) {
-  std::cout << "Starting....\n";
-  argparse::ArgumentParser program("pipeline");
+  argparse::ArgumentParser program("pulsar_fold");
   CommonArgs args = parse_common_args(program, argc, argv);
 
   std::signal(SIGINT, signal_handler);
@@ -65,10 +64,8 @@ int main(int argc, char *argv[]) {
       nr_lambda_packets_for_correlation, nr_lambda_time_steps_per_packet,
       args.min_freq_channel, fpga_delays, args.fpga_ids, args.packet_format);
 
-  // The only production output of this app is the PSRDADA ring.  Keep the
-  // Output object non-null (the pipeline uses that as its output-enable bit),
-  // but do not create the old diagnostic FFT/eigen HDF5 writers: at 1120 fine
-  // channels they consume substantial memory and I/O without helping DSPSR.
+  // Production output streams through the PSRDADA ring; keep BufferedOutput
+  // non-null so the pipeline enables output streaming without HDF5 files.
   std::string audit_filename =
       make_default_filename("pulsar_fold", args.min_freq_channel,
                             num_lambda_channels, args.fpga_id_vec);
@@ -78,63 +75,54 @@ int main(int argc, char *argv[]) {
   auto output = std::make_shared<BufferedOutput<Config>>(nullptr, nullptr,
                                                          nullptr, nullptr);
 
+  const bool use_canonical = !args.canonical_recv_perm.empty();
+  const auto &active_mapping =
+      use_canonical ? args.canonical_antenna_mapping : args.antenna_mapping;
+
   std::cout << "Loading weights...\n";
   BeamWeightsT<Config> h_weights{};
 
-  if (args.beam_weights_filename == "") {
-    std::cout << "using default beam weights...\n";
+  if (args.beam_weights_filename.empty()) {
+    std::cout << "Using default uniform beam weights...\n";
     for (auto i = 0; i < Config::NR_CHANNELS; ++i) {
       for (auto j = 0; j < nr_lambda_receivers; ++j) {
         for (auto k = 0; k < nr_lambda_beams; ++k) {
           for (auto l = 0; l < nr_lambda_polarizations; ++l) {
             h_weights.weights[i][l][k][j] = std::complex<__half>(
                 __float2half(1.0f / static_cast<float>(Config::NR_RECEIVERS)),
-                __float2half(0.0f / static_cast<float>(Config::NR_RECEIVERS)));
+                __float2half(0.0f));
           }
         }
       }
     }
   } else {
-    std::cout << "using bespoke beam weights...\n";
+    std::cout << "Loading beam weights from file...\n";
     for (auto i = 0; i < Config::NR_CHANNELS; ++i) {
       const auto coarse_i = i / Config::NR_EFFECTIVE_FINE_CHANNELS;
-      for (auto f = 0; f < Config::NR_FPGA_SOURCES; ++f) {
-        int fpga_id = args.fpga_id_vec[f];
-        for (auto k = 0; k < Config::NR_RECEIVERS_PER_PACKET; ++k) {
-          for (auto j = 0; j < nr_lambda_beams; ++j) {
-            for (auto l = 0; l < nr_lambda_polarizations; ++l) {
-              int receiver_idx = f * Config::NR_RECEIVERS_PER_PACKET + k;
-              std::string pol_string;
-              if (l == 0) {
-                pol_string = "XX";
-
-              } else {
-                pol_string = "YY";
-              }
-
-              h_weights.weights[i][l][j][receiver_idx] = std::complex<__half>(
-                  __float2half(
-                      args.beam_weights["weights"][std::to_string(
-                          args.min_freq_channel + coarse_i)][pol_string]
-                                       [std::to_string(
-                                           args.antenna_mapping[receiver_idx])]
-                                       ["real"]),
-                  __float2half(
-                      args.beam_weights["weights"][std::to_string(
-                          args.min_freq_channel + coarse_i)][pol_string]
-                                       [std::to_string(
-                                           args.antenna_mapping[receiver_idx])]
-                                       ["imag"]));
+      for (auto receiver_idx = 0; receiver_idx < nr_lambda_receivers;
+           ++receiver_idx) {
+        const auto map_it = active_mapping.find(receiver_idx);
+        const int antenna_id =
+            map_it == active_mapping.end() ? -1 : map_it->second;
+        for (auto j = 0; j < nr_lambda_beams; ++j) {
+          for (auto l = 0; l < nr_lambda_polarizations; ++l) {
+            if (antenna_id < 0) {
+              h_weights.weights[i][l][j][receiver_idx] =
+                  std::complex<__half>(__float2half(0.0f), __float2half(0.0f));
+              continue;
             }
+            const std::string pol_string = (l == 0) ? "XX" : "YY";
+            const auto &entry = args.beam_weights["weights"][std::to_string(
+                args.min_freq_channel + coarse_i)][pol_string]
+                                                 [std::to_string(antenna_id)];
+            h_weights.weights[i][l][j][receiver_idx] = std::complex<__half>(
+                __float2half(entry["real"]), __float2half(entry["imag"]));
           }
         }
       }
     }
   }
 
-  const bool use_canonical = !args.canonical_recv_perm.empty();
-  const auto &active_mapping =
-      use_canonical ? args.canonical_antenna_mapping : args.antenna_mapping;
   auto beam_mapping = active_mapping;
   for (int excluded_antenna : args.beam_excluded_antennas) {
     bool found = false;
@@ -151,7 +139,6 @@ int main(int argc, char *argv[]) {
                                std::to_string(excluded_antenna) +
                                " is absent from the active stream map");
   }
-  // Keep pulsar's fine-processing calibration schema and physical exclusions.
   auto beam_steering =
       make_beam_steering<Config>(args, /*num_buffers=*/3, beam_mapping,
                                  SteeringGainFormat::FineProcessing);
@@ -174,11 +161,8 @@ int main(int argc, char *argv[]) {
     pipeline.set_stream_permutation(args.canonical_recv_perm,
                                     args.canonical_pol_perm);
 
-  // The DADA header is published from the pipeline constructor, before its
-  // CUDA warm-up. DSPSR may still need substantially longer than that warm-up
-  // to build its coherent-dedispersion plan on the shared GPU. The launcher
-  // creates this sentinel only after DSPSR reports "prepared in"; do not open
-  // capture sockets until then or finite buffers merely hide a startup overrun.
+  // Wait for an optional downstream-ready sentinel before opening capture
+  // sockets so consumers such as DSPSR can finish planning first.
   if (const char *ready_file = std::getenv("SPATIAL_CAPTURE_READY_FILE")) {
     std::cout << "Waiting for downstream-ready sentinel: " << ready_file
               << std::endl;

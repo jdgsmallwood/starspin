@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the bundled CODIF fixture through Starspin and its independent reference.
+"""Run the bundled CODIF fixture through starspin and its independent reference.
 
 No network capture or telescope access. The output directory must not exist.
 """

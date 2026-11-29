@@ -114,8 +114,8 @@ def collect_meta() -> dict:
 def _ensure_loopback_pcap(pcap_path: Path) -> bool:
     """Ensure a capture file exists at pcap_path for loopback replay.
 
-    Prefers the repo's example_packets.pcapng (a real LAMBDA capture), then
-    falls back to generating a synthetic one with create_pcap.py.
+    Uses example_packets.pcapng in the repository root when present, otherwise
+    generates a synthetic capture with create_pcap.py.
     Returns True if a file is ready, False if neither worked.
     """
     if pcap_path.exists():
@@ -225,90 +225,69 @@ def bench_processor(args, env, results):
 
 
 def gpu_benchmark(args, env, results):
-    # Prefer bench_gpu (multi-config) over gpu_benchmark (single compile-time config).
     bench_gpu_bin = args.build_dir / "apps" / "bench_gpu"
-    legacy_bin = args.build_dir / "apps" / "gpu_benchmark"
+    # bench_gpu runs the 4-FPGA CorrBeamOnly channel sweep (4 configs),
+    # the 4-FPGA CorrBeamOnly corr-packet sweep (5 configs), and the
+    # 4-FPGA LambdaGPU full-pipeline channel sweep (4 configs) sequentially;
+    # each TCC NVRTC compile is cached after the first run. Add 120 s/config
+    # for first-run compilation.
+    n_configs = 13
+    timeout = args.gpu_duration * n_configs + 120 * n_configs
+    cmd = [str(bench_gpu_bin), "--duration", str(args.gpu_duration)]
+    if args.gpu_num_buffers != 5:
+        cmd += ["--num-buffers", str(args.gpu_num_buffers)]
+    if args.gpu_with_output:
+        cmd += ["--with-output"]
+    stdout = run(cmd, env=env, timeout=timeout, label="bench_gpu")
 
-    if bench_gpu_bin.exists():
-        # bench_gpu runs the 4-FPGA CorrBeamOnly channel sweep (4 configs),
-        # the 4-FPGA CorrBeamOnly corr-packet sweep (5 configs), and the
-        # 4-FPGA LambdaGPU full-pipeline channel sweep (4 configs)
-        # sequentially; each TCC
-        # NVRTC compile is cached after the first run.  Add 120 s/config for
-        # first-run compile.
-        n_configs = 13
-        timeout = args.gpu_duration * n_configs + 120 * n_configs
-        cmd = [str(bench_gpu_bin), "--duration", str(args.gpu_duration)]
-        if args.gpu_num_buffers != 5:
-            cmd += ["--num-buffers", str(args.gpu_num_buffers)]
-        if args.gpu_with_output:
-            cmd += ["--with-output"]
-        stdout = run(cmd, env=env, timeout=timeout, label="bench_gpu")
+    # bench_gpu prints three sweeps under "=== ... ===" section markers;
+    # the corr-packet sweep reuses the same 8ch/4fpga
+    # (nr_channels, nr_fpga_sources) pair as the channel sweep, so keep it
+    # separate from gpu_pipeline even though it shares the CorrBeam header.
+    section = "channel_sweep"
+    corrbeam_rows = []
+    corrsweep_rows = []
+    lambdagpu_rows = []
+    for line in stdout.splitlines():
+        if line.startswith("===") and "corr-packet sweep" in line:
+            section = "corr_sweep"
+            continue
+        if line.startswith("===") and "LambdaGPU" in line:
+            section = "lambdagpu"
+            continue
 
-        # bench_gpu prints three sweeps under "=== ... ===" section markers;
-        # the corr-packet sweep reuses the same 8ch/4fpga
-        # (nr_channels, nr_fpga_sources) pair as the channel sweep, so it
-        # must be kept out of gpu_pipeline (which the plots key on those
-        # pairs) even though it matches the same CorrBeam header regex.
-        section = "channel_sweep"
-        corrbeam_rows = []
-        corrsweep_rows = []
-        lambdagpu_rows = []
-        for line in stdout.splitlines():
-            if line.startswith("===") and "corr-packet sweep" in line:
-                section = "corr_sweep"
-                continue
-            if line.startswith("===") and "LambdaGPU" in line:
-                section = "lambdagpu"
-                continue
+        m = CORRBEAM_HDR_RE.match(line)
+        if m:
+            row = {
+                "nr_channels": int(m.group(1)),
+                "nr_fpga_sources": int(m.group(2)),
+                "nr_receivers": int(m.group(3)),
+            }
+            row.update(parse_kv_line(line))
+            if section == "corr_sweep":
+                corrsweep_rows.append(row)
+            else:
+                corrbeam_rows.append(row)
+            continue
 
-            m = CORRBEAM_HDR_RE.match(line)
-            if m:
-                row = {
-                    "nr_channels": int(m.group(1)),
-                    "nr_fpga_sources": int(m.group(2)),
-                    "nr_receivers": int(m.group(3)),
-                }
-                row.update(parse_kv_line(line))
-                if section == "corr_sweep":
-                    corrsweep_rows.append(row)
-                else:
-                    corrbeam_rows.append(row)
-                continue
+        m = LAMBDAGPU_HDR_RE.match(line)
+        if m:
+            row = {
+                "nr_channels": int(m.group(1)),
+                "nr_fpga_sources": int(m.group(2)),
+                "nr_receivers": int(m.group(3)),
+            }
+            row.update(parse_kv_line(line))
+            lambdagpu_rows.append(row)
 
-            m = LAMBDAGPU_HDR_RE.match(line)
-            if m:
-                row = {
-                    "nr_channels": int(m.group(1)),
-                    "nr_fpga_sources": int(m.group(2)),
-                    "nr_receivers": int(m.group(3)),
-                }
-                row.update(parse_kv_line(line))
-                lambdagpu_rows.append(row)
-
-        if corrbeam_rows:
-            results["gpu_pipeline"] = corrbeam_rows
-        else:
-            print("!! bench_gpu: no '[CorrBeam ch=...]' channel-sweep lines found")
-        if corrsweep_rows:
-            results["gpu_pipeline_corr_sweep"] = corrsweep_rows
-        if lambdagpu_rows:
-            results["gpu_pipeline_lambda"] = lambdagpu_rows
+    if corrbeam_rows:
+        results["gpu_pipeline"] = corrbeam_rows
     else:
-        # Legacy fallback: single-config gpu_benchmark
-        cmd = [str(legacy_bin), "--duration", str(args.gpu_duration)]
-        stdout = run(
-            cmd, env=env, timeout=args.gpu_duration + 60, label="gpu_benchmark"
-        )
-        gpu_rows = []
-        for line in stdout.splitlines():
-            if line.startswith("[GPU Pipeline]"):
-                row = parse_kv_line(line)
-                gpu_rows.append(row)
-        if gpu_rows:
-            results["gpu_pipeline"] = gpu_rows[0] if len(gpu_rows) == 1 else gpu_rows
-        else:
-            print("!! gpu_benchmark: no '[GPU Pipeline]' summary line found")
+        print("!! bench_gpu: no '[CorrBeam ch=...]' channel-sweep lines found")
+    if corrsweep_rows:
+        results["gpu_pipeline_corr_sweep"] = corrsweep_rows
+    if lambdagpu_rows:
+        results["gpu_pipeline_lambda"] = lambdagpu_rows
 
 
 def bench_writers(args, env, results):
@@ -447,9 +426,21 @@ def main():
         default="lo",
         help="Comma-separated NICs to capture on (or 'lo' for loopback self-test)",
     )
-    cap.add_argument("--port", type=int, default=36001)
-    cap.add_argument("--recv-buffer-size", type=int, default=64 * 1024 * 1024)
-    cap.add_argument("--capture-duration", type=float, default=None)
+    cap.add_argument(
+        "--port", type=int, default=36001, help="UDP destination port for bench_capture"
+    )
+    cap.add_argument(
+        "--recv-buffer-size",
+        type=int,
+        default=64 * 1024 * 1024,
+        help="SO_RCVBUF size in bytes per capture socket",
+    )
+    cap.add_argument(
+        "--capture-duration",
+        type=float,
+        default=None,
+        help="Duration in seconds for bench_capture (defaults to --duration)",
+    )
     cap.add_argument(
         "--capture-loopback-pcap",
         type=Path,
@@ -466,13 +457,18 @@ def main():
         help="Duration per config (binary runs 8 configs sequentially)",
     )
 
-    gpu = parser.add_argument_group("bench_gpu / gpu_benchmark")
-    gpu.add_argument("--gpu-duration", type=float, default=None)
+    gpu = parser.add_argument_group("bench_gpu")
+    gpu.add_argument(
+        "--gpu-duration",
+        type=float,
+        default=None,
+        help="Duration per config for bench_gpu (defaults to --duration)",
+    )
     gpu.add_argument(
         "--gpu-num-buffers",
         type=int,
         default=5,
-        help="Pipeline double-buffer count passed to bench_gpu",
+        help="Pipeline buffer count passed to bench_gpu",
     )
     gpu.add_argument(
         "--gpu-with-output",
@@ -485,11 +481,19 @@ def main():
         "--writer-duration",
         type=float,
         default=None,
-        help="Duration per config per writer (binary runs 3 configs × 2 writers)",
+        help="Duration per config per writer (binary runs 8 configs x 2 writers)",
     )
-    wr.add_argument("--writer-num-blocks", type=int, default=100)
     wr.add_argument(
-        "--writer-output-dir", type=Path, default=Path("/tmp/bench_writers_out")
+        "--writer-num-blocks",
+        type=int,
+        default=100,
+        help="Writer ring-buffer capacity / HDF5 flush batch size (at least 2)",
+    )
+    wr.add_argument(
+        "--writer-output-dir",
+        type=Path,
+        default=Path("/tmp/bench_writers_out"),
+        help="Directory for scratch HDF5 files written by bench_writers",
     )
 
     args = parser.parse_args()

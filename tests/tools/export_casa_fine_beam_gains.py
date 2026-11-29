@@ -15,7 +15,6 @@ import json
 from pathlib import Path
 
 import numpy as np
-from casacore.tables import table
 from coarse_pfb_deripple import load_deripple, validate_calibration_capture
 
 
@@ -25,6 +24,8 @@ def casa_to_voltage_gains(casa_gains: np.ndarray) -> np.ndarray:
 
 
 def read_table(path: Path, parameter: str) -> dict[str, np.ndarray]:
+    from casacore.tables import table
+
     with table(str(path), ack=False) as tab:
         return {
             parameter: tab.getcol(parameter),
@@ -35,6 +36,8 @@ def read_table(path: Path, parameter: str) -> dict[str, np.ndarray]:
 
 
 def spectral_frequencies(path: Path) -> np.ndarray:
+    from casacore.tables import table
+
     with table(str(path / "SPECTRAL_WINDOW"), ack=False) as tab:
         return np.asarray(tab.getcol("CHAN_FREQ")[0], dtype=float)
 
@@ -113,7 +116,7 @@ def main() -> None:
     parser.add_argument(
         "--calibration-visibilities",
         type=Path,
-        help="Starspin HDF5 used for this CASA solution; required with "
+        help="starspin HDF5 used for this CASA solution; required with "
         "--deripple-config to verify its embedded run audit",
     )
     args = parser.parse_args()

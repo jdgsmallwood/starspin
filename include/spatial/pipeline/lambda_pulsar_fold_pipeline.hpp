@@ -128,8 +128,8 @@ private:
       T::NR_PADDED_RECEIVERS * (T::NR_PADDED_RECEIVERS + 1) / 2;
   static constexpr int NR_UNPADDED_BASELINES =
       T::NR_RECEIVERS * (T::NR_RECEIVERS + 1) / 2;
-  // cuSOLVER batch size: one (NR_RECEIVERS × NR_RECEIVERS) matrix per
-  // channel × pol × pol, matching LambdaGPUPipeline exactly.
+  // cuSOLVER batch size: one (NR_RECEIVERS x NR_RECEIVERS) matrix per
+  // (channel, polarization).
   static constexpr int CUSOLVER_BATCH_SIZE =
       T::NR_CHANNELS * T::NR_POLARIZATIONS;
 
@@ -152,8 +152,8 @@ private:
       std::complex<float>[T::NR_CHANNELS][NR_UNPADDED_BASELINES]
                          [T::NR_POLARIZATIONS];
 
-  // Full NR_RECEIVERS × NR_RECEIVERS matrices (one per channel × pol × pol),
-  // laid out as a flat batch for cuSOLVER / cuBLAS.
+  // Full NR_RECEIVERS x NR_RECEIVERS matrices (one per channel and
+  // polarization), laid out as a flat batch for cuSOLVER and cuBLAS.
   // Shape: [CUSOLVER_BATCH_SIZE][NR_RECEIVERS][NR_RECEIVERS]
   using DecompositionVisibilities =
       std::complex<float>[T::NR_CHANNELS][T::NR_POLARIZATIONS][T::NR_RECEIVERS]
@@ -384,7 +384,6 @@ private:
   cusolverEigMode_t cusolver_jobz = CUSOLVER_EIG_MODE_VECTOR;
   cublasFillMode_t cusolver_uplo = CUBLAS_FILL_MODE_UPPER;
   tcc::Correlator correlator;
-  // We are converting it to fp16 so this should not be changable anymore.
 
   inline static const __half alpha = __float2half(1.0f);
 
@@ -392,11 +391,9 @@ private:
   int min_freq_channel;
 
   static constexpr float alpha_32 = 1.0f;
-  // gpu-filter uses a historical 256-channel voltage normalization. Strong
-  // but valid packet samples can therefore overflow its FP16 output even
-  // though unpacked samples fit in half. Leave headroom through the half
-  // buffers and restore physical scaling only in the float outputs. 1/64
-  // is exact in binary and in gpu-filter's six-decimal macro serialization.
+  // Scale down before gpu-filter so strong valid samples stay within FP16
+  // range, then restore physical scaling in float outputs. 1/64 is exact in
+  // binary and in gpu-filter's decimal macro serialization.
   static constexpr float pfb_voltage_scale =
       T::NR_FINE_CHANNELS > 1 ? 1.0f / 64.0f : 1.0f;
   static constexpr float beam_voltage_restore = 1.0f / pfb_voltage_scale;
@@ -499,11 +496,11 @@ private:
   char *obs_header;
 
   BeamWeights *h_weights;
-  // See the comment on this member in LambdaGPUPipeline (pipeline.hpp above)
-  // -- same helper, same inert-when-unsteered contract.
+  // Periodically refreshes b.weights for tracked beam targets (no-op when
+  // steering is disabled).
   BeamSteering<T> beam_steering_;
-  int *d_subpacket_delays;
-  typename T::AntennaGains *d_gains;
+  int *d_subpacket_delays = nullptr;
+  typename T::AntennaGains *d_gains = nullptr;
   int *d_stream_perm_recv = nullptr;
   int *d_stream_perm_pol = nullptr;
   std::unique_ptr<FineChannelizer<T>> channelizer_;
@@ -603,13 +600,9 @@ public:
       gpu_buffer_free[gpu_buffer_index] = false;
     }
     auto &b = buffers[gpu_buffer_index];
-    // Re-steer tracked beams if due -- inert no-op when steering is disabled
-    // (no --targets-filename). A due refresh enqueues the new weights onto
-    // *every* buffer's stream in this one call, so all buffers always run
-    // with identical weights. Must run here, before anything below reads
-    // b.weights, and only from this single-threaded pipeline_feeder context
-    // -- see the BeamSteering<T> comment block (pipeline.hpp above) for why
-    // that ordering is what makes this safe without extra synchronization.
+    // Refresh steered weights on every buffer stream when due (no-op when
+    // beam steering is disabled). Runs on the single feeder thread before any
+    // work below reads b.weights.
     beam_steering_.maybe_refresh_for_block(packet_data->start_seq_id,
                                            dummy_run);
 
@@ -622,7 +615,16 @@ public:
     const bool time_stages = T::NR_FINE_CHANNELS > 1 && !dummy_run &&
                              !async_dada_writer && dada_key != 0 &&
                              timing_env && timing_env[0] == '1';
-    cudaEvent_t stage_events[11]{};
+    struct StageEventGuard {
+      cudaEvent_t events[11]{};
+      ~StageEventGuard() {
+        for (auto &event : events) {
+          if (event)
+            cudaEventDestroy(event);
+        }
+      }
+    } stage_guard;
+    auto &stage_events = stage_guard.events;
     if (time_stages) {
       for (auto &event : stage_events)
         CUDA_CHECK(cudaEventCreate(&event));
@@ -777,7 +779,7 @@ public:
           (__half *)b.samples_consolidated_col_maj.get(), b.stream);
     }
 
-    if (RFI_MITIGATE) {
+    if constexpr (RFI_MITIGATE) {
       if constexpr (T::NR_FINE_CHANNELS == 1) {
         tensor_16.runPermutation(
             "alignedToPadding", alpha,
@@ -850,31 +852,17 @@ public:
           b.cusolver_info.get(), CUSOLVER_BATCH_SIZE));
 
       // ------------------------------------------------------------------
-      // 11. Form P_block = U U^H via batched cuBLAS cherk.
+      // 11. Form P_block = U U^H via per-element cuBLAS cublasGemmEx.
       //
-      //     After cuSOLVER, decomp_visibilities holds the full eigenvector
-      //     matrix V (NR_RECEIVERS × NR_RECEIVERS, column = eigenvector,
-      //     ascending order).  The signal subspace U consists of the last
-      //     NR_SIGNAL_EIGENVECTORS columns, i.e. the sub-matrix starting at
-      //     column offset (NR_RECEIVERS - NR_SIGNAL_EIGENVECTORS).
-      //
-      //     cuSOLVER stores column-major (Fortran order), so column j starts
-      //     at row-offset 0 and the pointer to column j is:
-      //       V_ptr + j * NR_RECEIVERS    (in cuComplex elements)
-      //
-      //     cherk computes:  C ← alpha * A * A^H + beta * C
-      //       A = U  (NR_RECEIVERS × NR_SIGNAL_EIGENVECTORS, col-major)
-      //       C = P  (NR_RECEIVERS × NR_RECEIVERS, col-major)
-      //
-      //     We call it once per batch element in a simple loop.  A batched
-      //     cherk variant is not available in cuBLAS; the loop is over
-      //     CUSOLVER_BATCH_SIZE elements and is negligible CPU overhead
-      //     compared with the GPU kernels.
+      //     After cuSOLVER, decomp_visibilities holds the eigenvector matrix V
+      //     (NR_RECEIVERS x NR_RECEIVERS, column-major, ascending eigenvalues).
+      //     The signal subspace U consists of the last K columns starting at
+      //     column offset (NR_RECEIVERS - K).
       // ------------------------------------------------------------------
       {
         constexpr int N = T::NR_RECEIVERS;
-        const cuComplex herk_alpha{1.0f, 0.0f};
-        const cuComplex herk_beta{0.0f, 0.0f}; // overwrite projection_block
+        const cuComplex gemm_alpha{1.0f, 0.0f};
+        const cuComplex gemm_beta{0.0f, 0.0f};
 
         auto *V_base =
             reinterpret_cast<cuComplex *>(b.decomp_visibilities.get());
@@ -884,23 +872,19 @@ public:
 
         for (int channel = 0; channel < T::NR_CHANNELS; ++channel) {
           const int K = NR_SIGNAL_EIGENVECTORS[min_freq_channel + channel];
-          const int col_offset = N - K; // first signal-subspace column
-          // Pointer to signal-subspace U = last K columns of V_batch.
+          const int col_offset = N - K;
           for (int batch = 0; batch < CUBLAS_BATCH_SIZE_PER_CHANNEL; batch++) {
-            // Pointer to the start of eigenvector matrix for this batch
-            // element.
             cuComplex *V_batch =
                 V_base +
                 (channel * CUBLAS_BATCH_SIZE_PER_CHANNEL + batch) * N * N;
             cuComplex *U = V_batch + col_offset * N;
-            // Pointer to output P for this batch element.
             cuComplex *P_batch =
                 P_base +
                 (channel * CUBLAS_BATCH_SIZE_PER_CHANNEL + batch) * N * N;
 
             CUBLAS_CHECK(cublasGemmEx(b.cublas_handle, CUBLAS_OP_N, CUBLAS_OP_C,
-                                      N, N, K, &herk_alpha, U, CUDA_C_32F, N, U,
-                                      CUDA_C_32F, N, &herk_beta, P_batch,
+                                      N, N, K, &gemm_alpha, U, CUDA_C_32F, N, U,
+                                      CUDA_C_32F, N, &gemm_beta, P_batch,
                                       CUDA_C_32F, N, CUBLAS_COMPUTE_32F,
                                       CUBLAS_GEMM_DEFAULT_TENSOR_OP));
           }
@@ -912,28 +896,15 @@ public:
                             T::NR_RECEIVERS,
                             T::NR_CHANNELS * T::NR_POLARIZATIONS, b.stream);
 
-      // conjugateMatrix((__half2 *)b.projection_matrix.get(),
-      //                 T::NR_RECEIVERS * T::NR_RECEIVERS * T::NR_CHANNELS *
-      //                     T::NR_POLARIZATIONS,
-      //                 b.stream);
+      // Refresh slot 0 (unmitigated beam weights) from b.weights so both
+      // beams share the current steering weights.
+      tensor_16.runPermutation(
+          "weightsToBeamMajor", alpha, (__half *)b.weights.get(),
+          (__half *)b.weights_rfi_mitigated.get(), b.stream);
 
-      {
-        size_t CUBLAS_STRIDE_A = T::NR_RECEIVERS * T::NR_RECEIVERS;
-        size_t CUBLAS_STRIDE_B = T::NR_RECEIVERS * T::NR_BEAMS;
-        size_t CUBLAS_STRIDE_C = T::NR_RECEIVERS * T::NR_BEAMS;
-
-        b.gemm_weight_projection_handle->Run(
-            (CUdeviceptr)b.weights.get(),
-            (CUdeviceptr)b.projection_matrix.get(),
-            (CUdeviceptr)b.weights_updated.get());
-      }
-
-      // weightsDebugLaunch((__half2 *)b.weights_updated.get(),
-      //                    T::NR_CHANNELS * T::NR_POLARIZATIONS *
-      //                    T::NR_RECEIVERS
-      //                    *
-      //                        T::NR_BEAMS,
-      //                    b.stream);
+      b.gemm_weight_projection_handle->Run(
+          (CUdeviceptr)b.weights.get(), (CUdeviceptr)b.projection_matrix.get(),
+          (CUdeviceptr)b.weights_updated.get());
 
       tensor_16.runPermutation("weightsToBeamMajor", alpha,
                                (__half *)b.weights_updated.get(),
@@ -941,18 +912,16 @@ public:
 
       void *dest_ptr =
           (char *)b.weights_rfi_mitigated.get() + sizeof(BeamWeights);
-      cudaMemcpyAsync(dest_ptr, b.weights_permuted.get(), sizeof(BeamWeights),
-                      cudaMemcpyDefault, b.stream);
+      CUDA_CHECK(cudaMemcpyAsync(dest_ptr, b.weights_permuted.get(),
+                                 sizeof(BeamWeights), cudaMemcpyDefault,
+                                 b.stream));
 
       tensor_16.runPermutation("weights2xBeamMajorToCCGLIB", alpha,
                                (__half *)b.weights_rfi_mitigated.get(),
                                (__half *)b.weights_beamformer.get(), b.stream);
     } else {
-      // Re-permute b.weights -> b.weights_permuted on every execute_pipeline
-      // call so that tracking updates written by maybe_refresh() (which lands
-      // in b.weights) are reflected in the GEMM.  Without this step, the GEMM
-      // always ran on the weights_permuted that was initialised once in the
-      // constructor, ignoring every steering update after that.
+      // Permute current beam weights (including any tracking refresh) into
+      // ccglib planar layout.
       tensor_16.runPermutation("weightsToBeamMajor", alpha,
                                (__half *)b.weights.get(),
                                (__half *)b.weights_permuted.get(), b.stream);
@@ -1044,45 +1013,47 @@ public:
         } else {
 
           uint64_t block_size = ipcbuf_get_bufsz((ipcbuf_t *)hdu->data_block);
-          // write 1 block worth of data block via the "block" method
+          // Write one block to the PSRDADA ring buffer.
           {
             uint64_t rfi_block_size = 0;
             uint64_t block_id;
             char *block = ipcio_open_block_write(hdu->data_block, &block_id);
             if (!block) {
               multilog(log, LOG_ERR, "ipcio_open_block_write failed\n");
-              std::cout << "open block write failed\n";
+              throw std::runtime_error(
+                  "pulsar DADA writer could not open a data block");
             }
 
-            // control how much gets written using the block_size.
-            // can toggle polarization from outer to inner dimensions
-            // in order to control how many polarizations get written out.
-            cudaMemcpyAsync(block,
-                            (char *)dada_beam_outputs_[gpu_buffer_index].get(),
-                            block_size, cudaMemcpyDefault, b.stream);
+            CUDA_CHECK(cudaMemcpyAsync(
+                block, (char *)dada_beam_outputs_[gpu_buffer_index].get(),
+                block_size, cudaMemcpyDefault, b.stream));
             if (time_stages)
               CUDA_CHECK(cudaEventRecord(stage_events[10], b.stream));
 
             if constexpr (RFI_MITIGATE) {
-
               rfi_block_size =
                   ipcbuf_get_bufsz((ipcbuf_t *)rfi_hdu->data_block);
               uint64_t rfi_block_id;
               char *rfi_block =
                   ipcio_open_block_write(rfi_hdu->data_block, &rfi_block_id);
               if (!rfi_block) {
-                multilog(log, LOG_ERR, "ipcio_open_block_write failed\n");
-                std::cout << "open block write failed\n";
+                multilog(log, LOG_ERR,
+                         "ipcio_open_block_write failed for RFI ring\n");
+                cudaStreamSynchronize(b.stream);
+                ipcio_close_block_write(hdu->data_block, block_size);
+                throw std::runtime_error(
+                    "pulsar DADA writer could not open an RFI data block");
               }
-              // This is a big hack it will only take the X pol right now.
-              cudaMemcpyAsync(
+              // Beam 1 (RFI-mitigated) immediately follows beam 0 in
+              // DadaBeamOutput because the beam axis is outermost.
+              CUDA_CHECK(cudaMemcpyAsync(
                   rfi_block,
                   (char *)dada_beam_outputs_[gpu_buffer_index].get() +
                       block_size,
-                  rfi_block_size, cudaMemcpyDefault, b.stream);
+                  rfi_block_size, cudaMemcpyDefault, b.stream));
             }
 
-            cudaDeviceSynchronize();
+            CUDA_CHECK(cudaStreamSynchronize(b.stream));
 
             if (time_stages) {
               static uint64_t timed_blocks = 0;
@@ -1109,8 +1080,6 @@ public:
                 for (float &total : stage_ms_total)
                   total = 0.0f;
               }
-              for (auto &event : stage_events)
-                CUDA_CHECK(cudaEventDestroy(event));
             }
 
             if (ipcio_close_block_write(hdu->data_block, block_size) < 0) {
@@ -1179,17 +1148,8 @@ public:
       deripple_response_id_ = deripple->response_id;
     }
 
-    const size_t NUM_TOTAL_BATCHES = num_beams * T::NR_CHANNELS *
-                                     T::NR_POLARIZATIONS *
-                                     T::NR_PACKETS_FOR_CORRELATION;
-
-    // set up PSRDADA ring buffer. A zero dada_key disables the PSRDADA sink
-    // entirely (no connect/lock, no header read, no block writes) -- the
-    // pipeline then computes beams into b.beam_output but never streams them
-    // out. Production always passes a real key (DADA_DEFAULT_BLOCK_KEY); the
-    // zero-key path exists so tests can drive the full GPU compute without a
-    // running ring buffer. Kept in lockstep with the same guard in
-    // execute_pipeline's output block and in the destructor.
+    // Set up PSRDADA ring buffer(s). A zero dada_key disables the PSRDADA sink
+    // so tests can run the full GPU compute without a ring buffer.
     log = nullptr;
     hdu = nullptr;
     rfi_hdu = nullptr;
@@ -1199,8 +1159,11 @@ public:
       multilog_add(log, stderr);
       hdu = dada_hdu_create(log);
       dada_hdu_set_key(hdu, dada_key);
-      // connect to HDU
       if (dada_hdu_connect(hdu) < 0) {
+        dada_hdu_destroy(hdu);
+        hdu = nullptr;
+        multilog_close(log);
+        log = nullptr;
         throw std::runtime_error("could not connect to PSRDADA HDU");
       }
 
@@ -1210,20 +1173,27 @@ public:
           sizeof(DadaBeamOutput) / (RFI_MITIGATE ? 2 : 1);
       if (configured_block_size != required_block_size) {
         dada_hdu_disconnect(hdu);
+        dada_hdu_destroy(hdu);
+        hdu = nullptr;
+        multilog_close(log);
+        log = nullptr;
         throw std::runtime_error(
             "PSRDADA data block size mismatch: ring has " +
             std::to_string(configured_block_size) +
-            " bytes, pulsar-fold "
-            "requires exactly " +
+            " bytes, pulsar-fold requires exactly " +
             std::to_string(required_block_size) +
-            " bytes. Recreate only this ring with the required block size.");
+            " bytes. Recreate the ring with the required block size.");
       }
       std::cout << "[PulsarFoldPipeline] PSRDADA block size validated: "
                 << configured_block_size << " bytes\n";
 
-      // lock as writer on the HDU
       if (dada_hdu_lock_write(hdu) < 0) {
-        multilog(log, LOG_ERR, "could not lock write on HDU\n");
+        dada_hdu_disconnect(hdu);
+        dada_hdu_destroy(hdu);
+        hdu = nullptr;
+        multilog_close(log);
+        log = nullptr;
+        throw std::runtime_error("could not lock write on PSRDADA HDU");
       }
 
       if constexpr (RFI_MITIGATE) {
@@ -1231,12 +1201,28 @@ public:
         dada_hdu_set_key(rfi_hdu, rfi_dada_key);
 
         if (dada_hdu_connect(rfi_hdu) < 0) {
-          multilog(log, LOG_ERR, "could not connect to RFI HDU\n");
+          dada_hdu_destroy(rfi_hdu);
+          rfi_hdu = nullptr;
+          dada_hdu_unlock_write(hdu);
+          dada_hdu_disconnect(hdu);
+          dada_hdu_destroy(hdu);
+          hdu = nullptr;
+          multilog_close(log);
+          log = nullptr;
+          throw std::runtime_error("could not connect to RFI PSRDADA HDU");
         }
 
-        // lock as writer on the HDU
         if (dada_hdu_lock_write(rfi_hdu) < 0) {
-          multilog(log, LOG_ERR, "could not lock write on RFI HDU\n");
+          dada_hdu_disconnect(rfi_hdu);
+          dada_hdu_destroy(rfi_hdu);
+          rfi_hdu = nullptr;
+          dada_hdu_unlock_write(hdu);
+          dada_hdu_disconnect(hdu);
+          dada_hdu_destroy(hdu);
+          hdu = nullptr;
+          multilog_close(log);
+          log = nullptr;
+          throw std::runtime_error("could not lock write on RFI PSRDADA HDU");
         }
       }
 
@@ -1246,15 +1232,24 @@ public:
                    DADA_DEFAULT_HEADER_SIZE) < 0) {
         free(obs_header);
         obs_header = nullptr;
+        if (rfi_hdu) {
+          dada_hdu_unlock_write(rfi_hdu);
+          dada_hdu_disconnect(rfi_hdu);
+          dada_hdu_destroy(rfi_hdu);
+          rfi_hdu = nullptr;
+        }
         dada_hdu_unlock_write(hdu);
         dada_hdu_disconnect(hdu);
+        dada_hdu_destroy(hdu);
+        hdu = nullptr;
+        multilog_close(log);
+        log = nullptr;
         throw std::runtime_error("could not read PSRDADA ASCII header from " +
                                  header_filename);
       }
 
       // Overwrite UTC_START with the current wall-clock UTC so DSPSR folds
-      // at the correct pulsar phase. The header file contains a placeholder
-      // that is only valid for the exact instant it was written.
+      // at the correct pulsar phase.
       {
         time_t now = time(nullptr);
         struct tm utc_tm {};
@@ -1274,11 +1269,8 @@ public:
                                        deripple_response_id_.c_str()) < 0)
         throw std::runtime_error("Could not set DRIPRID in PSRDADA header");
 
-      // Publish metadata before the expensive channelizer/JIT warmup below.
-      // DSPSR cannot build its coherent-dedispersion plan until it sees this
-      // header (about 50 seconds for 1080 channels on this host). Publishing
-      // on the first live data block instead filled the 64-block ring after
-      // only 1.12 seconds and stalled capture while DSPSR was still preparing.
+      // Publish PSRDADA metadata before GPU warmup so downstream consumers
+      // such as DSPSR can build their processing plans while kernels compile.
       const uint64_t header_size = ipcbuf_get_bufsz(hdu->header_block);
       if (header_size != DADA_DEFAULT_HEADER_SIZE)
         throw std::runtime_error(
@@ -1403,28 +1395,26 @@ public:
       buffers.emplace_back(cu_device);
       dada_beam_outputs_.push_back(make_device_ptr<DadaBeamOutput>());
 
-      // Finalize cuFFT plan for this buffer
       auto &b = buffers.back();
 
-      cudaMemcpyAsync(b.weights.get(), h_weights, sizeof(BeamWeights),
-                      cudaMemcpyDefault, b.stream);
+      CUDA_CHECK(cudaMemcpyAsync(b.weights.get(), h_weights,
+                                 sizeof(BeamWeights), cudaMemcpyDefault,
+                                 b.stream));
       tensor_16.runPermutation("weightsToBeamMajor", alpha,
                                (__half *)b.weights.get(),
                                (__half *)b.weights_permuted.get(), b.stream);
       if constexpr (RFI_MITIGATE) {
-        cudaMemcpyAsync(b.weights_rfi_mitigated.get(), b.weights_permuted.get(),
-                        sizeof(BeamWeights), cudaMemcpyDefault, b.stream);
+        CUDA_CHECK(cudaMemcpyAsync(
+            b.weights_rfi_mitigated.get(), b.weights_permuted.get(),
+            sizeof(BeamWeights), cudaMemcpyDefault, b.stream));
       }
-      // Registered before the warmup run below, so the first (always-overdue)
-      // maybe_refresh() steers every buffer in one shot.
+      // Register before warmup so the first refresh steers every buffer.
       beam_steering_.register_buffer(b.weights.get(), b.stream);
     }
     last_frame_processed = 0;
     current_buffer = 0;
-    cudaDeviceSynchronize();
-    // warm up the pipeline.
-    // This will JIT the template kernels to avoid having a long startup time
-    // Because everything is zeroed it should have negligible effect on output.
+    CUDA_CHECK(cudaDeviceSynchronize());
+    // Warm up the pipeline to JIT-compile kernels before live packets arrive.
     typename T::PacketFinalDataType warmup_packet;
     std::memset(warmup_packet.samples, 0,
                 warmup_packet.get_samples_elements_size());
@@ -1432,7 +1422,7 @@ public:
                 warmup_packet.get_scales_element_size());
     std::memset(warmup_packet.arrivals, 0, warmup_packet.get_arrivals_size());
     execute_pipeline(&warmup_packet, true);
-    cudaDeviceSynchronize();
+    CUDA_CHECK(cudaDeviceSynchronize());
     if (async_dada_writer) {
       gpu_buffer_free.assign(num_buffers, true);
       dada_compute_done.resize(num_buffers, nullptr);
@@ -1442,7 +1432,7 @@ public:
           cudaStreamCreateWithFlags(&dada_copy_stream, cudaStreamNonBlocking));
       dada_writer_thread = std::thread([this] { run_dada_writer(); });
     }
-  };
+  }
 
   ~LambdaPulsarFoldPipeline() {
     if (async_dada_writer) {
@@ -1466,14 +1456,18 @@ public:
       buffer_reclaimer_thread.join();
     for (auto &b : buffers) {
       if (b.stream)
-        CUDA_CHECK(cudaStreamSynchronize(b.stream));
+        cudaStreamSynchronize(b.stream);
       if (b.host_stream)
-        CUDA_CHECK(cudaStreamSynchronize(b.host_stream));
+        cudaStreamSynchronize(b.host_stream);
     }
     for (auto event : host_buffer_copy_done) {
       if (event)
-        CUDA_CHECK(cudaEventDestroy(event));
+        cudaEventDestroy(event);
     }
+    if (d_subpacket_delays)
+      cudaFree(d_subpacket_delays);
+    if (d_gains)
+      cudaFree(d_gains);
     if (d_stream_perm_recv)
       cudaFree(d_stream_perm_recv);
     if (d_stream_perm_pol)
@@ -1482,38 +1476,38 @@ public:
       free(obs_header);
       obs_header = nullptr;
     }
-    // Mirror the constructor: nothing to tear down when the PSRDADA sink was
-    // disabled (dada_key == 0), and hdu/log are left null in that case.
     if (dada_key == 0)
       return;
 
-    // Signal end-of-data on the data block before releasing the write lock.
-    // Without this, DSPSR's reader loop blocks indefinitely on the next
-    // ipcio_open_block_read() call -- it sees a broken writer connection
-    // rather than a clean observation end, and does not finalize the folded
-    // profile.
-    if (ipcbuf_enable_eod((ipcbuf_t *)hdu->data_block) < 0)
-      multilog(log, LOG_ERR, "ipcbuf_enable_eod failed on data block\n");
-
-    if (dada_hdu_unlock_write(hdu) < 0) {
-      multilog(log, LOG_ERR, "dada_hdu_unlock_write failed\n");
+    // Signal end-of-data before releasing the write lock so downstream readers
+    // finalize cleanly.
+    if (hdu) {
+      if (ipcbuf_enable_eod((ipcbuf_t *)hdu->data_block) < 0)
+        multilog(log, LOG_ERR, "ipcbuf_enable_eod failed on data block\n");
+      if (dada_hdu_unlock_write(hdu) < 0)
+        multilog(log, LOG_ERR, "dada_hdu_unlock_write failed\n");
+      if (dada_hdu_disconnect(hdu) < 0)
+        multilog(log, LOG_ERR, "could not disconnect from hdu\n");
+      dada_hdu_destroy(hdu);
+      hdu = nullptr;
     }
 
-    // disconnect from HDU
-    if (dada_hdu_disconnect(hdu) < 0)
-      multilog(log, LOG_ERR, "could not disconnect from hdu\n");
-
     if constexpr (RFI_MITIGATE) {
-      if (ipcbuf_enable_eod((ipcbuf_t *)rfi_hdu->data_block) < 0)
-        multilog(log, LOG_ERR, "ipcbuf_enable_eod failed on rfi data block\n");
-
-      if (dada_hdu_unlock_write(rfi_hdu) < 0) {
-        multilog(log, LOG_ERR, "dada_hdu_unlock_write failed\n");
+      if (rfi_hdu) {
+        if (ipcbuf_enable_eod((ipcbuf_t *)rfi_hdu->data_block) < 0)
+          multilog(log, LOG_ERR,
+                   "ipcbuf_enable_eod failed on rfi data block\n");
+        if (dada_hdu_unlock_write(rfi_hdu) < 0)
+          multilog(log, LOG_ERR, "dada_hdu_unlock_write failed\n");
+        if (dada_hdu_disconnect(rfi_hdu) < 0)
+          multilog(log, LOG_ERR, "could not disconnect from rfi hdu\n");
+        dada_hdu_destroy(rfi_hdu);
+        rfi_hdu = nullptr;
       }
-
-      // disconnect from HDU
-      if (dada_hdu_disconnect(rfi_hdu) < 0)
-        multilog(log, LOG_ERR, "could not disconnect from rfi hdu\n");
+    }
+    if (log) {
+      multilog_close(log);
+      log = nullptr;
     }
   }
 
@@ -1535,7 +1529,7 @@ public:
     }
   }
 
-  virtual void set_subpacket_delays(int *delays_subpacket) {
+  void set_subpacket_delays(int *delays_subpacket) override {
     subpacket_delays_ = delays_subpacket;
     CUDA_CHECK(cudaMemcpy(d_subpacket_delays, subpacket_delays_,
                           sizeof(int) * T::NR_FPGA_SOURCES, cudaMemcpyDefault));

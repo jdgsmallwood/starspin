@@ -14,7 +14,9 @@ std::string spatial_mathdx_include_dir() {
     throw std::runtime_error("Cannot locate the installed MathDx helper");
   }
   return (std::filesystem::canonical(info.dli_fname).parent_path() / ".." /
-          "include").lexically_normal().string();
+          "include")
+      .lexically_normal()
+      .string();
 }
 
 } // namespace

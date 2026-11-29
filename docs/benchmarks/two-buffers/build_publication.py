@@ -68,7 +68,12 @@ for m, p, label in configs:
     summary.append(s)
 csvout("throughput.csv", summary)
 headers = ["Configuration", "Eager GB/s [min, max]", "Graphs GB/s [min, max]", "Change"]
-fmt = lambda s, e: f"{s[e+'_median']:.3f} [{s[e+'_min']:.3f}, {s[e+'_max']:.3f}]"
+
+
+def fmt(s, e):
+    return f"{s[e + '_median']:.3f} [{s[e + '_min']:.3f}, {s[e + '_max']:.3f}]"
+
+
 data = [
     [
         s["configuration"],

@@ -84,26 +84,22 @@ private:
   //
   // a = unpadded baselines
   // b = block
-  // c = channel (widened, post-channelization T::NR_CHANNELS)
-  // C = NR_FPGA_CHANNELS, used only by
-  // modePacket/modePacketPadding/modePacketPreAlign (all
-  //     pre-channelization -- see LambdaGPUPipeline's identical convention)
+  // c = channel (processing channel count T::NR_CHANNELS)
+  // C = coarse FPGA channels (T::NR_FPGA_CHANNELS)
   // d = padded receivers
   // f = fpga
-  // g = packets for correlation + 2 (pre-alignment padding, dropped by
-  // apply_delays_launch) l = baseline (padded) n = receivers per packet o =
-  // packets for correlation p = polarization q = second polarization r =
-  // receiver s = time consolidated (block × time) t = times per block u = time
-  // steps per packet z = complex (real, imaginary)
+  // g = packets for correlation + 2 (leading/trailing guard packets)
+  // l = baseline (padded)
+  // n = receivers per packet
+  // o = packets for correlation
+  // p = polarization
+  // q = second polarization
+  // r = receiver
+  // s = time consolidated (block x time)
+  // t = times per block
+  // u = time steps per packet
+  // z = complex (real, imaginary)
   // -------------------------------------------------------------------------
-  inline static const std::vector<int> modePacket{'C', 'o', 'f', 'u',
-                                                  'n', 'p', 'z'};
-  inline static const std::vector<int> modePacketPadding{'f', 'n', 'C', 'o',
-                                                         'u', 'p', 'z'};
-  inline static const std::vector<int> modePacketPadded{'d', 'c', 'b',
-                                                        't', 'p', 'z'};
-  inline static const std::vector<int> modeCorrelatorInput{'c', 'b', 'd',
-                                                           'p', 't', 'z'};
   inline static const std::vector<int> modeVisCorr{'c', 'l', 'p', 'q', 'z'};
   inline static const std::vector<int> modeVisCorrBaseline{'l', 'c', 'p', 'q',
                                                            'z'};
@@ -112,15 +108,6 @@ private:
   inline static const std::vector<int> modeVisCorrTrimmed{'c', 'a', 'p', 'q',
                                                           'z'};
   inline static const std::vector<int> modeVisDecomp{'c', 'p', 'q', 'a', 'z'};
-  // Only actually invoked when T::NR_FINE_CHANNELS > 1 -- bridges
-  // d_samples_half into the layout
-  // apply_delays_launch/reorder_streams_launch/reorder_to_filter_input expect
-  // (same pattern LambdaGPUPipeline uses ahead of channelization). Uses 'g'
-  // (the +2-padded packet count) unlike the existing modePacket above (which
-  // uses 'o', unpadded, for the old packetToPadding path) -- registered as its
-  // own "packetPreAlignSrc" tensor below rather than reusing "packet", since
-  // apply_delays_launch genuinely reads across packet boundaries and needs the
-  // padding rows.
   inline static const std::vector<int> modePacketForPreAlign{'C', 'g', 'f', 'u',
                                                              'n', 'p', 'z'};
   inline static const std::vector<int> modePacketPreAlign{'f', 'g', 'u', 'C',
@@ -147,22 +134,16 @@ private:
   };
 
   // -------------------------------------------------------------------------
-  // Per-buffer resources (RAII, move-only)
+  // Per-buffer resources (RAII, non-copyable, non-movable)
   // -------------------------------------------------------------------------
   struct PipelineResources {
     cudaStream_t stream = nullptr;
     cudaStream_t host_stream = nullptr;
 
-    // Raw samples
+    // Raw samples and delay/alignment buffers
     DevicePtr<typename T::InputPacketSamplesType> samples_entry;
     DevicePtr<typename T::PacketScalesType> scales;
     DevicePtr<typename T::HalfPacketSamplesType> samples_half;
-    DevicePtr<typename T::HalfPacketSamplesType> samples_padding;
-    DevicePtr<typename T::PaddedPacketSamplesType> samples_padded;
-
-    // Fine-channelization path (only used when T::NR_FINE_CHANNELS > 1;
-    // allocated unconditionally for simplicity, matching LambdaGPUPipeline's
-    // PipelineResources).
     DevicePtr<typename T::HalfPacketSamplesType> samples_pre_align;
     DevicePtr<typename T::HalfPacketAlignedSamplesType> samples_aligned,
         samples_reordered;
@@ -209,9 +190,6 @@ private:
         : samples_entry(make_device_ptr<typename T::InputPacketSamplesType>()),
           scales(make_device_ptr<typename T::PacketScalesType>()),
           samples_half(make_device_ptr<typename T::HalfPacketSamplesType>()),
-          samples_padding(make_device_ptr<typename T::HalfPacketSamplesType>()),
-          samples_padded(
-              make_device_ptr<typename T::PaddedPacketSamplesType>()),
           samples_pre_align(
               make_device_ptr<typename T::HalfPacketSamplesType>()),
           samples_aligned(
@@ -235,6 +213,12 @@ private:
       CUDA_CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
       CUDA_CHECK(
           cudaStreamCreateWithFlags(&host_stream, cudaStreamNonBlocking));
+      // Zero padding rows in correlator_input and lower triangle in
+      // projection_block once at construction.
+      CUDA_CHECK(
+          cudaMemset(correlator_input.get(), 0, sizeof(CorrelatorInput)));
+      CUDA_CHECK(cudaMemset(projection_block.get(), 0,
+                            sizeof(DecompositionVisibilities)));
 
       // cuSOLVER
       CUSOLVER_CHECK(cusolverDnCreate(&cusolver_handle));
@@ -271,7 +255,7 @@ private:
         cublasDestroy(cublas_handle);
     }
 
-    // Move-only
+    // Non-copyable and non-movable (stream/handle ownership stays pinned).
     PipelineResources(PipelineResources &&) = delete;
     PipelineResources &operator=(PipelineResources &&) = delete;
 
@@ -299,9 +283,8 @@ private:
   // eigenvectors, which are then transferred to the Output landing pointer.
   DecompositionVisibilities *d_projection_averaged = nullptr;
 
-  // Scratch eigenvalue buffer for the final cuSOLVER call — allocated once
-  // since dump_projection is serialised by cudaDeviceSynchronize.
-  // These eigenvalues are NOT exported; only the eigenvectors are.
+  // Eigenvalue buffer for the final cuSOLVER call; exported alongside the
+  // averaged projection eigenvectors via submit_eigen_output().
   Eigenvalues *d_projection_eigenvalues_scratch = nullptr;
 
   std::atomic<int> num_runs_integrated{0};
@@ -342,18 +325,17 @@ public:
         b.samples_entry.get(), b.scales.get(), d_gains, b.samples_half.get(),
         dummy_run);
 
+    tensor_16.runPermutation("packetToPreAlign", alpha_16,
+                             (__half *)b.samples_half.get(),
+                             (__half *)b.samples_pre_align.get(), b.stream);
+
+    apply_delays_launch(
+        (__half *)b.samples_pre_align.get(), (__half *)b.samples_aligned.get(),
+        d_subpacket_delays, T::NR_RECEIVERS_PER_PACKET, T::NR_FPGA_SOURCES,
+        T::NR_PACKETS_FOR_CORRELATION, T::NR_POLARIZATIONS, T::NR_FPGA_CHANNELS,
+        T::NR_TIME_STEPS_PER_PACKET, b.stream);
+
     if constexpr (T::NR_FINE_CHANNELS > 1) {
-      tensor_16.runPermutation("packetToPreAlign", alpha_16,
-                               (__half *)b.samples_half.get(),
-                               (__half *)b.samples_pre_align.get(), b.stream);
-
-      apply_delays_launch((__half *)b.samples_pre_align.get(),
-                          (__half *)b.samples_aligned.get(), d_subpacket_delays,
-                          T::NR_RECEIVERS_PER_PACKET, T::NR_FPGA_SOURCES,
-                          T::NR_PACKETS_FOR_CORRELATION, T::NR_POLARIZATIONS,
-                          T::NR_FPGA_CHANNELS, T::NR_TIME_STEPS_PER_PACKET,
-                          b.stream);
-
       reorder_streams_launch<T::NR_FPGA_SOURCES, T::NR_PACKETS_FOR_CORRELATION,
                              T::NR_TIME_STEPS_PER_PACKET, T::NR_FPGA_CHANNELS,
                              T::NR_RECEIVERS_PER_PACKET, T::NR_POLARIZATIONS>(
@@ -380,27 +362,13 @@ public:
                               (__half *)b.correlator_input.get(), b.stream,
                               channelizer_->deripple_gains());
     } else {
-      tensor_16.runPermutation(
-          "packetToPadding", alpha_16,
-          reinterpret_cast<__half *>(b.samples_half.get()),
-          reinterpret_cast<__half *>(b.samples_padding.get()), b.stream);
-
-      CUDA_CHECK(cudaMemcpyAsync(b.samples_padded.get(),
-                                 b.samples_padding.get(),
-                                 sizeof(typename T::HalfPacketSamplesType),
-                                 cudaMemcpyDefault, b.stream));
-      CUDA_CHECK(
-          cudaMemsetAsync(reinterpret_cast<char *>(b.samples_padded.get()) +
-                              sizeof(typename T::HalfPacketSamplesType),
-                          0,
-                          sizeof(typename T::PaddedPacketSamplesType) -
-                              sizeof(typename T::HalfPacketSamplesType),
-                          b.stream));
-
-      tensor_16.runPermutation(
-          "paddedToCorrInput", alpha_16,
-          reinterpret_cast<__half *>(b.samples_padded.get()),
-          reinterpret_cast<__half *>(b.correlator_input.get()), b.stream);
+      aligned_to_corr_input<T::NR_FPGA_CHANNELS, T::NR_POLARIZATIONS,
+                            T::NR_RECEIVERS, T::NR_RECEIVERS_PER_PACKET,
+                            T::NR_TIME_STEPS_PER_PACKET,
+                            T::NR_PACKETS_FOR_CORRELATION,
+                            T::NR_PADDED_RECEIVERS, NR_TIMES_PER_BLOCK>(
+          (__half *)b.samples_aligned.get(), (__half *)b.correlator_input.get(),
+          b.stream);
     }
 
     correlator.launchAsync(
@@ -423,16 +391,20 @@ public:
         reinterpret_cast<float *>(b.visibilities_trimmed.get()), b.stream);
 
     // ------------------------------------------------------------------
-    // 9. Expand triangular baselines → full NR_RECEIVERS × NR_RECEIVERS
-    //    Hermitian matrices (one per channel × pol × pol).
+    // 9. Expand triangular baselines -> full NR_RECEIVERS x NR_RECEIVERS
+    //    Hermitian matrices (one per channel x pol x pol).
+    //    Reuse visibilities_trimmed_baseline as the packed-decomp staging
+    //    buffer so unpack_triangular_baseline_batch_launch never aliases
+    //    source and destination.
     // ------------------------------------------------------------------
     tensor_32.runPermutation(
         "visCorrToDecomp", alpha_32,
         reinterpret_cast<float *>(b.visibilities_trimmed.get()),
-        reinterpret_cast<float *>(b.decomp_visibilities.get()), b.stream);
+        reinterpret_cast<float *>(b.visibilities_trimmed_baseline.get()),
+        b.stream);
 
     unpack_triangular_baseline_batch_launch<cuComplex>(
-        reinterpret_cast<cuComplex *>(b.decomp_visibilities.get()),
+        reinterpret_cast<cuComplex *>(b.visibilities_trimmed_baseline.get()),
         reinterpret_cast<cuComplex *>(b.decomp_visibilities.get()),
         T::NR_RECEIVERS, CUSOLVER_BATCH_SIZE, T::NR_CHANNELS, b.stream);
 
@@ -541,9 +513,7 @@ public:
               << " NR_SIGNAL_EIGENVECTORS=" << NR_SIGNAL_EIGENVECTORS
               << " NR_RUNS_TO_AVERAGE=" << NR_RUNS_TO_AVERAGE << std::endl;
 
-    // Allocate shared accumulator, averaged-projection, and scratch eigenvalue
-    // buffers.  The eigenvalue scratch is needed by the final cuSOLVER call
-    // but is NOT exported — only eigenvectors are transferred to the Output.
+    // Allocate shared accumulator, averaged-projection, and eigenvalue buffers.
     CUDA_CHECK(cudaMalloc(reinterpret_cast<void **>(&d_projection_accumulator),
                           sizeof(DecompositionVisibilities)));
     CUDA_CHECK(cudaMalloc(reinterpret_cast<void **>(&d_projection_averaged),
@@ -562,11 +532,12 @@ public:
     CUDA_CHECK(cudaMemcpy(d_gains, default_gains.data(),
                           sizeof(typename T::AntennaGains), cudaMemcpyDefault));
 
+    CUDA_CHECK(cudaMalloc((void **)&d_subpacket_delays,
+                          sizeof(int) * T::NR_FPGA_SOURCES));
+    CUDA_CHECK(
+        cudaMemset(d_subpacket_delays, 0, sizeof(int) * T::NR_FPGA_SOURCES));
+
     if constexpr (T::NR_FINE_CHANNELS > 1) {
-      CUDA_CHECK(cudaMalloc((void **)&d_subpacket_delays,
-                            sizeof(int) * T::NR_FPGA_SOURCES));
-      CUDA_CHECK(
-          cudaMemset(d_subpacket_delays, 0, sizeof(int) * T::NR_FPGA_SOURCES));
       {
         constexpr int NR_RECVS =
             T::NR_FPGA_SOURCES * T::NR_RECEIVERS_PER_PACKET;
@@ -603,10 +574,6 @@ public:
     cudaDeviceSynchronize();
 
     // Tensor descriptors
-    tensor_16.addTensor(modePacket, "packet");
-    tensor_16.addTensor(modePacketPadding, "packet_padding");
-    tensor_16.addTensor(modePacketPadded, "packet_padded");
-    tensor_16.addTensor(modeCorrelatorInput, "corr_input");
     tensor_16.addTensor(modePacketForPreAlign, "packetPreAlignSrc");
     tensor_16.addTensor(modePacketPreAlign, "prealign");
 
@@ -617,10 +584,6 @@ public:
     tensor_32.addTensor(modeVisDecomp, "visDecomp");
 
     // Permutation descriptors
-    tensor_16.addPermutation("packet", "packet_padding",
-                             CUTENSOR_COMPUTE_DESC_16F, "packetToPadding");
-    tensor_16.addPermutation("packet_padded", "corr_input",
-                             CUTENSOR_COMPUTE_DESC_16F, "paddedToCorrInput");
     tensor_16.addPermutation("packetPreAlignSrc", "prealign",
                              CUTENSOR_COMPUTE_DESC_16F, "packetToPreAlign");
 
@@ -642,8 +605,9 @@ public:
     execute_pipeline(&warmup_packet, /*dummy_run=*/true);
     cudaDeviceSynchronize();
 
-    // Reset accumulator after warm-up (dummy run may have polluted it with
-    // zeros, but be explicit for correctness).
+    // Clear the projection accumulator populated by the warmup run (rank-K
+    // projection of the zero matrix is non-zero from cuSOLVER's orthonormal
+    // basis).
     CUDA_CHECK(cudaMemset(d_projection_accumulator, 0,
                           sizeof(DecompositionVisibilities)));
     num_runs_integrated.store(0);
@@ -689,16 +653,14 @@ private:
                                cudaMemcpyDefault, b0.stream));
 
     // Divide each element by 'runs' (scale factor = 1/runs).
-    // scale_visibilities is assumed to exist alongside accumulate_visibilities.
     scale_visibilities(reinterpret_cast<float *>(d_projection_averaged),
                        2 * CUSOLVER_BATCH_SIZE * T::NR_RECEIVERS *
                            T::NR_RECEIVERS,
                        1.0f / static_cast<float>(runs), b0.stream);
 
-    // Eigen-decompose the averaged projection matrix.
-    // cuSOLVER writes eigenvectors in-place (ascending eigenvalue order).
-    // Eigenvalues land in d_projection_eigenvalues_scratch — they are NOT
-    // exported.
+    // Eigen-decompose the averaged projection matrix. cuSOLVER writes
+    // eigenvectors in-place (ascending eigenvalue order) and eigenvalues into
+    // d_projection_eigenvalues_scratch; both are exported below.
     CUSOLVER_CHECK(cusolverDnXsyevBatched(
         b0.cusolver_handle, b0.cusolver_params, cusolver_jobz, cusolver_uplo,
         T::NR_RECEIVERS, CUDA_C_32F,

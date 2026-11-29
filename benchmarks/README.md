@@ -1,13 +1,11 @@
 # Benchmarks
 
-Native benchmark sources live in `native/`. Most targets are defined in
-`benchmarks/targets.cmake` to share application build settings; their executables are
-written to `build/apps/` and are not installed by `cmake --install`. The internal
-`benchmark_processor` harness is defined in `tests/CMakeLists.txt` and writes its
-executable to `build/tests/`.
+Native benchmark sources live in `native/` and are defined in
+`benchmarks/targets.cmake` to share application build flags. Built executables
+are written to `build/apps/` and are excluded from `cmake --install`.
 
-Use the [reviewer environment](../docs/reviewer-guide.md) and an explicit GPU
-architecture. For example, after configuring an RTX 4060 build:
+Use the [reviewer environment](../docs/reviewer-guide.md) with an explicit
+numeric CUDA architecture. For example, on an RTX 4060 (`sm_89`):
 
 ```bash
 cmake --build build --parallel 2 --target bench_weights_pipeline_40 bench_adaptive_beam_4_40
@@ -17,39 +15,36 @@ python3 benchmarks/adaptive_graphs.py \
   --blocks 32 --repeats 1 --dry-run
 ```
 
-Inspect the planned cases, then remove `--dry-run` to execute. Use a new result
-folder for each run. The graph runner interleaves eager/graph pairs, records
-configuration and logs, checks graph counts and byte/time accounting, and returns
-failure if any case fails. Short runs establish compatibility, not sustained
-production capacity. This GPU-only benchmark excludes packet parsing and output
-writing.
+Inspect the planned cases, then remove `--dry-run` to execute into a fresh
+result folder. `adaptive_graphs.py` interleaves eager and CUDA-graph trials,
+records configuration and logs, checks captured-graph counts and byte/time
+accounting, and exits nonzero if any case fails. This GPU-only benchmark
+excludes packet parsing and output writing.
 
-`adaptive_beam.py` runs synthetic full-application comparisons, including paired
-beam outputs. `run_benchmarks.py` runs component benchmarks. Use `--help` for case
-selection and build the named targets first. These runners use fixtures and
-references in `tests/tools/`; execute them from a complete source checkout.
+`adaptive_beam.py` runs synthetic full-application comparisons including paired
+complex-voltage writing. `run_benchmarks.py` runs component benchmarks
+(`bench_capture`, `bench_processor`, `bench_gpu`, `bench_writers`). Pass
+`--help` to inspect options and build the required targets first. Native
+`starspin` pipeline, H2D, `libibverbs`, and visibility-writer benchmarks
+(`bench_starspin_*`, `starspin_4_*_capture_only`) are also defined in
+`benchmarks/targets.cmake`.
 
-For performance measurements:
+For reproducible performance measurements:
 
-- Run one GPU workload at a time. Record source/dependency revisions, build options,
-  GPU/driver/toolkit versions, dimensions, buffers, and calibration/protection modes.
-- Use repeated interleaved trials with identical settings. Keep failed or
-  out-of-memory configurations visible; changing dimensions invalidates a pair.
-- Separate startup, JIT, graph instantiation, and warmup from steady-state timing.
-  Summed GPU durations are not wall time when work overlaps.
-- Report GPU-only, component, and full-application rates with their actual boundaries.
-  Tracing overhead must be measured before drawing performance conclusions.
-- Verify live FPGA boot state, matching delays and graph closure, and board channel
-  readbacks using [AGENTS.md](../AGENTS.md) before interpreting live results.
-  Consecutive captures reuse the verified state. Preserve this provenance with results.
-- Assess packet loss, numerical correctness, RFI suppression, and source retention
-  separately from throughput. Geometric or unity-gain protection does not establish
-  retention of the measured astronomical signal.
+- Run one GPU workload at a time and record source/dependency revisions, build
+  options, GPU/driver/CUDA versions, dimensions, buffer counts, and calibration
+  or protection modes.
+- Run repeated interleaved trials with identical settings, keeping failed or
+  out-of-memory configurations visible.
+- Separate startup, NVRTC JIT compilation, graph instantiation, and warmup from
+  steady-state timing; summed GPU kernel durations differ from wall time when
+  work overlaps across streams.
+- Report GPU-only, component, and full-application rates with their exact
+  measurement boundaries.
+- Assess packet loss, numerical correctness, RFI suppression, and source
+  retention separately from throughput.
 
-The [protected-beamforming design](../docs/adr/0001-coarse-and-fine-protected-beamforming.md)
-describes calibration and protection semantics. The fixed
-[two-buffer publication package](../docs/benchmarks/two-buffers/README.md) includes
-its own data and regeneration script. Generated benchmark/profiler outputs are
-local artifacts and remain ignored.
-
-Legacy plotting/profiling wrappers and machine-specific handoffs were archived.
+The [protected-beamforming ADR](../docs/adr/0001-coarse-and-fine-protected-beamforming.md)
+documents calibration and protection semantics. The
+[two-buffer benchmark package](../docs/benchmarks/two-buffers/README.md)
+contains archived trial data and its regeneration script.

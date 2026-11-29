@@ -1,15 +1,7 @@
-// Correlation-only observing app: ingest -> delay/reorder -> pre-correlation
-// fine channelization (optional) -> TCC correlation -> visibilities, with no
-// beamforming, no eigendecomposition/RFI mitigation, and no spectral (FFT)
-// output. See LambdaStarspinPipeline
+// Correlation-only visibility application: ingest, delay alignment, stream
+// reordering, optional fine channelization, TCC correlation, and HDF5 output.
+// See LambdaStarspinPipeline
 // (include/spatial/pipeline/lambda_starspin_pipeline.hpp).
-//
-// Modeled on research/get_projection_matrix.cu's lean structure (no
-// BeamSteering/timing-CSV machinery), adopting research/observe.cu's
-// visibilities-file setup (audit sidecar, HDF5VisibilitiesWriter). Capture
-// backend selection (kernel/ibverbs/ibverbs-gpudirect) is entirely generic via
-// make_packet_captures()/--capture-backend; arm_gpudirect_captures() wires up
-// the GPUDirect zero-copy path when built with libibverbs.
 #ifdef SPATIAL_STARSPIN_WORKER_THREADS
 #undef NR_OBSERVING_PACKET_WORKER_THREADS
 #define NR_OBSERVING_PACKET_WORKER_THREADS SPATIAL_STARSPIN_WORKER_THREADS
@@ -72,8 +64,7 @@ public:
 #endif
 
 int main(int argc, char *argv[]) {
-  std::cout << "Starting....\n";
-  argparse::ArgumentParser program("pipeline");
+  argparse::ArgumentParser program("starspin");
   bool monitoring = false;
   std::string monitor_host = "127.0.0.1", monitor_baselines = "sampled";
   std::string monitor_provenance, monitor_waterfall = "rx0_p0";
@@ -82,17 +73,21 @@ int main(int argc, char *argv[]) {
   program.add_argument("--monitor")
       .default_value(false)
       .implicit_value(true)
+      .help("Publish live monitor snapshots to Redis")
       .store_into(monitoring);
   program.add_argument("--monitor-host")
       .default_value(monitor_host)
+      .help("Redis host for monitor snapshots")
       .store_into(monitor_host);
   program.add_argument("--monitor-port")
       .default_value(monitor_port)
       .scan<'i', int>()
+      .help("Redis port for monitor snapshots")
       .store_into(monitor_port);
   program.add_argument("--monitor-interval")
       .default_value(monitor_interval)
       .scan<'g', double>()
+      .help("Seconds between monitor snapshot publications")
       .store_into(monitor_interval);
   program.add_argument("--monitor-baselines")
       .default_value(monitor_baselines)
@@ -110,10 +105,9 @@ int main(int argc, char *argv[]) {
       .store_into(monitor_provenance);
   CommonArgs args = parse_common_args(program, argc, argv, false);
 #ifdef SPATIAL_DECOUPLED_COMPLETION
-  if (!args.pcap_filename.empty() ||
-      args.capture_backend == "ibverbs-gpudirect")
-    throw std::runtime_error("decoupled completion requires live CPU-ring "
-                             "capture with one FPGA per NIC");
+  if (!args.pcap_filename.empty())
+    throw std::runtime_error(
+        "Decoupled completion requires live capture with one FPGA per NIC");
 #endif
 
   std::signal(SIGINT, signal_handler);
@@ -154,7 +148,7 @@ int main(int argc, char *argv[]) {
                    (num_lambda_fine_channels > 1 ? 1 : 0)>;
   static_assert(Config::NR_FINE_CHANNELS == 1 ||
                     Config::NR_EFFECTIVE_FINE_CHANNELS == 27,
-                "Channelized Starspin must keep unique raw fine bins 3..29");
+                "Channelized starspin must keep unique raw fine bins 3..29");
 
   if (args.fpga_id_vec.size() != nr_fpga_sources ||
       args.fpga_ids.size() != nr_fpga_sources) {
@@ -178,7 +172,7 @@ int main(int argc, char *argv[]) {
     constexpr size_t pols = Config::NR_POLARIZATIONS;
     if (!use_canonical || args.canonical_recv_perm.size() != total * pols)
       throw std::runtime_error(
-          "compact Starspin requires a complete canonical stream map");
+          "compact starspin requires a complete canonical stream map");
     for (size_t r = 0; r < total; ++r)
       for (size_t p = 0; p < pols; ++p) {
         const bool connected = args.canonical_recv_perm[r * pols + p] >= 0;
@@ -364,7 +358,7 @@ int main(int argc, char *argv[]) {
   auto capture = make_packet_captures(args);
   ObservingRun run(state, pipeline, output, capture, args);
   INFO_LOG("Ring buffer size: {} packets\n", starspin_packet_ring_slots);
-  std::cout << "Starting threads....\n";
+  std::cout << "Starting threads...\n";
   run.start();
 
   std::cout << "Setup completed. Ready to receive!" << std::endl;

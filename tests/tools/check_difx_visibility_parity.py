@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare a finite synthetic CODIF replay with DiFX 2.9.0 zerocorr.
 
-Without --binary, runs the CPU compatibility gate only, never a Starspin pass.
+Without --binary, runs the CPU compatibility gate only, never a starspin pass.
 Requires numpy and h5py. See docs/difx-validation.md for scope and scaling.
 """
 import argparse
@@ -293,7 +293,7 @@ def read_starspin(path, sample_count):
             or missing[row, 1] != (stop - start) // 64 * 8
         ):
             raise ValueError(
-                "Incomplete, overlapping, or out-of-range Starspin integration"
+                "Incomplete, overlapping, or out-of-range starspin integration"
             )
         previous_end = stop - 1
         intervals.append((start, stop))

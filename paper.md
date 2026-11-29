@@ -23,7 +23,7 @@ affiliations:
     index: 2
   - name: Fourier Space, Swinburne University, Hawthorn, VIC 3122, Australia
     index: 3
-date: 15 October 2026
+date: 28 November 2026
 bibliography: paper.bib
 ---
 
@@ -34,35 +34,37 @@ A correlator computes pairwise products of those signals, producing complex
 measurements called visibilities. A beamformer weights and sums the antenna
 voltages to form a beam.
 
-starspin is used to commission the Low-frequency Australian Megametre-Baseline
-Demonstrator Array (LAMBDA). Its correlator produces full-polarization visibilities
-from the telescope’s receiver data. The software also makes short-term correlation
-matrices available before beamforming or longer integration. Its adaptive
-beamformer uses the eigenvectors of these matrices to adjust the beam weights
-and suppress selected interference modes.
+starspin is an open-source C++ and CUDA package used to commission the
+Low-frequency Australian Megametre-Baseline Demonstrator Array (LAMBDA). Its
+correlator produces full-polarization visibilities from the telescope's receiver
+data. To track fast-moving interference, starspin also exposes short-term
+correlation matrices before beamforming or longer integration. Its adaptive
+beamformer uses the eigenvectors of these matrices to adjust beam weights and
+suppress selected interference modes.
 
-starspin is an open-source package implemented in C++ and CUDA. It combines
-instrument-specific packet handling and delay alignment with GPU libraries for
-correlation and optional fine frequency channelization. The correlator writes
-integrated visibilities to HDF5 and records the configuration and packet-quality
-information needed to interpret them. Recorded packets can be replayed through
-the same processing path for numerical checks.
+The package connects instrument-specific packet ingest and delay alignment to
+GPU libraries for correlation, beamforming, and optional fine frequency
+channelization. The correlator writes integrated visibilities to HDF5 together
+with the configuration and packet-quality metadata needed to interpret them.
+Recorded packets can be replayed through the same processing path for offline
+numerical verification.
 
 # Statement of need
 
-A satellite’s motion changes the relative phase of its signal across the
-antennas. Adaptive spatial filtering therefore needs an estimate of the
-interference that can be updated as the satellite moves. starspin computes
-correlation matrices over short intervals so that a filter can use the current
-estimate before the data is combined into a beam or averaged over a longer
-interval.
+Satellites transmitting in radio-astronomy bands move rapidly across the sky,
+changing the relative phase of their signals across an interferometer's
+antennas. Adaptive spatial filtering therefore requires an interference estimate
+that updates as each satellite moves. starspin computes correlation matrices
+over short intervals so the spatial filter uses a current estimate before the
+voltages are combined into a beam or averaged over a longer integration.
 
 For satellites in low Earth orbit, tracking radio frequency interference (RFI)
 can require updates on the order of milliseconds. Each short-term correlation
 matrix describes how the antenna signals vary together during that interval.
 When interference dominates one or more spatial modes, the corresponding
 eigenvectors estimate its signature across the array. The adaptive beamformer
-uses this estimate to reduce the beam’s response to the interference.
+uses this estimate to reduce the beam's response to the interference while
+optionally protecting an unresolved astronomical source's spatial signature.
 
 # State of the field
 
@@ -74,49 +76,75 @@ astronomical pipelines [@cranmer2017]. These projects address different layers:
 a correlation kernel, a reusable accelerator library, and a general streaming
 framework, respectively.
 
-starspin reuses TCC and ASTRON's gpu-filter polyphase filterbank [@gpufilter].
-A separate instrument application allows receiver routing, boot-dependent
-alignment, and capture provenance to evolve without embedding LAMBDA-specific
-policy inside a general correlator library. A general framework could also
-host these operations, but would still require the instrument adapters and
-verification work. starspin provides a concrete commissioning
-workflow for the LAMBDA telescope, with a focus on a correlation workflow that
-allows for RFI subtraction using spatial filtering.
+starspin builds on TCC and ASTRON's `gpu-filter` polyphase filterbank
+[@gpufilter]. Keeping LAMBDA's receiver routing, boot-dependent delay alignment,
+and capture provenance in a dedicated instrument application leaves those
+underlying libraries reusable while supporting commissioning workflows. Although
+a general streaming framework could host these operations, it would still
+require the same instrument adapters and numerical verification. starspin
+provides a self-contained commissioning workflow for LAMBDA that combines
+visibility correlation with short-timescale spatial RFI filtering.
 
 # Software design
 
-starspin forms a correlation matrix for each frequency channel over a short interval. Each matrix records the correlations between pairs of antenna signals during that interval. The commissioning correlator accumulates successive matrices to produce visibilities over the requested integration time. The adaptive beamformer uses the short-term matrices to estimate the spatial signature of interference. It computes the eigenvectors of each matrix and uses selected modes to adjust the beam weights before combining the antenna signals. This lets the beamformer update its response to moving interference within a longer output integration. The commissioning correlator can skip the eigendecomposition when only visibilities are required.
+starspin receives live UDP packets via Linux kernel sockets or `libibverbs`, or
+replays recorded PCAP files through the same ingest path. A lock-free host ring
+buffer assembles packets across frequency channels and FPGA boards, aligns
+whole-packet FPGA delays, and records missing packets before transferring each
+block to the GPU. On the GPU, starspin scales and reorders the 8-bit complex
+antenna voltages, applies optional pre-correlation fine channelization with
+`gpu-filter`, and forms a correlation matrix for each channel over a short
+interval using TCC. When finer frequency resolution is required, a 32-bin
+polyphase filterbank retains 27 distinct frequency centres per coarse channel to
+remove overlap between adjacent coarse channels.
 
-Both paths use the same packet handling and delay alignment. starspin accepts live packets from the LAMBDA receivers or replays a recorded capture. It aligns samples from different receivers and tracks missing input before transferring the samples to the GPU. When finer frequency resolution is needed, a 32-bin filterbank retains 27 distinct frequency centres per coarse channel because adjacent coarse channels overlap. The visibility output records the frequency geometry, receiver-pair ordering, and polarization mapping needed for calibration.
+Downstream stages reuse those short-term correlation matrices according to the
+application. The commissioning correlator (`starspin_*`) accumulates successive
+matrices to produce integrated visibilities without running eigendecomposition,
+and writes frequency geometry, receiver-pair ordering, polarization mapping, and
+run provenance to HDF5. The adaptive beamformer (`adaptive_beam`) computes the
+eigenvectors of each short-term matrix with cuSOLVER, optionally restricts mode
+selection to the orthogonal complement of a protected source signature, and
+applies the resulting spatial filter before beamforming with `ccglib`. This
+allows the beamformer to track moving interference within a longer output
+integration. A pulsar application (`pulsar_fold*`) feeds beamformed complex
+voltages or detected intensity into PSRDADA ring buffers for downstream folding.
 
-Packet replay also provides a way to check the correlator independently of the telescope. A NumPy reference decodes synthetic CODIF packets and computes the expected fine-channel visibilities for comparison with the GPU output. A second check uses the `zerocorr` utility distributed with DiFX 2.9.0 [@deller2007]. Both correlators process the same synthetic voltages over matching sample intervals. The comparison covers every baseline and polarization product and uses a normalization derived from the correlator conventions.
+Packet replay enables verification independently of the telescope. A NumPy
+reference decodes synthetic CODIF packets and computes expected fine-channel
+visibilities for comparison with the GPU output. A second verification path
+compares coarse-channel visibilities against the `zerocorr` utility distributed
+with DiFX 2.9.0 [@deller2007] on identical synthetic voltages over matching
+sample intervals. The comparison covers every baseline and polarization product
+using an analytic normalization derived from Parseval's identity and both
+correlators' scaling conventions.
 
 # Research impact statement
 
 During LAMBDA commissioning, starspin provides visibilities, beam data, and
-diagnostics for checking the telescope’s signal chain. The correlator code now
-maintained in starspin produced the visibilities in the archived LAMBDA36
-Orbcomm dataset from observations on 11 June 2026 [@smallwood2026orbcomm].
-These visibilities were used in a paper submitted to *Publications of the
-Astronomical Society of Australia*.
+diagnostics for checking the telescope's signal chain. starspin produced the
+visibilities in the archived LAMBDA36 Orbcomm dataset from observations on 11
+June 2026 [@smallwood2026orbcomm]. These visibilities were used in a paper
+submitted to *Publications of the Astronomical Society of Australia*.
 
 # AI usage disclosure
 
 Claude Code (Claude Sonnet 4.5, Opus 4.5, and Fable 5) and OpenAI Codex
-(GPT 5.4, 5.5, 5.6-Sol, and GPT-6) assisted in creating the LAMBDA signal-processing
-pipeline. The lead author reviewed that code and validated it with the test
-suite. OpenAI Codex also assisted with the present submission's build fixes,
-verification workflow, documentation, and paper draft. Preparation checks
-include automated Python tests, GPU tests, and an independent visibility
-reference.
+(GPT 5.4, 5.5, 5.6-Sol, and GPT-6) assisted in creating the LAMBDA
+signal-processing pipeline. The lead author reviewed that code and validated it
+with the test suite. OpenAI Codex also assisted with build configuration,
+verification tooling, documentation, and drafting this manuscript. Verification
+checks include automated Python tests, GPU tests, and independent visibility
+references.
 
 # Acknowledgements
 
 The lead author is funded by the Commonwealth Scientific and Industrial
 Research Organisation (CSIRO) Industry PhD program, in partnership with Fourier
-Space Pty Ltd. We acknowledge the Gomeroi people as the Traditional Owners of the land
-on which the Narrabri station of LAMBDA is situated. We also acknowledge the
-engineers and scientists who have contributed to LAMBDA, and the maintainers of
-TCC, gpu-filter, and the other libraries on which starspin depends.
+Space Pty Ltd. We acknowledge the Gomeroi people as the Traditional Owners of
+the land on which the Narrabri station of LAMBDA is situated. We also
+acknowledge the engineers and scientists who have contributed to LAMBDA, and the
+maintainers of TCC, `gpu-filter`, and the other libraries on which starspin
+depends.
 
 # References

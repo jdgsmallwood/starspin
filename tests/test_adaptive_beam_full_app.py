@@ -42,9 +42,9 @@ def test_full_array_replay_fits_and_writes_finite_voltages(
                     "channel_bandwidth_hz": 781250,
                 },
                 "array_location": {
-                    "latitude_deg": -30.31,
-                    "longitude_deg": 149.55,
-                    "height_m": 240,
+                    "latitude_deg": 0.0,
+                    "longitude_deg": 0.0,
+                    "height_m": 0,
                 },
                 "network_interfaces": {str(f): "lo" for f in range(4)},
                 "antenna_positions": {
@@ -76,7 +76,7 @@ def test_full_array_replay_fits_and_writes_finite_voltages(
             "--sun-protection",
             protection,
             "--steering-utc",
-            "2026-10-29T02:00:00Z",
+            "2026-10-29T12:00:00Z",
             "--packet-format",
             "codif",
             "-p",

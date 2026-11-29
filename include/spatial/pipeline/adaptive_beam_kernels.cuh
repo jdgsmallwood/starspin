@@ -1,5 +1,11 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
+#include <cuda_fp16.h>
+#include <cuda_runtime.h>
+
+// Zeroes rows and columns of disabled receivers in a batched N x N matrix.
 template <typename Complex>
 __global__ void mask_adaptive_matrix(Complex *matrix, const uint8_t *enabled,
                                      int n) {

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Independent NumPy reference for the single-FPGA CODIF Starspin replay.
+"""Independent NumPy reference for the single-FPGA CODIF starspin replay.
 
 Models unity gains, zero delays, identity stream order, 256-packet blocks,
 the 32-bin/16-tap PFB, retained bins 3..29, and FP16 voltage rounding.
-Requires NumPy and h5dump (both present in jay/cuda-env).
+Requires NumPy and h5dump.
 """
 
 import argparse
@@ -100,7 +100,7 @@ def pfb_coefficients():
     grid = (np.arange(513) < 16).astype(float)
     impulse = np.fft.ifft(np.r_[grid, np.zeros(1024), grid[-2:0:-1]]).real
     coefficients = np.r_[impulse[-511::2], impulse[1:512:2]] * np.kaiser(512, 9.0695)
-    # gpu-filter normalizes to its centre tap, then to its historical 256-bin gain.
+    # gpu-filter normalizes to its centre tap and fixed voltage scaling.
     return (coefficients / coefficients[255] * 8).astype(np.float32).reshape(16, 32)
 
 
@@ -203,7 +203,10 @@ def check(pcap, visibility, output):
     ]:
         if parse_h5dump_attr_scalar(h5dump_attr(visibility, name)) != value:
             raise ValueError(f"Unsupported {name}")
-    load = lambda name, dtype: load_dataset_with_h5dump(visibility, name, dtype)
+
+    def load(name, dtype):
+        return load_dataset_with_h5dump(visibility, name, dtype)
+
     gpu = load("visibilities", np.float32)
     seqs = load("vis_seq_nums", np.uint64)
     missing = load("vis_missing_nums", np.float32)

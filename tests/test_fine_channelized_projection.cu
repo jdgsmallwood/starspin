@@ -1,10 +1,6 @@
-// Exercises pre-correlation fine channelization wired into
-// LambdaProjectionPipeline -- correlate + eigendecompose +
-// projection-accumulate, no beamforming, no FFT. Reuses
-// channelizer_output_to_corr_input directly (same as LambdaGPUPipeline) since
-// this pipeline correlates via TCC. Must land before
-// LambdaAdaptiveBeamformedSpectraPipeline is channelized, since that pipeline
-// consumes this one's projection-matrix output.
+// Tests LambdaProjectionPipeline (correlate, eigendecompose, and accumulate
+// projection matrices) in fine-channelized, non-channelized, and unpadded
+// receiver configurations.
 #include "spatial/output.hpp"
 #include "spatial/packet_formats.hpp"
 #include "spatial/pipeline.hpp"
@@ -117,11 +113,19 @@ TEST_F(FineChannelizedProjectionTest, MatchesRankOneProjection) {
   run_and_check_rank_one_projection<Config>();
 }
 
-// Regression guard: the original (non-channelized) correlate+eigen path must
-// keep working unmodified alongside the new channelizer wiring added in the
-// same pipeline.
+// Verify the non-channelized correlate+eigendecompose path.
 TEST_F(FineChannelizedProjectionTest, DisabledConfigMatchesRankOneProjection) {
   using UnchannelizedConfig = test_support::SmallProjectionConfig;
   static_assert(UnchannelizedConfig::NR_FINE_CHANNELS == 1);
   run_and_check_rank_one_projection<UnchannelizedConfig>();
+}
+
+TEST_F(FineChannelizedProjectionTest,
+       DisabledConfigWithUnpaddedReceiversMatchesRankOneProjection) {
+  using UnpaddedConfig =
+      LambdaConfig<1, 1, 8, 32, 2, 32, 4, 1, 32, 32, 1, false, 128, 1, 0>;
+  static_assert(UnpaddedConfig::NR_RECEIVERS ==
+                UnpaddedConfig::NR_PADDED_RECEIVERS);
+  static_assert(UnpaddedConfig::NR_FINE_CHANNELS == 1);
+  run_and_check_rank_one_projection<UnpaddedConfig>();
 }

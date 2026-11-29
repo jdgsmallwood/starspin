@@ -1,7 +1,19 @@
 #pragma once
 
-// A Householder QR gives an orthonormal complement of D^-1 s. Matrices are
-// column-major throughout, including the reduced covariance passed to cuSOLVER.
+#include "spatial/logging.hpp"
+#include "spatial/pipeline/common.hpp"
+#include <complex>
+#include <cstdint>
+#include <cuComplex.h>
+#include <cublas_v2.h>
+#include <cuda_fp16.h>
+#include <cuda_runtime.h>
+#include <cusolverDn.h>
+#include <stdexcept>
+#include <vector>
+
+// Builds an orthonormal basis for the complement of D^-1 s via a Householder
+// reflection. Matrices are column-major throughout, matching cuSOLVER.
 __global__ void solar_complement(const cuComplex *signature, const float *diag,
                                  cuComplex *basis, int n) {
   extern __shared__ cuComplex v[];
@@ -11,11 +23,18 @@ __global__ void solar_complement(const cuComplex *signature, const float *diag,
   float norm = 0;
   for (int i = 0; i < n; ++i) {
     const auto z = signature[batch * n + i];
-    const float d = diag[batch * n + i];
+    const float d = fmaxf(diag[batch * n + i], 1e-10f);
     v[i] = make_cuComplex(z.x / d, z.y / d);
     norm += v[i].x * v[i].x + v[i].y * v[i].y;
   }
   norm = sqrtf(norm);
+  if (norm <= 0.0f) {
+    for (int j = 1; j < n; ++j)
+      for (int i = 0; i < n; ++i)
+        basis[batch * n * (n - 1) + (j - 1) * n + i] =
+            make_cuComplex(i == j ? 1.f : 0.f, 0.f);
+    return;
+  }
   for (int i = 0; i < n; ++i)
     v[i] = make_cuComplex(v[i].x / norm, v[i].y / norm);
   const float first = cuCabsf(v[0]);
@@ -26,6 +45,13 @@ __global__ void solar_complement(const cuComplex *signature, const float *diag,
   float vv = 0;
   for (int i = 0; i < n; ++i)
     vv += v[i].x * v[i].x + v[i].y * v[i].y;
+  if (vv <= 0.0f) {
+    for (int j = 1; j < n; ++j)
+      for (int i = 0; i < n; ++i)
+        basis[batch * n * (n - 1) + (j - 1) * n + i] =
+            make_cuComplex(i == j ? 1.f : 0.f, 0.f);
+    return;
+  }
   for (int j = 1; j < n; ++j)
     for (int i = 0; i < n; ++i) {
       auto z = cuCmulf(v[i], cuConjf(v[j]));
@@ -86,6 +112,10 @@ public:
                                           sizeof(cuComplex))),
         values_(make_device_ptr<float>(batches * (n - 1) * sizeof(float))),
         info_(make_device_ptr<int>(batches * sizeof(int))) {
+    if (signature.size() != static_cast<size_t>(batches) * n) {
+      throw std::invalid_argument(
+          "RankOneBeamFilter signature size must equal batches * n");
+    }
     CUDA_CHECK(cudaMemcpy(signature_.get(), signature.data(),
                           signature.size() * sizeof(cuComplex),
                           cudaMemcpyHostToDevice));
@@ -99,6 +129,10 @@ public:
   }
 
   void update_signature(const std::vector<std::complex<float>> &signature) {
+    if (signature.size() != static_cast<size_t>(batches_) * n_) {
+      throw std::invalid_argument(
+          "RankOneBeamFilter signature size must equal batches * n");
+    }
     CUDA_CHECK(cudaMemcpy(signature_.get(), signature.data(),
                           signature.size() * sizeof(cuComplex),
                           cudaMemcpyHostToDevice));

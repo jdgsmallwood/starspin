@@ -10,10 +10,10 @@
 #endif
 
 int main(int argc, char *argv[]) {
-  std::cout << "Starting....\n";
-  argparse::ArgumentParser program("pipeline");
+  argparse::ArgumentParser program("get_projection_matrix");
 
   CommonArgs args = parse_common_args(program, argc, argv);
+  std::signal(SIGINT, signal_handler);
 
   auto logger = setup_logger(args.debug_logging);
 
@@ -52,15 +52,17 @@ int main(int argc, char *argv[]) {
                              "number of FPGA sources.");
   }
 
-  std::array<int64_t, nr_fpga_sources> fpga_delays;
-  for (auto i = 0; i < nr_fpga_sources; ++i) {
-    fpga_delays[i] = 0;
-  }
+  auto fpga_delays = build_fpga_delay_array<nr_fpga_sources>(args);
   ProcessorState<Config, num_packet_buffers, DEFAULT_PACKET_RING_BUFFER_SIZE>
       state(nr_lambda_packets_for_correlation, nr_lambda_time_steps_per_packet,
             args.min_freq_channel, fpga_delays, args.fpga_ids,
             args.packet_format);
 
+  if (!program.is_used("-v")) {
+    args.output_filename =
+        make_default_filename("projection_eigenvectors", args.min_freq_channel,
+                              num_lambda_channels, args.fpga_id_vec);
+  }
   HighFive::File output_file_(args.output_filename, HighFive::File::Truncate);
   std::cout << "Creating Projection Writer" << std::endl;
   auto projection_writer = std::make_unique<HDF5ProjectionEigenWriter<

@@ -54,16 +54,12 @@ int run_beam(CommonArgs args, const std::string &calibration, bool protect_sun,
       true, fft_downsample_factor, num_lambda_fine_channels,
       num_lambda_fine_channel_edge_trim>;
 
-  // 2x as there will be original & RFI mitigated beams. Only meaningful when
-  // NR_FINE_CHANNELS == 1 -- the whole-band FFT is deleted once channelized
-  // (see LambdaAdaptiveBeamformedSpectraPipeline::execute_pipeline).
+  // 2x beams (unfiltered and filtered); used only when NR_FINE_CHANNELS == 1.
   using FFTOutputType =
       float[Config::NR_CHANNELS][nr_lambda_polarizations][2 * nr_lambda_beams]
            [nr_lambda_time_steps_per_packet - 10];
 
-  // Trailing axis matches the pipeline's own (private) BeamOutput type --
-  // Config::NR_TIME_STEPS_PER_FINE_CHANNEL, not the raw packets*time-per-packet
-  // product.
+  // Matches AdaptiveBeamPipeline's internal BeamOutput layout.
   using BeamOutputType =
       std::complex<__half>[Config::NR_CHANNELS][nr_lambda_polarizations]
                           [2 * nr_lambda_beams]
@@ -98,19 +94,7 @@ int run_beam(CommonArgs args, const std::string &calibration, bool protect_sun,
   const auto &active_mapping =
       use_canonical ? args.canonical_antenna_mapping : args.antenna_mapping;
   std::cout << "Loading weights...\n";
-  BeamWeightsT<Config> h_weights;
-
-  for (auto i = 0; i < Config::NR_CHANNELS; ++i) {
-    for (auto j = 0; j < nr_lambda_receivers; ++j) {
-      for (auto k = 0; k < nr_lambda_beams; ++k) {
-        for (auto l = 0; l < nr_lambda_polarizations; ++l) {
-          h_weights.weights[i][l][k][j] = std::complex<__half>(
-              __float2half(1.0f / static_cast<float>(Config::NR_RECEIVERS)),
-              __float2half(0.0f / static_cast<float>(Config::NR_RECEIVERS)));
-        }
-      }
-    }
-  }
+  BeamWeightsT<Config> h_weights{};
 
   auto calibration_data = load_adaptive_calibration<Config>(
       args, calibration == "gains", Mode == BeamformingMode::Coarse, null_rank);
@@ -306,27 +290,33 @@ int main(int argc, char **argv) {
     program.add_argument("--gpu-buffers")
         .default_value(gpu_buffers)
         .scan<'i', int>()
+        .help("Number of concurrent GPU pipeline buffers")
         .store_into(gpu_buffers);
     bool record_visibilities = false;
     program.add_argument("--record-visibilities")
         .default_value(false)
         .implicit_value(true)
+        .help("Write pre-whitening covariance visibilities to HDF5")
         .store_into(record_visibilities);
     program.add_argument("--decomposition")
         .choices("weights-only", "coarse", "fine")
         .default_value(mode)
+        .help("Spatial filtering mode: weights-only, coarse, or fine")
         .store_into(mode);
     program.add_argument("--calibration")
         .choices("ask", "unity", "gains")
         .default_value(calibration)
+        .help("Calibration source: ask, unity, or gains")
         .store_into(calibration);
     program.add_argument("--sun-protection")
         .choices("off", "rank-one")
         .default_value(protection)
+        .help("Solar protection mode: off or rank-one")
         .store_into(protection);
     program.add_argument("--null-rank")
         .default_value(rank)
         .scan<'i', int>()
+        .help("Number of dominant interference eigenmodes to null")
         .store_into(rank);
     auto args = parse_common_args(program, argc, argv, false);
     if (gpu_buffers < 1 || gpu_buffers > NR_OBSERVING_PACKET_BUFFERS)
@@ -378,16 +368,14 @@ int main(int argc, char **argv) {
     if (protect && mode == "weights-only")
       throw std::invalid_argument("weights-only does not apply a spatial "
                                   "filter; select --sun-protection off");
-    if (args.capture_backend == "ibverbs-gpudirect")
-      throw std::invalid_argument("adaptive_beam currently supports CPU-ring "
-                                  "capture, not GPUDirect capture");
     if (protect || !args.beam_targets.empty() ||
         args.config.contains("array_location")) {
       if (!args.config.contains("array_location") ||
           args.antenna_positions.empty() ||
           !(args.frequency_plan.channel_bandwidth_hz > 0))
         throw std::invalid_argument(
-            "Sun tracking requires site, antenna positions and frequency plan");
+            "Beam steering requires array_location, antenna positions, and a "
+            "frequency plan");
       if (!std::isfinite(args.array_location.latitude_deg) ||
           std::abs(args.array_location.latitude_deg) > 90 ||
           !std::isfinite(args.array_location.longitude_deg) ||

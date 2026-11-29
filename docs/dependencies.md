@@ -1,32 +1,29 @@
-# Starspin dependency provenance
+# starspin dependency provenance
 
-Starspin's own source is MIT licensed. Dependencies retain their own licences;
-the top-level licence does not relicense them. Preserve their licence files
-and notices when distributing source, containers, or linked binaries.
+`starspin`'s own source code (including CMake modules under `cmake/`) is MIT
+licensed. External dependencies retain their own licenses; the top-level
+`LICENSE.md` does not relicense them. Preserve each dependency's license files
+and notices when distributing containers or linked binaries.
 
 | Dependency | Source or version selection |
 | --- | --- |
-| Tensor-Core Correlator | Public upstream `13e143301be1059caef7a351c8edb3ff800772c5`, pinned by the `extern/tcc` gitlink; optional conda workaround in `README.md` |
-| ccglib, cudawrappers, xtensor, xtl, argparse, HighFive, spdlog, libpcap, googletest | Exact gitlinks in `.gitmodules` and the superproject tree |
-| gpu-filter | ASTRON, CMake revision `2026-09-03`; transitive dependencies recorded in its source |
+| Tensor-Core Correlator (TCC) | Public upstream `13e143301be1059caef7a351c8edb3ff800772c5`, pinned by the `extern/tcc` submodule; optional conda workaround in `README.md` |
+| ccglib, cudawrappers, xtensor, xtl, argparse, HighFive, spdlog, libpcap, googletest | Exact gitlinks in `.gitmodules` and the repository tree |
+| gpu-filter | ASTRON, CMake revision `2026-09-03`; transitive dependencies declared in its CMake configuration |
 | nlohmann/json | Release 3.12.0 fetched by CMake |
 | redis-plus-plus | Release 1.3.11 fetched by CMake |
-| hiredis | System development package in the core image |
-| PSRDADA | SourceForge revision `151198ea3ec4a3a237f51e6217a5a2d7ff39194e` in Dockerfile |
-| CUDA and cuTENSOR | NVIDIA CUDA 12.8.1 image and cuTENSOR 2.2 installer; NVIDIA licences apply |
-| cuFFTDx/mathdx | gpu-filter's configured dependency; NVIDIA licence applies |
-| HDF5, CFITSIO, casacore, Boost, FFTW3, libibverbs | Linux distribution packages in Dockerfile |
+| hiredis | System development package in the core Docker image |
+| PSRDADA | SourceForge revision `151198ea3ec4a3a237f51e6217a5a2d7ff39194e` in `Dockerfile` |
+| CUDA and cuTENSOR | NVIDIA CUDA 12.8.1 base image and cuTENSOR 2.2 installer; NVIDIA licenses apply |
+| cuFFTDx / mathdx | Fetched by `gpu-filter`; NVIDIA license applies |
+| HDF5, CasaCore, Boost, FFTW3, libibverbs | Linux distribution packages in `Dockerfile` |
 | Python verification libraries | `requirements-test.txt` |
 
-The Dockerfile pins major upstream source inputs but distribution packages and
-Python compatible-version ranges can change. Record the built image digest and
-`python3 -m pip freeze` with release evidence. Record transitive CMake source
-revisions as well as submodules. This environment does not include the optional
-`lambda_commissioning` sky model, DSPSR, or PSRCHIVE.
+The `Dockerfile` pins major upstream source inputs, while distribution packages
+and compatible-version Python ranges can update over time. Record the built
+image digest and `python3 -m pip freeze` alongside release archives. Optional
+pulsar-analysis tools (DSPSR, PSRCHIVE) are not included in the core image.
 
-Before distribution, check each dependency's exact revision and redistribution
-terms. In particular, casacore/PSRDADA and copied build modules carry licences
-separate from Starspin's MIT licence. `cmake/FindCasaCore.cmake` contains its own
-GPL notice. Retain these notices and confirm obligations for the chosen archive
-or binary distribution. No claim that a container is wholly MIT licensed is
-made here.
+Before distributing compiled binaries or container images, confirm the license
+obligations of each linked external library (notably GPL-licensed system
+libraries such as CasaCore and PSRDADA).

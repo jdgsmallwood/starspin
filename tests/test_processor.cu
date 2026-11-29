@@ -214,12 +214,12 @@ using TestMultipleFPGAWithOctetConfig =
     LambdaConfig<2,   // NR_CHANNELS
                  4,   // NR_FPGA_SOURCES
                  8,   // NR_TIME_STEPS_PER_PACKET
-                 20,  // NR_RECEIVERS
+                 40,  // NR_RECEIVERS
                  2,   // NR_POLARIZATIONS
                  10,  // NR_RECEIVERS_PER_PACKET
                  10,  // NR_PACKETS_FOR_CORRELATION
                  1,   // NR_BEAMS
-                 32,  // NR_PADDED_RECEIVERS
+                 64,  // NR_PADDED_RECEIVERS
                  32,  // NR_PADDED_RECEIVERS_PER_BLOCK
                  1,   // NR_CORRELATED_BLOCKS_TO_ACCUMULATE
                  true // OCTET override
@@ -500,8 +500,9 @@ class ProcessorStateMultipleFPGAWithOctetTest
     processor_state = new ProcessorState<TestMultipleFPGAWithOctetConfig,
                                          NR_BUFFERS>(
         10, // nr_packets_for_correlation
-        TestMultipleFPGAConfig::NR_TIME_STEPS_PER_PACKET, // nr_between_samples
-        0,                                                // min_freq_channel
+        TestMultipleFPGAWithOctetConfig::
+            NR_TIME_STEPS_PER_PACKET, // nr_between_samples
+        0,                            // min_freq_channel
         delays, fpga_ids);
 
     mock_pipeline = new SimpleMockPipeline();
@@ -546,23 +547,27 @@ public:
     // PacketScaleStructure: int16_t[NR_RECEIVERS][NR_POLARIZATIONS]
     // PacketDataStructure:
     // complex<int8_t>[NR_TIME_STEPS][NR_RECEIVERS][NR_POLARIZATIONS]
-    auto *payload =
-        reinterpret_cast<typename TestMultipleFPGAConfig::PacketPayloadType *>(
-            data_ptr);
+    auto *payload = reinterpret_cast<
+        typename TestMultipleFPGAWithOctetConfig::PacketPayloadType *>(
+        data_ptr);
 
     // Fill scales with test data
-    for (int r = 0; r < TestMultipleFPGAConfig::NR_RECEIVERS_PER_PACKET; r++) {
-      for (int p = 0; p < TestMultipleFPGAConfig::NR_POLARIZATIONS; p++) {
+    for (int r = 0;
+         r < TestMultipleFPGAWithOctetConfig::NR_RECEIVERS_PER_PACKET; r++) {
+      for (int p = 0; p < TestMultipleFPGAWithOctetConfig::NR_POLARIZATIONS;
+           p++) {
         payload->scales[r][p] =
             static_cast<int16_t>(1 + r + fpga_id); // Non-zero scales
       }
     }
 
     // Fill data with test pattern
-    for (int t = 0; t < TestMultipleFPGAConfig::NR_TIME_STEPS_PER_PACKET; t++) {
-      for (int r = 0; r < TestMultipleFPGAConfig::NR_RECEIVERS_PER_PACKET;
-           r++) {
-        for (int p = 0; p < TestMultipleFPGAConfig::NR_POLARIZATIONS; p++) {
+    for (int t = 0;
+         t < TestMultipleFPGAWithOctetConfig::NR_TIME_STEPS_PER_PACKET; t++) {
+      for (int r = 0;
+           r < TestMultipleFPGAWithOctetConfig::NR_RECEIVERS_PER_PACKET; r++) {
+        for (int p = 0; p < TestMultipleFPGAWithOctetConfig::NR_POLARIZATIONS;
+             p++) {
           payload->data[t][r][p] = std::complex<int8_t>(
               static_cast<int8_t>(val), static_cast<int8_t>(val));
         }
@@ -572,7 +577,7 @@ public:
     int total_length =
         sizeof(EthernetHeader) + sizeof(IPHeader) + sizeof(UDPHeader) +
         sizeof(CustomHeader) +
-        sizeof(typename TestMultipleFPGAConfig::PacketPayloadType);
+        sizeof(typename TestMultipleFPGAWithOctetConfig::PacketPayloadType);
 
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
@@ -782,17 +787,12 @@ TEST_F(ProcessorStateTest, MissingPacketHandlingTest) {
   processor_state->process_all_available_packets();
   processor_state->handle_buffer_completion();
 
-  INFO_LOG("Finished initial.");
-  // add two packets that are way further along (beyond the buffer horizon),
-  // this will cause the pipeline to run w/ missing packets.  Beyond-horizon
-  // packets no longer advance the completion watermark at parse time (that
-  // raced concurrent capture -- see copy_data_to_input_buffer_if_able);
-  // recovery now runs through the drain stall safety net, which the tests
-  // trigger explicitly with a zero threshold instead of waiting out the
-  // production hysteresis (default 100 ms).
+  // Add two packets beyond the buffer horizon so the drain stall safety net
+  // forces buffer completion with missing packets. Setting the stall threshold
+  // to zero triggers recovery immediately instead of waiting for the 100 ms
+  // production hysteresis.
   add_packet(20000, 0, 0);
   add_packet(20000, 0, 1);
-  INFO_LOG("Packets added");
   processor_state->process_all_available_packets();
   auto *concrete_state =
       static_cast<ProcessorState<TestConfig, NR_BUFFERS> *>(processor_state);
@@ -802,7 +802,6 @@ TEST_F(ProcessorStateTest, MissingPacketHandlingTest) {
   concrete_state->drain_future_packets(gmax); // arms the stall timer
   concrete_state->drain_future_packets(gmax); // fires the safety net
   processor_state->handle_buffer_completion();
-  INFO_LOG("Firing again...");
   EXPECT_EQ(processor_state->packets_missing, 2 * 20);
 
   int16_t *scales_last_packet =
@@ -811,23 +810,15 @@ TEST_F(ProcessorStateTest, MissingPacketHandlingTest) {
       mock_pipeline->last_packet_data->get_scales_element_size() /
       sizeof(int16_t);
 
-  bool *arrivals_last_packet =
-      (bool *)mock_pipeline->last_packet_data->get_arrivals_ptr();
-  int arrivals_length =
-      mock_pipeline->last_packet_data->get_arrivals_size() / sizeof(bool);
   // If missing - all scales should be zero.
   for (int i = 0; i < scales_length; ++i) {
     EXPECT_EQ(scales_last_packet[i], 0);
   }
 }
 
-// Regression test for the completion-watermark race: a packet deferred to
-// future_packet_queue (beyond the buffer horizon) must NOT advance
-// latest_packet_received at parse time.  The old parse-time bump let a
-// buffer complete off a deferred packet's sample count while the buffer
-// still had holes that in-flight packets were about to fill -- under
-// concurrent capture threads (nr_capture_threads > 0) or bounded stream
-// skew this silently zero-filled real data as "missing".
+// A packet deferred to future_packet_queue (beyond the buffer horizon) must not
+// advance latest_packet_received at parse time, so in-flight packets can still
+// fill the open window without being zero-filled as missing.
 TEST_F(ProcessorStateTest, FuturePacketDoesNotPrematurelyCompleteBuffer) {
   const uint64_t start_sample = 1000;
   constexpr int NTS = TestConfig::NR_TIME_STEPS_PER_PACKET;
@@ -1124,9 +1115,8 @@ TEST(ProcessorStateChannelFilterTest, PacketsOutsideFreqRangeAreDiscarded) {
 
 TEST_F(ProcessorStateMultipleFPGAWithOctetTest,
        MultipleFPGAPlacementWithDifferentIDTest) {
-  // This will give different values to different FPGAs.
-  // We'll use 1 and 2 so that the second batch of receivers should
-  // be double the first.
+  // Assign distinct sample values (fpga + 1) to each of the four FPGAs and
+  // verify placement and delay-shifted missing slots.
 
   int start_sample = 1000;
   for (int channel = 0; channel < TestMultipleFPGAWithOctetConfig::NR_CHANNELS;
@@ -1174,13 +1164,12 @@ TEST_F(ProcessorStateMultipleFPGAWithOctetTest,
 
               if ((fpga == 0 &&
                    (pkt == -1 ||
-                    pkt == static_cast<int>(TestMultipleFPGAConfig::
+                    pkt == static_cast<int>(TestMultipleFPGAWithOctetConfig::
                                                 NR_PACKETS_FOR_CORRELATION))) ||
                   (fpga == 1 &&
-                   pkt >=
-                       static_cast<int>(
-                           TestMultipleFPGAConfig::NR_PACKETS_FOR_CORRELATION) -
-                           2) ||
+                   pkt >= static_cast<int>(TestMultipleFPGAWithOctetConfig::
+                                               NR_PACKETS_FOR_CORRELATION) -
+                              2) ||
 
                   (fpga == 2 && pkt >= 7) ||
 

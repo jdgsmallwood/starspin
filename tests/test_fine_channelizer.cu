@@ -1,19 +1,12 @@
-// Exercises pre-correlation fine channelization (FineChannelizer<T>, ASTRON's
-// gpu-filter PFB) end to end through LambdaGPUPipeline, via the same real
-// PacketInput -> ProcessorState -> Pipeline -> Output seam
-// PipelineHarnessSelfTest proves out for the NR_FINE_CHANNELS == 1 path (see
-// support/test_harness_selftest.cu).
+// End-to-end and kernel-level tests for pre-correlation fine channelization
+// (FineChannelizer<T>, backed by ASTRON's gpu-filter PFB) through
+// LambdaGPUPipeline.
 //
-// This is deliberately a property/invariant-based test, not an exact-value
-// golden: verifying the PFB's numerical correctness bin-for-bin against a
-// reference implementation is tracked as follow-up work (see the plan's Section
-// 9 note on a numpy/scipy reference PFB). What this test proves is that the
-// whole channelized data path -- reorder_to_filter_input -> gpu-filter's
-// Filter::launchAsync (x NR_FPGA_CHANNELS) -> channelizer_output_to_corr_input
-// -> TCC -> eigendecomposition -> corr_input_to_col_maj_cons -> beamforming --
-// runs without CUDA errors and produces physically sane (finite,
-// Hermitian-autocorrelation) output at the widened (coarse * fine) channel
-// count.
+// Covers the full channelized path (reorder_to_filter_input ->
+// Filter::launchAsync -> channelizer_output_to_corr_input -> TCC ->
+// eigendecomposition -> corr_input_to_col_maj_cons -> beamforming), a
+// bin-by-bin reference PFB comparison, reorder buffer layout, edge-channel
+// trimming, and rejection of set_fine_delays().
 #include "spatial/output.hpp"
 #include "spatial/packet_formats.hpp"
 #include "spatial/pipeline.hpp"
@@ -108,17 +101,10 @@ TEST_F(FineChannelizerPipelineTest, SatisfiesPhysicalInvariants) {
 
 namespace {
 
-// Single complex tone at exactly one cycle-per-fine-channel-bin frequency (k0=8
-// of 32), identical across every receiver/polarization. Only
-// assert_all_finite/assert_autocorrelation_invariants (above) can't distinguish
-// a correctly-channelized signal from a badly time-shifted/corrupted one --
-// both can produce finite, Hermitian-PSD output. A real tone can: gpu-filter's
-// PFB is frequency-selective, so a correctly-fed tone must land almost all its
-// power in one fine-channel bin, while a corrupted feed (e.g. the
-// reorder_to_filter_input history-placement bug this test was added to catch --
-// see CLAUDE.md's "gpu-filter's FIR kernel looks forward, not backward" note
-// -- which fed gpu-filter mostly zero-padded/partial-window data) does not
-// preserve that concentration.
+// Single complex tone at one fine-channel bin center (k0 = 8 of 32), identical
+// across every receiver and polarization. Because the PFB is frequency
+// selective, a correctly channelized tone concentrates almost all of its power
+// in one fine-channel bin.
 constexpr int kToneBin = 8;
 constexpr float kToneAmplitude = 100.0f; // headroom under int8_t's +/-127 range
 constexpr float kTwoPi = 6.283185307179586f;
@@ -307,25 +293,12 @@ TEST(FineChannelizerNumericalTest, MatchesScalarFirDftReference) {
   }
   ASSERT_GT(checked, 0u);
   const double relative_rms = std::sqrt(sum_squared_error / sum_squared_signal);
-  std::cout << "PFB numerical check: " << checked
-            << " complex samples, max absolute error " << max_abs_error
-            << ", relative RMS error " << relative_rms << '\n';
   EXPECT_LT(relative_rms, 0.001);
 }
 
-// Direct, low-level test of reorder_to_filter_input's buffer layout --
-// deliberately bypasses the full pipeline
-// (LambdaGPUPipeline/TCC/cuSOLVER/beamforming all sit between this kernel's
-// output and anything host-observable, and empirically do enough
-// mixing/windowing that a single-tone spectral-concentration check through the
-// full pipeline does NOT reliably distinguish correct output from the
-// history-placement bug this test targets -- verified by temporarily
-// reintroducing that bug and confirming ToneConcentratesInOneFineChannel above
-// still passed). This test instead asserts the exact, deterministic property
-// that bug violated: real samples must land at buffer offset 0 (not shifted by
-// HISTORY), and the *trailing* HISTORY region -- not the leading one -- must be
-// zero-padded (see CLAUDE.md's "gpu-filter's FIR kernel looks forward, not
-// backward" note).
+// Verify reorder_to_filter_input's buffer layout directly: gpu-filter's FIR
+// kernel reads forward from each output index, so live samples must start at
+// time offset 0 and the trailing HISTORY samples must be zero-padded.
 TEST(ReorderToFilterInputTest, RealSamplesAtFrontZeroPadAtBack) {
   constexpr size_t NR_CHANNELS = 1, NR_POLARIZATIONS = 2, NR_RECEIVERS = 1,
                    NR_RECEIVERS_PER_PACKET = 1, NR_TIME_STEPS_PER_PACKET = 8,
@@ -640,11 +613,8 @@ TEST(ChannelizerOutputToColMajConsTest, DropsEdgeChannelsAndPacksSurvivors) {
   }
 }
 
-// set_fine_delays() is retired for the channelized path in favour of
-// gpu-filter's native delay compensation (not yet wired through, see
-// FineChannelizer's class comment) -- it must fail loudly rather than silently
-// no-op, so a caller can't believe fine delays are active when they're actually
-// being ignored.
+// set_fine_delays() is unsupported when fine channelization is enabled and must
+// throw std::runtime_error instead of silently ignoring fine delays.
 TEST_F(FineChannelizerPipelineTest, SetFineDelaysThrows) {
   BeamWeightsT<Config> weights =
       test_support::make_unity_beam_weights<Config>();

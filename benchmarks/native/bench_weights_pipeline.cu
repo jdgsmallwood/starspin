@@ -161,13 +161,22 @@ int run(int repeats, int gpu_buffers, bool protected_source) {
 }
 
 int main(int argc, char **argv) {
+  if (argc > 1 &&
+      (std::string(argv[1]) == "-h" || std::string(argv[1]) == "--help")) {
+    std::cout << "Usage: bench_weights_pipeline [repeats 1..1000] "
+                 "[gpu_buffers 1..3] [weights-only|coarse|fine] [protected]\n";
+    return 0;
+  }
   const int repeats = argc > 1 ? std::atoi(argv[1]) : 96;
   const int buffers = argc > 2 ? std::atoi(argv[2]) : 1;
   const std::string mode = argc > 3 ? argv[3] : "weights-only";
   const bool protect = argc > 4 && std::string(argv[4]) == "protected";
   if (repeats < 1 || repeats > 1000 || buffers < 1 || buffers > 3 ||
-      (mode == "weights-only" && protect))
+      (mode == "weights-only" && protect)) {
+    std::cerr << "Usage: bench_weights_pipeline [repeats 1..1000] "
+                 "[gpu_buffers 1..3] [weights-only|coarse|fine] [protected]\n";
     return 1;
+  }
   if (mode == "weights-only")
     return run<BeamformingMode::WeightsOnly>(repeats, buffers, protect);
   if (mode == "coarse")

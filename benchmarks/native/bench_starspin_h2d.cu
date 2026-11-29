@@ -1,4 +1,4 @@
-// Starspin's actual samples + scales transfer sizes, with pinned host buffers.
+// Measure starspin samples + scales H2D/D2H transfers with pinned host buffers.
 #include <cuda_runtime.h>
 #include <algorithm>
 #include <chrono>

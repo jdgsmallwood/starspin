@@ -1,4 +1,4 @@
-# Build starspin-dev from the tracked Dockerfile before converting it.
+# Build starspin-dev from Dockerfile before converting it.
 Bootstrap: docker-daemon
 From: starspin-dev:latest
 

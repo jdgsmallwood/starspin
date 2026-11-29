@@ -9,9 +9,8 @@
 #include <unistd.h>
 
 #define UDP_PORT 12345
-#define MIN_PCAP_HEADER_SIZE 58
+#define MIN_PCAP_HEADER_SIZE 64
 
-// Your custom headers
 #pragma pack(push, 1)
 struct EthernetHeader {
   uint8_t dst[6];
@@ -75,7 +74,6 @@ PacketInfo get_packet_info(const u_char *packet, const int size) {
     return info;
   }
 
-  const UDPHeader *udp = (const UDPHeader *)(packet + 34);
   const CustomHeader *custom = (const CustomHeader *)(packet + 42);
 
   info.sample_count = custom->sample_count;
@@ -93,15 +91,15 @@ int send_custom_packet(int sockfd, struct sockaddr_in *server_addr,
   if (packet_count % 100 == 0) {
     PacketInfo info = get_packet_info(packet_data, packet_len);
     if (info.payload_size <= 0) {
-      spdlog::error("No payload or invalid packet\n");
+      spdlog::error("No payload or invalid packet");
       return -1;
     }
-    spdlog::info("Packet info: sample_count=%lu, freq_channel=%u, fpga_id=%u, "
-                 "payload_size=%d\n",
+    spdlog::info("Packet info: sample_count={}, freq_channel={}, fpga_id={}, "
+                 "payload_size={}",
                  info.sample_count, info.freq_channel, info.fpga_id,
                  info.payload_size);
-  };
-  // Send the entire packet (headers + payload)
+  }
+  // Send the entire packet (headers + payload).
   ssize_t sent = sendto(sockfd, packet_data, packet_len, 0,
                         (struct sockaddr *)server_addr, sizeof(*server_addr));
 
@@ -110,8 +108,8 @@ int send_custom_packet(int sockfd, struct sockaddr_in *server_addr,
     return -1;
   }
   if (packet_count % 100 == 0) {
-    spdlog::info("Sent complete packet (%zd bytes)\n", sent);
-  };
+    spdlog::info("Sent complete packet ({} bytes)", sent);
+  }
   return 0;
 }
 
@@ -164,7 +162,7 @@ int main(int argc, char *argv[]) {
     packet_count++;
     if (packet_count % 100 == 0) {
       spdlog::info("--- Packet #{} ({} bytes) ---", packet_count, header->len);
-    };
+    }
     // Process and send the packet
     if (send_custom_packet(sockfd, &server_addr, packet, header->len,
                            packet_count) == 0) {

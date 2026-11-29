@@ -254,8 +254,6 @@ int main(int argc, char **argv) {
     auto args = parse_common_args(program, argc, argv, false);
     if (!program.is_used("-v"))
       throw std::runtime_error("Specify a new HDF5 voltage file with -v");
-    if (args.capture_backend == "ibverbs-gpudirect")
-      throw std::runtime_error("Voltage recording requires host-memory input");
     auto delays = build_fpga_delay_array<4>(args, true);
     for (int id : args.fpga_id_vec)
       if (!args.fpga_delays.count(id))

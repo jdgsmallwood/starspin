@@ -10,12 +10,10 @@
 // need these types), and keeps topocentric_direction() unit-testable in
 // isolation from the CUDA/pipeline machinery (see tests/test_pointing.cpp).
 //
-// topocentric_direction() is declared but not defined here: its
-// casacore-calling implementation must be compiled by the system C++ compiler
-// against the system casacore libraries -- nvcc resolves <casacore/...> to an
-// ABI-incompatible conda copy, producing "undefined reference" link errors if
-// casacore measures templates are instantiated in an nvcc translation unit.
-// See src/pointing.cpp and src/CMakeLists.txt for the build wiring.
+// topocentric_direction() and solar_direction() are defined in
+// src/pointing.cpp and compiled by the host C++ compiler so their casacore
+// measures template instantiations match the linked casacore libraries.
+// See src/pointing.cpp and src/CMakeLists.txt.
 
 #include <chrono>
 #include <cmath>
@@ -60,13 +58,13 @@ inline double channel_to_frequency_hz(int absolute_channel_index,
                                       plan.channel_bandwidth_hz;
 }
 
-// Sky frequency of a channel in the post-PFB processing axis.  With fine
-// channelisation disabled, processing_channel_index is simply a coarse-channel
+// Sky frequency of a channel in the post-PFB processing axis. With fine
+// channelisation disabled, processing_channel_index is a coarse-channel
 // offset. For a complex FFT-shifted N-bin PFB, original bin N/2 is at the
-// coarse centre and raw bin j is (j-N/2) fine-bin spacings away. With 32/27
+// coarse centre and raw bin j is (j - N/2) fine-bin spacings away. With 32/27
 // oversampling and a 2+2 internal trim, raw bins 2..29 are retained and
 // adjacent coarse channels share raw 29 / raw 2 at the same frequency.
-// Starspin additionally trims raw bin 2, retaining bins 3..29 and 27 distinct
+// starspin additionally trims raw bin 2, retaining bins 3..29 and 27 distinct
 // centres per coarse channel.
 inline double processing_channel_to_frequency_hz(
     size_t processing_channel_index, int min_coarse_channel,

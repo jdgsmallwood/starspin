@@ -8,7 +8,7 @@ from fit_fpga_delay_graph import fit_delays
 
 
 def test_six_pair_fit_recovers_offsets_and_closure():
-    true = {0: 8738838, 1: 0, 2: -12252948, 3: -21117431}
+    true = {0: 100000, 1: 0, 2: -250000, 3: -410000}
     pairs = [
         {"first": i, "second": j, "delay": true[j] - true[i]}
         for i in range(4)
@@ -31,7 +31,7 @@ def test_inconsistent_pair_is_rejected():
 
 
 def test_one_small_false_peak_does_not_shift_other_fpga_offsets():
-    true = {0: 8739060, 1: 0, 2: -12252732, 3: -21117141}
+    true = {0: 100222, 1: 0, 2: -249784, 3: -409710}
     pairs = [
         {"first": i, "second": j, "delay": true[j] - true[i]}
         for i in range(4)

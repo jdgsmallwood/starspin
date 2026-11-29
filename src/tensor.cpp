@@ -1,22 +1,16 @@
 #include "spatial/tensor.hpp"
 #include "spatial/logging.hpp"
-#include "spatial/spatial.hpp"
 #include <algorithm>
 #include <cuda_fp16.h>
 #include <cutensor.h>
-#include <iostream>
 #include <numeric>
-#include <ranges>
 #include <stdexcept>
-#include <stdlib.h>
-#include <string_view>
 #include <utility>
 
 void checkCutensorStatus(cutensorStatus_t status, const std::string &msg) {
   if (status != CUTENSOR_STATUS_SUCCESS) {
-    std::cerr << "cuTENSOR error at " << msg << ": "
-              << cutensorGetErrorString(status) << std::endl;
-    exit(EXIT_FAILURE);
+    throw std::runtime_error("cuTENSOR error at " + msg + ": " +
+                             cutensorGetErrorString(status));
   }
 }
 
@@ -26,30 +20,37 @@ CutensorSetup::CutensorSetup(const std::unordered_map<int, int64_t> &extentMap,
 
   cutensorStatus_t status = cutensorCreate(&handle);
   if (status != CUTENSOR_STATUS_SUCCESS) {
+    handle = nullptr;
     throw std::runtime_error("Failed to create cuTENSOR handle");
   }
 
   status = cutensorCreatePlanPreference(
       handle, &planPref, CUTENSOR_ALGO_DEFAULT, CUTENSOR_JIT_MODE_NONE);
   if (status != CUTENSOR_STATUS_SUCCESS) {
+    planPref = nullptr;
     cutensorDestroy(handle);
+    handle = nullptr;
     throw std::runtime_error("Failed to create plan preference");
   }
 }
 
 CutensorSetup::~CutensorSetup() {
-  // Clean up operations (plans and descriptors)
-  for (auto &op : ops) {
-    // Note: cuTENSOR handles cleanup of descriptors and plans automatically
-    // when the handle is destroyed, but explicit cleanup is good practice
+  for (auto &[_, op] : ops) {
+    if (op->plan) {
+      cutensorDestroyPlan(op->plan);
+    }
+    if (op->desc) {
+      cutensorDestroyOperationDescriptor(op->desc);
+    }
   }
-
-  // Clean up tensors
-  for (auto &tensor : tensors) {
-    // Tensor descriptors are cleaned up when handle is destroyed
+  for (auto &[_, tensor] : tensors) {
+    if (tensor->desc) {
+      cutensorDestroyTensorDescriptor(tensor->desc);
+    }
   }
-
-  // Destroy cuTENSOR handle
+  if (planPref) {
+    cutensorDestroyPlanPreference(planPref);
+  }
   if (handle) {
     cutensorDestroy(handle);
   }
@@ -130,6 +131,8 @@ void CutensorSetup::addPermutation(const std::string &fromTensorName,
 
   status = cutensorCreatePlan(handle, &(op->plan), op->desc, planPref, 0);
   if (status != CUTENSOR_STATUS_SUCCESS) {
+    cutensorDestroyOperationDescriptor(op->desc);
+    op->desc = nullptr;
     throw std::runtime_error("Failed to create execution plan");
   }
 
@@ -169,8 +172,6 @@ const PermutationOp *
 CutensorSetup::getPermutation(const std::string &name) const {
   auto it = ops.find(name);
   if (it == ops.end()) {
-
-    std::cerr << "Could not find permutation " << name << "!\n";
     return nullptr;
   }
   return it->second.get();
@@ -180,8 +181,9 @@ void CutensorSetup::runPermutation(const std::string &name, const __half &alpha,
                                    const __half *d_in, __half *d_out,
                                    cudaStream_t stream) {
   const PermutationOp *perm = getPermutation(name);
-  // std::cout << "Running permutation: " << name << std::endl;
-
+  if (!perm) {
+    throw std::out_of_range("Unknown cuTENSOR permutation: " + name);
+  }
   checkCutensorStatus(
       cutensorPermute(handle, perm->plan, &alpha, d_in, d_out, stream),
       "permutation __half");
@@ -191,7 +193,9 @@ void CutensorSetup::runPermutation(const std::string &name, const float &alpha,
                                    const float *d_in, float *d_out,
                                    cudaStream_t stream) {
   const PermutationOp *perm = getPermutation(name);
-  // std::cout << "Running permutation: " << name << std::endl;
+  if (!perm) {
+    throw std::out_of_range("Unknown cuTENSOR permutation: " + name);
+  }
   checkCutensorStatus(
       cutensorPermute(handle, perm->plan, &alpha, d_in, d_out, stream), name);
 }
@@ -200,7 +204,9 @@ void CutensorSetup::runPermutation(const std::string &name, const float &alpha,
                                    const void *d_in, void *d_out,
                                    cudaStream_t stream) {
   const PermutationOp *perm = getPermutation(name);
-
+  if (!perm) {
+    throw std::out_of_range("Unknown cuTENSOR permutation: " + name);
+  }
   checkCutensorStatus(
       cutensorPermute(handle, perm->plan, &alpha, d_in, d_out, stream),
       "permutation void");
@@ -248,6 +254,6 @@ size_t CutensorSetup::getElementSize() const {
   case CUTENSOR_C_64F:
     return 2 * sizeof(double);
   default:
-    return sizeof(__half); // Default fallback
+    throw std::invalid_argument("Unsupported cuTENSOR data type");
   }
 }

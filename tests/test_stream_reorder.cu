@@ -6,18 +6,12 @@
 // actually arrived on, and that downstream steps (fine delay correction,
 // beamforming) then operate in that canonical order.
 //
-// Strategy: run a "reference" pipeline where hardware streams already match
-// canonical antenna order (identity permutation), and a "permuted" pipeline
-// where antennas are wired to shuffled streams including a cross-FPGA swap and
-// one X/Y polarisation swap.  With a correctly configured stream permutation,
-// both pipelines must produce byte-identical beam output.
-//
-// Three test dimensions are covered independently and together:
-//   1. ReorderOnly           -- non-trivial stream perm, identity delays/gains
-//   2. ReorderWithFineDelay  -- non-trivial stream perm + per-antenna fine
-//   delays
-//   3. ReorderWithGains      -- non-trivial stream perm + per-antenna d_gains
-//   4. ExactBeamValue        -- identity perm, analytical expected beam value
+// Strategy: run a reference pipeline where hardware streams already match
+// canonical antenna order (identity permutation) and a permuted pipeline where
+// antennas arrive on shuffled streams (including a cross-FPGA swap and one X/Y
+// polarization swap). With a matching stream permutation, both pipelines must
+// produce matching beam output across reorder-only, fine-delay, and
+// antenna-gain combinations.
 
 #include "spatial/output.hpp"
 #include "spatial/packet_formats.hpp"
@@ -70,12 +64,12 @@ using RC = LambdaConfig<1,    // NR_CHANNELS
 // Perm arrays indexed by (canonical_recv_flat * NR_POL + canonical_pol):
 //   canonical recv 0 (ant 0), pol 0 (X) <- hw_flat=1, hw_pol=0
 //   canonical recv 0 (ant 0), pol 1 (Y) <- hw_flat=1, hw_pol=1
-//   canonical recv 1 (ant 1), pol 0 (X) <- hw_flat=3, hw_pol=1  (X is at hw pol
-//   1) canonical recv 1 (ant 1), pol 1 (Y) <- hw_flat=3, hw_pol=0  (Y is at hw
-//   pol 0) canonical recv 2 (ant 2), pol 0 (X) <- hw_flat=0, hw_pol=0 canonical
-//   recv 2 (ant 2), pol 1 (Y) <- hw_flat=0, hw_pol=1 canonical recv 3 (ant 3),
-//   pol 0 (X) <- hw_flat=2, hw_pol=0 canonical recv 3 (ant 3), pol 1 (Y) <-
-//   hw_flat=2, hw_pol=1
+//   canonical recv 1 (ant 1), pol 0 (X) <- hw_flat=3, hw_pol=1 (X at hw pol 1)
+//   canonical recv 1 (ant 1), pol 1 (Y) <- hw_flat=3, hw_pol=0 (Y at hw pol 0)
+//   canonical recv 2 (ant 2), pol 0 (X) <- hw_flat=0, hw_pol=0
+//   canonical recv 2 (ant 2), pol 1 (Y) <- hw_flat=0, hw_pol=1
+//   canonical recv 3 (ant 3), pol 0 (X) <- hw_flat=2, hw_pol=0
+//   canonical recv 3 (ant 3), pol 1 (Y) <- hw_flat=2, hw_pol=1
 
 static constexpr int NR_RECV =
     RC::NR_FPGA_SOURCES * RC::NR_RECEIVERS_PER_PACKET;

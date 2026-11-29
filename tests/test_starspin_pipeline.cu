@@ -1,11 +1,7 @@
-// Tests for LambdaStarspinPipeline.
+// Tests for LambdaStarspinPipeline (correlation-only, visibilities-only).
 //
-// Correlation-only, visibilities-only pipeline: no beamforming, no
-// eigendecomposition/RFI mitigation, no spectral output. Tests drive it through
-// the real ProcessorState -> GPUPipeline -> Output seam (SyntheticPipelineRun),
-// not via DummyFinalPacketData -- same approach as test_corr_beam_pipeline.cu,
-// with every beam-related assertion/test case dropped (there's no beam output
-// to check here).
+// Tests drive the pipeline through ProcessorState -> GPUPipeline -> Output via
+// SyntheticPipelineRun.
 //
 // Because dump_visibilities() fires automatically only after
 // NR_CORRELATED_BLOCKS_TO_ACCUMULATE runs (10 000 for SmallSingleFPGAConfig),

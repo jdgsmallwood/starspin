@@ -3,9 +3,7 @@
 #include <cuda_runtime.h>
 
 // Grid size for grid-stride elementwise kernels: enough blocks to cover n,
-// capped at 32 blocks/SM so huge n doesn't oversubscribe the scheduler.  The
-// previous fixed cap of 8-16 blocks left these bandwidth-bound kernels running
-// on a small fraction of the SMs for multi-megabyte arrays.
+// capped at 32 blocks per SM to avoid oversubscribing the scheduler.
 static int elementwise_grid_size(int n, int block_size = 1024) {
   static const int max_blocks = [] {
     int device = 0;
@@ -113,7 +111,7 @@ void update_weights(const __half *d_weights, __half *d_weights_output,
                     const float *d_eigenvalues, float *d_eigenvectors,
                     cudaStream_t &stream) {
 
-  // The kernel iterates over n * 2 elements (real+imag) internally.
+  // Complex weights store real and imaginary halves consecutively.
   const int n =
       num_beams * num_receivers * num_channels * num_polarizations * 2;
   const int num_blocks = elementwise_grid_size(n);

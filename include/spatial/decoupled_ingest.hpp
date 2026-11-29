@@ -428,9 +428,9 @@ public:
           w.stuck = true;
           w.stuck_since = now;
         } else if (now - w.stuck_since >= s.future_stall_force_threshold) {
-          // The established bounded-skew timeout is retained for real stream
-          // jumps. A closing generation is not acknowledged until any queued
-          // packets that belong to it have actually been copied.
+          // Keep the established bounded-skew timeout for sustained stream
+          // jumps. A closing generation is not acknowledged until queued
+          // packets belonging to it have been copied.
           for (const auto &p : w.pending)
             w.latest[p.channel] = std::max(w.latest[p.channel], p.sample);
           w.stuck_since = now;

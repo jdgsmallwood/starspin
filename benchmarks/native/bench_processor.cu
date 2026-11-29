@@ -23,15 +23,8 @@
 #include <spdlog/async.h>
 #include <spdlog/sinks/basic_file_sink.h>
 
-// Pin the whole process (and therefore every thread it later spawns, which
-// inherit the mask) to the CPUs of a single NUMA node.  This box is a
-// dual-socket Xeon with a *split* L3 (one ~14 MB slice per socket) and separate
-// memory controllers, so letting the scheduler scatter the producer / processor
-// / feeder / worker threads across both sockets means every ring-slot read and
-// every pinned-buffer write can cross the inter-socket link -- roughly halving
-// throughput.  Confining everything to one node keeps the ring hot in that
-// node's L3 and every access node-local (default first-touch policy then places
-// all the allocations there too, since the constructor runs on this thread).
+// Pin the process (and child threads) to one NUMA node so ring and
+// pinned-buffer accesses remain node-local and avoid cross-socket traffic.
 // Honours SPATIAL_BENCH_NODE (default 0); set to -1 to disable pinning.
 static void pin_to_numa_node(int node) {
   if (node < 0)
@@ -223,22 +216,9 @@ BenchResult run_processor_bench(double duration_s, bool with_h2d = false,
   }
 
   constexpr size_t NR_INPUT_BUFFERS = 8;
-  // Ring sizing constraints:
-  //   1. Divisible by PRODUCER_COUNT -- strided slot ownership is only
-  //      disjoint between producers when the stride divides the ring;
-  //      otherwise producers share slots and stall on each other (the
-  //      processor loop warns about this).
-  //   2. RING / PRODUCER_COUNT <= the smallest config's buffer horizon
-  //      (NR_INPUT_BUFFERS * (NR_PACKETS_FOR_CORRELATION+1) ~= 2056 packets
-  //      for the 1-channel config) -- a producer that can run further ahead
-  //      than the horizon floods the future queue and trips the stall
-  //      safety net, force-completing buffers with holes.
-  //   6144 = 3 * 2048 satisfies both.  Cache-locality matters less than in
-  //   the single-producer round (6 striding workers prefetch well past L3).
-  // 3 producers + 6 workers + the processor thread = 10 busy threads on this
-  // 10-core-per-socket box (the feeder sleeps in synchronous mode).  More of
-  // either oversubscribes the socket and collapses throughput (12 busy
-  // threads measured ~0.7 GB/s: spin-waits get descheduled).
+  // Ring size must be divisible by PRODUCER_COUNT so strided slot ownership is
+  // disjoint across producers, while keeping the per-producer ring depth within
+  // the buffer horizon.
   ProcessorState<Config, NR_INPUT_BUFFERS, DEFAULT_PACKET_RING_BUFFER_SIZE,
                  WORKER_COUNT>
       state(Config::NR_PACKETS_FOR_CORRELATION,
@@ -251,27 +231,12 @@ BenchResult run_processor_bench(double duration_s, bool with_h2d = false,
   state.set_pipeline(&pipeline);
   pipeline.set_state(&state);
 
-  // Synchronous mode: execute_pipeline() is called directly from
-  // handle_buffer_completion() (not via the async SPSC queue), avoiding the
-  // pipeline_feeder shutdown race where the feeder exits before draining
-  // pipeline_q.  Without --with-h2d, release_buffer() fires inside
-  // execute_pipeline so the cv wait in advance_to_next_buffer never blocks.
-  // With --with-h2d, execute_pipeline enqueues the H2D + callback and returns
-  // immediately; advance_to_next_buffer then blocks briefly (~microseconds for
-  // 2.5 KB at PCIe speeds) until the cudaLaunchHostFunc callback fires and
-  // calls release_buffer.
+  // Synchronous mode calls execute_pipeline() directly from
+  // handle_buffer_completion() so shutdown drains without a feeder queue race.
   state.synchronous_pipeline = true;
 
-  // Multi-threaded strided producers (the same lock-free protocol live
-  // multi-queue capture uses: reserve_write_batch_strided -> fill ->
-  // commit_write_batch; producer t owns ring slots t, t+N, t+2N, ...).  A
-  // single producer building 2664 B/packet runs in lockstep with the
-  // reassembly workers (~one 2.2 GHz core of memcpy ≈ the consumer rate), so
-  // batches stay small and fork/join overhead caps worker scaling; several
-  // producers mirror real multi-queue NIC capture and let the workers see
-  // full batches.  Correct since the completion-watermark fix in
-  // copy_data_to_input_buffer_if_able (deferred packets no longer complete
-  // buffers prematurely).
+  // Multi-threaded strided producers mirror multi-queue NIC capture using
+  // reserve_write_batch_strided -> fill -> commit_write_batch.
   state.nr_capture_threads = PRODUCER_COUNT;
 
   const auto sample_fn = [](int, int, int) {
@@ -408,8 +373,7 @@ BenchResult run_processor_bench(double duration_s, bool with_h2d = false,
                      static_cast<uint64_t>(pkt) * NR_BETWEEN_SAMPLES,
                  static_cast<uint32_t>(fpga), static_cast<uint16_t>(channel));
           }
-          // The "-1" packet (one before the buffer start) is emitted last,
-          // mirroring SyntheticPipelineRun's proven per-stream fill order.
+          // Emit the pre-window (-1) packet last for each stream.
           emit(round_start_sample - NR_BETWEEN_SAMPLES,
                static_cast<uint32_t>(fpga), static_cast<uint16_t>(channel));
         }

@@ -101,28 +101,15 @@ target_compile_definitions(ProcessorDecoupledTests PRIVATE
     SPATIAL_DECOUPLED_COMPLETION=1 SPATIAL_TIMING_DIAGNOSTICS=1
     SPATIAL_INGEST_TRACE=1)
 
-add_executable(
-  IbverbsPlacementTests test_ibverbs_placement.cu
-)
-target_link_libraries(IbverbsPlacementTests PRIVATE test_app_common)
-
-
-# Built standalone (not linked against test_app_common) so pointing.cpp's
-# casacore calls are compiled/linked entirely by the system C++ compiler --
-# see the comment blocks in pointing.hpp and src/CMakeLists.txt for why mixing
-# casacore with the CUDA/conda toolchain produces ABI-mismatched link errors.
+# Built standalone with the host C++ compiler so pointing.cpp links directly
+# against the matched CasaCore libraries.
 add_executable(
   PointingTests test_pointing.cpp $<TARGET_OBJECTS:pointing>
 )
 target_include_directories(PointingTests PRIVATE ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(PointingTests PRIVATE GTest::gtest_main ${CASACORE_LIBRARIES})
 
-# Shared high-level pipeline-test harness (tests/support/*.hpp): synthetic
-# packet builders, canonical small LambdaConfigs, a SyntheticPipelineRun driver
-# that wires a real ProcessorState to a real GPUPipeline via the synchronous
-# pipeline seam, and property-based assertion helpers. Header-only -- this
-# INTERFACE library just adds the include path so `#include "support/..."`
-# resolves, and pulls in test_app_common's dependencies.
+# Shared header-only pipeline test harness (tests/support/*.hpp).
 add_library(test_support INTERFACE)
 target_include_directories(test_support INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_support INTERFACE test_app_common)
@@ -179,10 +166,6 @@ add_executable(AntennaOrderingTests test_antenna_ordering.cu)
 target_link_libraries(AntennaOrderingTests PRIVATE test_support)
 set_target_properties(AntennaOrderingTests PROPERTIES CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
 
-add_executable(GpuDirectScatterTests test_gpudirect_scatter.cu)
-target_link_libraries(GpuDirectScatterTests PRIVATE test_support)
-set_target_properties(GpuDirectScatterTests PROPERTIES CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
-
 add_executable(FineChannelizerTests test_fine_channelizer.cu)
 target_link_libraries(FineChannelizerTests PRIVATE test_support)
 set_target_properties(FineChannelizerTests PROPERTIES CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
@@ -219,14 +202,6 @@ add_executable(FineChannelizedStarspinTests test_fine_channelized_starspin.cu)
 target_link_libraries(FineChannelizedStarspinTests PRIVATE test_support)
 set_target_properties(FineChannelizedStarspinTests PROPERTIES CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
 
-# Standalone processor-path benchmark (not a gtest — run directly).
-# Measures process_all_available_packets() throughput plus hash-lookup,
-# gettimeofday, and pool-alloc microbenchmarks for the six hot-path fixes.
-add_executable(benchmark_processor EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/benchmarks/native/benchmark_processor.cu)
-target_include_directories(benchmark_processor PRIVATE ${PROJECT_SOURCE_DIR}/tests)
-target_link_libraries(benchmark_processor PRIVATE test_app_common)
-set_target_properties(benchmark_processor PROPERTIES CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
-
 include(GoogleTest)
 gtest_discover_tests(RuntimeTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
 gtest_discover_tests(OutputTransferTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
@@ -242,7 +217,6 @@ gtest_discover_tests(ProcessorDirectNicBatchTests TEST_PREFIX "Batch.")
 gtest_discover_tests(ProcessorDirectNicBatchOptimizedTests TEST_PREFIX "Optimized.")
 gtest_discover_tests(ProcessorDirectNicBatchOptimizedBatchedTests TEST_PREFIX "OptimizedBatched.")
 gtest_discover_tests(ProcessorDirectNicTraceTests TEST_PREFIX "Trace.")
-gtest_discover_tests(IbverbsPlacementTests)
 gtest_discover_tests(PointingTests)
 gtest_discover_tests(PipelineHarnessSelfTest)
 gtest_discover_tests(PulsarFoldTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
@@ -262,7 +236,6 @@ gtest_discover_tests(AdaptivePipelineTests PROPERTIES ENVIRONMENT "${TEST_CUDA_E
 gtest_discover_tests(FineDelayTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
 gtest_discover_tests(StreamReorderTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
 gtest_discover_tests(AntennaOrderingTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
-gtest_discover_tests(GpuDirectScatterTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
 gtest_discover_tests(FineChannelizerTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
 gtest_discover_tests(FineChannelizedAntennaSpectraTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
 gtest_discover_tests(FineChannelizedBeamformedSpectraTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")

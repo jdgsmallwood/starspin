@@ -36,9 +36,9 @@ def test_replay_writes_paired_complex_voltages(tmp_path, mode, protection, calib
         "config.json": {
             "frequency_plan": {"base_frequency_hz": 0, "channel_bandwidth_hz": 781250},
             "array_location": {
-                "latitude_deg": -30.31,
-                "longitude_deg": 149.55,
-                "height_m": 240,
+                "latitude_deg": 0.0,
+                "longitude_deg": 0.0,
+                "height_m": 0,
             },
             "antenna_positions": {
                 "0": {
@@ -74,7 +74,7 @@ def test_replay_writes_paired_complex_voltages(tmp_path, mode, protection, calib
         "--sun-protection",
         protection,
         "--steering-utc",
-        "2026-10-29T02:00:00Z",
+        "2026-10-29T12:00:00Z",
         "--packet-format",
         "codif",
         "-p",

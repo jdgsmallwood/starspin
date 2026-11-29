@@ -175,7 +175,7 @@ TEST_F(PipelineHarnessSelfTest, RepeatedMultiBufferResourceLifetime) {
         "baseline",
         test_support::pipeline_factories::make_gpu_pipeline<LifetimeConfig>(
             3, &weights));
-    exercise("Starspin",
+    exercise("starspin",
              test_support::pipeline_factories::make_starspin_pipeline<
                  LifetimeConfig>(3));
     exercise("beam spectra",

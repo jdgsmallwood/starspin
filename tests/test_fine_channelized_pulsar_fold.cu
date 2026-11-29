@@ -1,11 +1,6 @@
-// Exercises pre-correlation fine channelization wired into
-// LambdaPulsarFoldPipeline. The non-RFI-mitigate path reuses
-// channelizer_output_to_col_maj_cons (same as LambdaBeamformedSpectraPipeline);
-// the RFI-mitigate path additionally reuses channelizer_output_to_corr_input
-// (same as LambdaGPUPipeline) for correlation/eigendecomposition, then
-// beamforms from the same channelizer-sourced samples_consolidated_col_maj. No
-// FFT existed here to delete -- folding is external (DSPSR reads the PSRDADA
-// ring buffer).
+// Tests fine-channelized and non-channelized LambdaPulsarFoldPipeline paths
+// (with and without RFI mitigation), runtime coarse-PFB de-ripple, DADA
+// boundary compaction, multi-FPGA delay alignment, and dynamic-range scaling.
 #include "spatial/output.hpp"
 #include "spatial/deripple.hpp"
 #include "spatial/packet_formats.hpp"
@@ -140,9 +135,7 @@ TEST_F(FineChannelizedPulsarFoldTest,
   run_and_check_physical_invariants<Config, true>();
 }
 
-// Regression guard: the original (non-channelized) delay/reorder -> beamform
-// path must keep working unmodified alongside the new channelizer wiring added
-// in the same pipeline.
+// Verify the non-channelized delay/reorder -> beamform path.
 TEST_F(FineChannelizedPulsarFoldTest,
        DisabledConfigSatisfiesPhysicalInvariants) {
   using UnchannelizedConfig = test_support::SmallSingleFPGAConfig;

@@ -177,7 +177,7 @@ protected:
   }
 };
 
-// ---- Test 2: scatter/gather round-trip (no FFT) ----------------------------
+// ---- Scatter/gather round-trip (no FFT) ------------------------------------
 
 TEST_F(FineDelayGPUTest, ScatterGatherRoundTrip) {
   // Fill aligned with recognisable constants: real = index, imag = -index
@@ -201,7 +201,7 @@ TEST_F(FineDelayGPUTest, ScatterGatherRoundTrip) {
   }
 }
 
-// ---- Test 3: zero delay → identity (full scatter+FFT+multiply+IFFT+gather) -
+// ---- Zero delay -> identity (full scatter+FFT+multiply+IFFT+gather) --------
 
 TEST_F(FineDelayGPUTest, ZeroDelayIdentity) {
   // Fill aligned with constant complex value
@@ -228,7 +228,7 @@ TEST_F(FineDelayGPUTest, ZeroDelayIdentity) {
   }
 }
 
-// ---- Test 4: known phase shift for a single complex-tone input -------------
+// ---- Known phase shift for a single complex-tone input ---------------------
 //
 // Load one antenna's time series with a pure tone at FFT bin k0.
 // After applying a correction phasor {cos(phi), sin(phi)} at bin k0 the

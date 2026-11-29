@@ -109,6 +109,14 @@ static std::string make_temp_hdf5_file() {
   return s;
 }
 
+struct TempHdf5File {
+  std::string path = make_temp_hdf5_file();
+  ~TempHdf5File() {
+    std::error_code ec;
+    fs::remove(path, ec);
+  }
+};
+
 template <typename BeamT>
 std::vector<uint16_t> beam_bits(const BeamT &beam_data) {
   const auto *ptr = reinterpret_cast<const uint16_t *>(&beam_data);
@@ -145,14 +153,15 @@ template <typename T> void fill_arrivals_data(T &arrivals_data, bool seed) {
 }
 
 TEST(HDF5BeamWriterTest, WritesBeamAndArrivalsAndSeq) {
-  std::string filename = make_temp_hdf5_file();
+  TempHdf5File temp;
+  const std::string &filename = temp.path;
   HighFive::File file(filename, HighFive::File::Truncate);
 
   HDF5BeamWriter<MockT::BeamOutputType, MockT::ArrivalOutputType> writer(file);
 
   // Prepare dummy data
-  MockT::BeamOutputType beam_data;
-  MockT::ArrivalOutputType arrival_data;
+  MockT::BeamOutputType beam_data{};
+  MockT::ArrivalOutputType arrival_data{};
 
   size_t block_idx = writer.register_block(100, 200);
   void *beam_ptr = writer.get_beam_data_landing_pointer(block_idx);
@@ -194,7 +203,8 @@ TEST(HDF5BeamWriterTest, WritesBeamAndArrivalsAndSeq) {
 }
 
 TEST(HDF5BeamWriterTest, WritesAdaptiveComplexHalfBeamDataWithExpectedLayout) {
-  std::string filename = make_temp_hdf5_file();
+  TempHdf5File temp;
+  const std::string &filename = temp.path;
   HighFive::File file(filename, HighFive::File::Truncate);
 
   using BeamT = AdaptiveWriterMockT::BeamOutputType;
@@ -241,7 +251,8 @@ TEST(HDF5BeamWriterTest, WritesAdaptiveComplexHalfBeamDataWithExpectedLayout) {
 }
 
 TEST(HDF5BeamWriterTest, BatchesAdaptiveComplexHalfBeamBlocksInOrder) {
-  std::string filename = make_temp_hdf5_file();
+  TempHdf5File temp;
+  const std::string &filename = temp.path;
   HighFive::File file(filename, HighFive::File::Truncate);
 
   using BeamT = AdaptiveWriterMockT::BeamOutputType;
@@ -317,7 +328,8 @@ TEST(HDF5BeamWriterTest, BatchesAdaptiveComplexHalfBeamBlocksInOrder) {
 }
 
 TEST(HDF5BeamWriterTest, WritesArrivalsValuesCorrectly) {
-  std::string filename = make_temp_hdf5_file();
+  TempHdf5File temp;
+  const std::string &filename = temp.path;
   HighFive::File file(filename, HighFive::File::Truncate);
 
   using BeamT = AdaptiveWriterMockT::BeamOutputType;
@@ -350,8 +362,9 @@ TEST(HDF5BeamWriterTest, WritesArrivalsValuesCorrectly) {
   EXPECT_EQ(stored, std::vector<uint8_t>(expected_ptr, expected_ptr + n));
 }
 
-TEST(HDF5BeamWriterTest, WritesVisibilities) {
-  std::string filename = make_temp_hdf5_file();
+TEST(HDF5VisibilitiesWriterTest, WritesVisibilities) {
+  TempHdf5File temp;
+  const std::string &filename = temp.path;
   HighFive::File file(filename, HighFive::File::Truncate);
 
   const int min_channel = 98;
@@ -456,8 +469,9 @@ TEST(HDF5BeamWriterTest, WritesVisibilities) {
             (std::vector<uint8_t>{0, 0, 0, 1, 1, 1, 1, 1, 1, 1}));
 }
 
-TEST(HDF5BeamWriterTest, WritesVisibilitiesMultiBlock) {
-  std::string filename = make_temp_hdf5_file();
+TEST(HDF5VisibilitiesWriterTest, WritesVisibilitiesMultiBlock) {
+  TempHdf5File temp;
+  const std::string &filename = temp.path;
   HighFive::File file(filename, HighFive::File::Truncate);
 
   const std::unordered_map<int, int> antenna_map = {
@@ -553,7 +567,8 @@ TEST(RedisWritersTest, UnavailableServerDoesNotBlockConstructionOrOutput) {
 
 TEST(HDF5VisibilitiesWriterTest,
      OptionalMonitoringObservesCompletedAndWrittenBlocks) {
-  const auto filename = make_temp_hdf5_file();
+  TempHdf5File temp;
+  const std::string &filename = temp.path;
   HighFive::File file(filename, HighFive::File::Truncate);
   HDF5VisibilitiesWriter<MockT::VisibilitiesOutputType> writer(file, 0, 0,
                                                                nullptr, 2);
@@ -573,4 +588,36 @@ TEST(HDF5VisibilitiesWriterTest,
   EXPECT_EQ(written, 0u);
   writer.flush();
   EXPECT_EQ(written, 1u);
+}
+
+TEST(HDF5EigenWriterTest, DimensionLabelsAreCommaSeparated) {
+  const auto filename = make_temp_hdf5_file();
+  {
+    HighFive::File file(filename, HighFive::File::Truncate);
+    using Values = float[2][2][4];
+    using Vectors = std::complex<float>[2][2][4][4];
+    HDF5EigenWriter<Values, Vectors> writer(file, /*deflate_level=*/0,
+                                            /*num_blocks=*/2);
+  }
+  HighFive::File verify_file(filename, HighFive::File::ReadOnly);
+  auto vec_ds = verify_file.getDataSet("eigenvectors");
+  std::string labels;
+  vec_ds.getAttribute("DIMENSION_LABELS").read(labels);
+  EXPECT_EQ(
+      labels,
+      "time,channel,polarization,eigenvalue_index,component_index,complex");
+  std::filesystem::remove(filename);
+}
+
+TEST(HDF5BeamFFTWriterTest, FlushOnEmptyBufferSucceeds) {
+  const auto filename = make_temp_hdf5_file();
+  {
+    HighFive::File file(filename, HighFive::File::Truncate);
+    using FFT = float[2][2][1][4];
+    HDF5BeamFFTWriter<FFT> writer(file, 0, 2, nullptr, /*num_blocks=*/2);
+    EXPECT_NO_THROW(writer.flush());
+  }
+  HighFive::File verify_file(filename, HighFive::File::ReadOnly);
+  EXPECT_EQ(verify_file.getDataSet("beam_ffts").getDimensions()[0], 0u);
+  std::filesystem::remove(filename);
 }

@@ -1,8 +1,8 @@
-"""Frequency axes for Lambda's complex 32/27 fine channelizer.
+"""Frequency axes for the complex 32/27 fine channelizer.
 
-Starspin and the science/DADA axis keep original FFT-shifted bins 3..29 from
-every coarse channel: 27 distinct centres per coarse channel. Older Starspin
-captures and the pulsar path keep bins 2..29 internally.
+starspin and the science/DADA axis keep original FFT-shifted bins 3..29 from
+every coarse channel (27 distinct centres per coarse channel). The internal
+processing axis keeps bins 2..29.
 """
 
 import numpy as np
@@ -22,7 +22,7 @@ def processing_frequencies_hz(min_coarse: int, coarse_channels: int) -> np.ndarr
 def unique_processing_frequencies_hz(
     min_coarse: int, coarse_channels: int
 ) -> np.ndarray:
-    """Return Starspin's 27 unique raw bins 3..29 per coarse channel."""
+    """Return starspin's 27 unique raw bins 3..29 per coarse channel."""
     return processing_frequencies_hz(min_coarse, coarse_channels)[
         science_channel_indices(coarse_channels)
     ]

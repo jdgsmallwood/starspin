@@ -64,9 +64,7 @@ extern/
 .cache/
 *.ncu-rep
 *.nsys-rep
-Dockerfile
 .DS*
-/benchmarking/*
 /benchmarks/*
 !/benchmarks/*.py
 !/benchmarks/README.md
@@ -86,7 +84,7 @@ scripts/.venv
 *.npy
 *.pcap
 !tests/fixtures/*.pcap
-//*.ms/*
+*.ms/
 *.zip
 
 # DSPSR files
@@ -108,5 +106,6 @@ scripts/.venv
 /stream_antenna_map.json
 /site.local.sh
 
-# Generated marimo session state.
+# Local agent instructions and generated marimo session state.
+/AGENTS.md
 **/__marimo__/

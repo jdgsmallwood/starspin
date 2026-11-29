@@ -9,11 +9,11 @@ fine correlation cost and would not test the intended alternative.
 
 The initial comparison uses fixed nulling ranks 0, 1, 2, and 4, with matched
 covariance integration durations and filter-update cadence. Both paths are
-compared with and without the rank-1 source protection described in Smallwood
-et al., submitted, Paper1, “Protecting Unresolved Point Sources”: restrict the
-covariance to the protected signature's orthogonal complement before selecting
-the nulled eigenmodes. Calibration, whitening and the voltage-domain filter
-must use consistent coordinates.
+compared with and without rank-1 source protection ("Protecting Unresolved Point
+Sources", Smallwood et al., submitted): restrict the covariance to the protected
+signature's orthogonal complement before selecting the nulled eigenmodes.
+Calibration, whitening, and the voltage-domain filter must use consistent
+coordinates.
 
 For the initial coarse trial, protect the Sun's signature at the coarse-channel
 centre and reuse the filter across that channel's fine bins. Measure solar
@@ -46,7 +46,7 @@ reusing production ingest, writers and existing GPU stages. Coarse and fine
 decomposition are configurations of the same pipeline, sharing beamforming,
 protection and output code. Preserve existing compile-time dimensions where
 needed; use runtime selection where practical. Keep the existing correlation-only
-Starspin interface intact. Verify the production hardware and configuration
+starspin interface intact. Verify the production hardware and configuration
 before selecting benchmark dimensions; keep deployment details local.
 
 Begin with one Sun-tracking beam, processing the two polarizations separately,
@@ -59,28 +59,29 @@ after verifying it for the selected packet format, and update once per block.
 
 The `adaptive_beam` executable selects `--decomposition weights-only|coarse|fine`,
 `--null-rank N`, `--sun-protection off|rank-one`, and an explicit
-`--calibration unity|gains`. Unity mode needs neither gains nor an eigenvalue-count
-file. Starspin also skips both files because its correlation-only path does not
-use them. Existing filtering applications retain their file-loading behavior.
+`--calibration unity|gains`. Unity mode requires neither gains nor an
+eigenvalue-count file. `starspin` also omits both files because its
+correlation-only path does not use them.
 
 Use `--record-visibilities --vis_output_file PATH` to save the raw packed
-covariance once per decomposition block, before whitening. This is unavailable
-in weights-only mode. The saved matrix is a sum, not a sample mean; its metadata
-records samples per covariance and voltage scale. Diagnostic writing adds
-transfer and storage work, so benchmark it separately from beam-only writing.
+covariance once per decomposition block, before whitening. This option is
+disabled in weights-only mode. The saved matrix is a sum rather than a sample
+mean; its metadata records samples per covariance and voltage scale. Because
+diagnostic writing adds transfer and storage work, benchmark it separately from
+beam-only writing.
 
-Fine-channel beam voltages use the production channelizer's pre-fp16 scale of
-1/64 to avoid overflow. The beam file records `fine_voltage_scale`; divide stored
-voltages by that scale to recover the unscaled channelizer voltage convention.
-Fine covariance sums carry its square, while coarse covariance sums have unity
+Fine-channel beam voltages use the channelizer's pre-fp16 scale of 1/64 to avoid
+overflow. The beam file records `fine_voltage_scale`; divide stored voltages by
+that scale to recover the unscaled channelizer voltage convention. Fine
+covariance sums carry its square, while coarse covariance sums have unity
 voltage scale. This conversion alone does not establish physical flux units.
 
-Use repeated, short, interleaved coarse/fine and protected/unprotected trials.
-Each trial has simultaneous unfiltered/filtered beam outputs. A small packet
-capture is optional: inspect sequence continuity and packet loss before using it.
-Between-trial RFI variability remains a limitation of live comparisons.
-Reuse verified FPGA boot state and matching delays throughout an observing
-session; follow AGENTS.md for verification, tuning and capture provenance.
+Use repeated, short, interleaved coarse/fine and protected/unprotected trials,
+each producing simultaneous unfiltered and filtered beam outputs. Inspect
+sequence continuity and packet loss before interpreting captures; between-trial
+RFI variability remains a limitation of live comparisons. Reuse a verified FPGA
+boot state and matching delay calibration across consecutive captures within one
+observing session.
 
 ## Calibration fallback
 
@@ -154,24 +155,22 @@ includes the OS page cache, not an fsync guarantee. Replay loss and discarded
 packets are reported; these results are not live network capacity measurements.
 
 The `bench_adaptive_beam_4_40` target exercises 40 receivers, 40 coarse channels
-and 1,120 retained fine channels, using one GPU buffer to fit the local 8 GiB
-device. Fine-channel operation does not allocate the unused legacy post-beam
-FFT buffers. Weights-only operation does not allocate eigensolver workspace;
-protected operation releases the full-space workspace before allocating its
-reduced-space workspace. Allocation and solver API failures stop the app.
-Per-matrix eigensolver failures produce an identity filter, increment the
-recorded `eigensolver_failures` counter and make the run exit unsuccessfully;
-such runs must not enter the benchmark comparison.
+and 1,120 retained fine channels, using one GPU buffer to fit within 8 GiB of
+VRAM. Fine-channel operation omits post-beam FFT buffer allocation.
+Weights-only operation omits eigensolver workspace; protected operation releases
+the full-space workspace before allocating its reduced-space workspace.
+Allocation and solver API failures stop the application. Per-matrix eigensolver
+failures produce an identity filter, increment `eigensolver_failures`, and make
+the run exit nonzero so failed runs do not enter benchmark comparisons.
 
-Weights-only and fine-decomposition operation reuse Starspin's fused raw-packet to
-channelizer-input preparation, including scales, delays and stream permutations.
-It omits the four intermediate half-voltage buffers used by the staged path.
-Beam multiplication remains ccglib's optimized complex GEMM with half inputs and
-float accumulation. `bench_weights_pipeline_40 [blocks] [gpu_buffers]` isolates
-this GPU path (including host input copies, excluding packet parsing and output
-copies/writing); `benchmarks/adaptive_beam.py --weights-only` retains the
-full replay and paired-voltage writing workload for end-to-end comparisons.
-Use `--gpu-buffers N` on the app or benchmark script to measure overlap at a
-chosen memory budget; the app records the selected count. The build default is
-unchanged, and additional buffers may exceed device memory in decomposition
-modes even when weights-only fits.
+Weights-only and fine-decomposition operation reuse `starspin`'s fused
+raw-packet to channelizer-input preparation (scales, delays, and stream
+permutations), omitting the four intermediate half-voltage buffers used by the
+staged path. Beam multiplication uses `ccglib`'s complex GEMM with half inputs
+and float accumulation. `bench_weights_pipeline_40 [blocks] [gpu_buffers]`
+isolates this GPU path (including host input copies, excluding packet parsing
+and output writing); `benchmarks/adaptive_beam.py --weights-only` runs full
+replay and paired-voltage writing for end-to-end comparisons. Pass
+`--gpu-buffers N` on the app or benchmark script to measure overlap within a
+chosen memory budget; the app records the selected count, and additional buffers
+may exceed device memory in decomposition modes even when weights-only fits.

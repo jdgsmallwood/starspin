@@ -13,16 +13,16 @@
 struct TensorMeta {
   std::vector<int> modes;
   std::vector<int64_t> extents;
-  cutensorTensorDescriptor_t desc;
-  size_t elements;
-  size_t sizeBytes;
+  cutensorTensorDescriptor_t desc = nullptr;
+  size_t elements = 0;
+  size_t sizeBytes = 0;
 
-  TensorMeta() : elements(0), sizeBytes(0) {}
+  TensorMeta() = default;
 };
 
 struct PermutationOp {
-  cutensorOperationDescriptor_t desc;
-  cutensorPlan_t plan;
+  cutensorOperationDescriptor_t desc = nullptr;
+  cutensorPlan_t plan = nullptr;
   std::string fromTensor;
   std::string toTensor;
 
@@ -40,6 +40,9 @@ public:
 
   // Destructor
   ~CutensorSetup();
+
+  CutensorSetup(const CutensorSetup &) = delete;
+  CutensorSetup &operator=(const CutensorSetup &) = delete;
 
   // Add a tensor with given modes and name
   void addTensor(const std::vector<int> &modes, const std::string &name);
@@ -67,8 +70,8 @@ public:
   size_t calculateSizeBytes(const std::vector<int> &modes) const;
 
 private:
-  cutensorHandle_t handle;
-  cutensorPlanPreference_t planPref;
+  cutensorHandle_t handle = nullptr;
+  cutensorPlanPreference_t planPref = nullptr;
   cutensorDataType_t dataType;
   uint32_t alignment;
   std::unordered_map<int, int64_t> extentMap;

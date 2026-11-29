@@ -38,7 +38,7 @@ def load_deripple(path: Path, fine_channels: int, edge_trim: int) -> dict:
 
 
 def validate_calibration_manifest(manifest: dict, deripple: dict) -> None:
-    """Require a Starspin audit embedding the exact correction table used."""
+    """Require a starspin audit embedding the exact correction table used."""
     captured_config = manifest["input_files"]["deripple"]
     if not captured_config.get("present"):
         raise ValueError("calibration visibilities were not captured with de-ripple")

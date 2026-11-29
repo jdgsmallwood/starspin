@@ -65,8 +65,8 @@ int main(int argc, char *argv[]) {
   argparse::ArgumentParser program("bench_capture");
   program.add_argument("-i", "--interfaces")
       .help("Comma-separated network interfaces to capture on (e.g. "
-            "eth0,eth0,eth0,enp...). Use 'lo' for "
-            "loopback testing with udp_sender.")
+            "eth0,eth1,eth2,eth3). Use 'lo' for loopback testing with "
+            "udp_sender.")
       .default_value(std::string("lo"));
   program.add_argument("-p", "--port")
       .help("UDP port to listen on")

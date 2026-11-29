@@ -3,17 +3,11 @@
 #include "spatial/packet_formats.hpp"
 
 // Canonical small `LambdaConfig` instantiations shared across pipeline tests.
-//
-// These intentionally mirror the smallest configs already proven to drive a
-// real GPU pipeline correctly end to end (test_pipeline.cu's
-// `Config`/`MultiFPGAConfig`), so that exact-value golden checks such as
-// test_pipeline.cu::Ex1's expected 8.0f/64.0f results keep working when ported
-// onto the shared harness in `pipeline_harness.hpp`.
 namespace test_support {
 
-// 1 channel, 1 FPGA source, 4 receivers -- the smallest layout that still
-// satisfies the Tensor Core Correlator's constraints (NR_RECEIVERS padded to a
-// multiple of 32, NR_POLARIZATIONS == 2; see CLAUDE.md "Domain gotchas").
+// 1 channel, 1 FPGA source, 4 receivers: smallest layout satisfying the
+// Tensor Core Correlator constraints (NR_PADDED_RECEIVERS a multiple of 32,
+// NR_POLARIZATIONS == 2).
 using SmallSingleFPGAConfig =
     LambdaConfig<1,    // NR_CHANNELS
                  1,    // NR_FPGA_SOURCES

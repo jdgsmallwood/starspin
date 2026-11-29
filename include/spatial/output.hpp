@@ -5,7 +5,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <complex.h>
 #include <cstdint>
 #include <cstring>
 #include <cuda_fp16.h>
@@ -24,6 +23,8 @@ template <typename T> class FFTWriter;
 
 class Output {
 public:
+  virtual ~Output() = default;
+
   // Call before ingest can release and clear the input packet's arrival flags.
   size_t register_beam_data_block_with_arrivals(FinalPacketData &packet) {
     const size_t block =
@@ -75,21 +76,15 @@ public:
 template <typename T> class SingleHostMemoryOutput : public Output {
 
 public:
-  // Time axis must match T::NR_TIME_STEPS_PER_FINE_CHANNEL
-  // (packet_formats.hpp), not the raw T::NR_PACKETS_FOR_CORRELATION *
-  // T::NR_TIME_STEPS_PER_PACKET -- the pipeline's beamformer output shrinks to
-  // the per-fine-channel length once channelization is active, and this landing
-  // buffer must match what execute_pipeline's cudaMemcpyAsync actually
-  // transfers.
+  // Time axis matches T::NR_TIME_STEPS_PER_FINE_CHANNEL so the landing buffer
+  // matches the beamformer D2H transfer for both coarse and fine-channelized
+  // configurations.
   using BeamOutput = __half[T::NR_CHANNELS][T::NR_POLARIZATIONS][T::NR_BEAMS]
                            [T::NR_TIME_STEPS_PER_FINE_CHANNEL][2];
-  static constexpr int NR_BASELINES =
-      T::NR_PADDED_RECEIVERS * (T::NR_PADDED_RECEIVERS + 1) / 2;
   using Visibilities = float[T::NR_CHANNELS][T::NR_BASELINES_UNPADDED]
                             [T::NR_POLARIZATIONS][T::NR_POLARIZATIONS][2];
-  // Pre-channelization: arrivals are packet-level (one bit per raw FPGA/coarse
-  // channel), matching T::ArrivalsOutputType /
-  // packet_data->get_arrivals_size(), not the widened T::NR_CHANNELS.
+  // Packet-level arrival flags (one bool per coarse FPGA channel), matching
+  // T::ArrivalsOutputType and packet_data->get_arrivals_size().
   using Arrivals = bool[T::NR_FPGA_CHANNELS][T::NR_PACKETS_FOR_CORRELATION + 2]
                        [T::NR_FPGA_SOURCES];
   using Eigenvalues = typename T::EigenvalueOutputType;
@@ -228,6 +223,10 @@ public:
                               sizeof(EigenmodeCounts)));
     CUDA_CHECK(cudaMallocHost((void **)&fft_output, sizeof(FFTOutput)));
   };
+  SingleHostMemoryOutput(const SingleHostMemoryOutput &) = delete;
+  SingleHostMemoryOutput &operator=(const SingleHostMemoryOutput &) = delete;
+  SingleHostMemoryOutput(SingleHostMemoryOutput &&) = delete;
+  SingleHostMemoryOutput &operator=(SingleHostMemoryOutput &&) = delete;
   ~SingleHostMemoryOutput() {
     CUDA_CHECK(cudaFreeHost(beam_data));
 #ifdef SPATIAL_THP_OUTPUT_BUFFERS
@@ -245,7 +244,7 @@ public:
     CUDA_CHECK(cudaFreeHost(eigenvectors));
     CUDA_CHECK(cudaFreeHost(nulled_eigenmode_counts));
     CUDA_CHECK(cudaFreeHost(fft_output));
-  };
+  }
 };
 
 template <typename T, typename FFTOutput = typename T::FFTOutputType,
@@ -274,16 +273,16 @@ public:
 
     if (beam_writer_ != nullptr) {
       beam_writer_->stop();
-    };
+    }
     if (vis_writer_ != nullptr) {
       vis_writer_->stop();
-    };
+    }
     if (eigen_writer_ != nullptr) {
       eigen_writer_->stop();
-    };
+    }
     if (fft_writer_ != nullptr) {
       fft_writer_->stop();
-    };
+    }
   }
 
   size_t register_beam_data_block(const size_t start_seq_num,

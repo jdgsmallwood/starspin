@@ -10,23 +10,22 @@ python3 -m venv .venv
 .venv/bin/marimo run scripts/beams_explorer.py
 ```
 
-The visibility explorer shows the HDF5 schema, capture metadata, receiver mapping,
-packet loss, and selected visibility amplitudes and phases. It accepts `.h5` and
-`.hdf5` files, including reviewer replay output named `visibilities.hdf5`.
+The visibility explorer displays the HDF5 schema, capture metadata, receiver
+mapping, packet loss, and selected visibility amplitudes and phases for `.h5`
+and `.hdf5` files (including replay output named `visibilities.hdf5`).
 
-The beam explorer reads one selected block, polarization, beam, and sample window
-of `beam_data`, then plots power against channel and sample index. It decodes the
-native writer's uint16 half-precision bit patterns. These plots use native power
-units; they do not supply flux calibration or a physical frequency/time axis.
-Detected bandpass and pulsar-fold products have different schemas.
+The beam explorer reads a selected block, polarization, beam, and sample window
+from `beam_data`, decoding `uint16` half-precision bit patterns to plot native
+power against channel and sample index. Detected bandpass and pulsar-fold
+products use different schemas.
 
-Run the viewer cell-graph regression tests with `python -m pytest tests/test_viewer_apps.py`
-after installing the viewer and test requirements. CI installs both sets.
+Run the viewer cell-graph regression tests with
+`python3 -m pytest tests/test_viewer_apps.py` after installing both
+`requirements-test.txt` and `requirements-viewer.txt`.
 
-For a remote host, forward marimo's displayed port (normally 2718), for example
+For a remote host, forward marimo's port (default 2718), for example
 `ssh -L 2718:localhost:2718 your-host`, and open the local URL.
 
-Reproducible fixtures, numerical checks, and benchmark runners live in
-[`tests/tools/`](../tests/tools/README.md), rather than this user-facing directory.
-One-off capture, launch, analysis, and legacy notebook scripts have been removed.
-Site launchers belong with external [deployment configuration](../docs/deployment.md).
+Reproducible fixtures and numerical checks are in
+[`tests/tools/`](../tests/tools/README.md). See
+[docs/deployment.md](../docs/deployment.md) for external site configuration.

@@ -32,8 +32,12 @@ void writeVectorToCSV(const std::vector<float> &times,
 }
 
 int main(int argc, char *argv[]) {
-  std::cout << "Starting....\n";
-  argparse::ArgumentParser program("pipeline");
+  argparse::ArgumentParser program("observe");
+  std::string timings_csv;
+  program.add_argument("--timings-csv")
+      .default_value(timings_csv)
+      .help("Optional CSV output path for per-block GPU timings")
+      .store_into(timings_csv);
   CommonArgs args = parse_common_args(program, argc, argv);
 
   std::signal(SIGINT, signal_handler);
@@ -103,38 +107,30 @@ int main(int argc, char *argv[]) {
           args.min_freq_channel + Config::NR_CHANNELS - 1, &active_mapping, 100,
           0, use_canonical);
 
-  // RedisBeamFFTWriter feeds the whole-band post-beamform FFT/bandpass path,
-  // which LambdaGPUPipeline permanently skips once fine channelization is
-  // active (see execute_pipeline's NR_FINE_CHANNELS==1 gate) -- spectral
-  // resolution then comes from the fine-channelized beam output directly. Skip
-  // constructing (and provisioning Redis keys for) a writer that would
-  // otherwise never receive data.
+  // Post-beamform FFT output runs only when pre-correlation fine
+  // channelization is disabled (NR_FINE_CHANNELS == 1).
   std::unique_ptr<FFTWriter<Config::FFTOutputType>> fft_writer;
   if constexpr (Config::NR_FINE_CHANNELS == 1) {
     fft_writer = std::make_unique<RedisBeamFFTWriter<Config::FFTOutputType>>(
         num_lambda_channels, nr_lambda_beams, nr_lambda_polarizations, "", 100,
         args.redis_channels_per_write);
   } else {
-    std::cout
-        << "Skipping RedisBeamFFTWriter: whole-band FFT/bandpass output is "
-           "unavailable with fine channelization enabled "
-           "(NR_OBSERVING_FINE_CHANNELS > 1)"
-        << std::endl;
+    std::cout << "Skipping RedisBeamFFTWriter: post-beamform FFT output is "
+                 "disabled when fine channelization is active "
+                 "(NR_OBSERVING_FINE_CHANNELS > 1)"
+              << std::endl;
   }
 
   auto output = std::make_shared<BufferedOutput<Config>>(
       std::move(beam_writer), std::move(vis_writer), nullptr,
       std::move(fft_writer));
 
-  BeamWeightsT<Config> h_weights;
+  BeamWeightsT<Config> h_weights{};
 
-  for (auto i = 0; i < num_lambda_channels; ++i) {
+  for (auto i = 0; i < Config::NR_CHANNELS; ++i) {
     for (auto j = 0; j < nr_lambda_receivers; ++j) {
-      // Null inputs -- receivers mapped to a negative antenna ID (-100 in
-      // AntennaMapRegistry, FPGA streams with no antenna connected) -- get
-      // zero weight so their noise is never summed into a beam. This covers
-      // the unsteered case; when steering is active, compute_steering_weights
-      // zeroes them the same way on the first refresh.
+      // Zero disconnected inputs (negative antenna IDs) so their noise is not
+      // summed into a beam.
       const auto mapping_it = active_mapping.find(j);
       const bool null_input =
           mapping_it != active_mapping.end() && mapping_it->second < 0;
@@ -182,12 +178,9 @@ int main(int argc, char *argv[]) {
 
   if (!args.fine_delays_filename.empty()) {
     if constexpr (Config::NR_FINE_CHANNELS > 1) {
-      std::cerr << "--fine-delays is not supported with fine channelization "
-                   "enabled (NR_OBSERVING_FINE_CHANNELS > 1) -- gpu-filter's "
-                   "own per-antenna delay compensation replaces the retired "
-                   "apply_fine_delay_correction() mechanism (not yet wired "
-                   "up); rebuild with NR_OBSERVING_FINE_CHANNELS=1 or drop "
-                   "--fine-delays."
+      std::cerr << "--fine-delays is only supported when "
+                   "NR_OBSERVING_FINE_CHANNELS == 1; rebuild without fine "
+                   "channelization or omit --fine-delays."
                 << std::endl;
       return 1;
     } else {
@@ -201,7 +194,7 @@ int main(int argc, char *argv[]) {
   auto capture = make_packet_captures(args);
   ObservingRun run(state, pipeline, output, capture, args);
   INFO_LOG("Ring buffer size: {} packets\n", DEFAULT_PACKET_RING_BUFFER_SIZE);
-  INFO_LOG("Starting threads....");
+  INFO_LOG("Starting threads...");
   run.start();
   std::cout << "Setup completed. Ready to receive!" << std::endl;
   monitor_app_stats(state, capture, args);
@@ -210,16 +203,19 @@ int main(int argc, char *argv[]) {
   std::cout << "Shutting down...\n";
   run.finish();
 
-  std::vector<float> run_timings;
-  run_timings.reserve(pipeline.NR_BENCHMARKING_RUNS);
-  for (auto i = 0; i < pipeline.NR_BENCHMARKING_RUNS; ++i) {
-    float ms;
-    cudaEventElapsedTime(&ms, pipeline.start_run[i], pipeline.stop_run[i]);
-    if (ms != 0.0f) {
-      run_timings.push_back(ms);
-    };
+  if (!timings_csv.empty()) {
+    std::vector<float> run_timings;
+    run_timings.reserve(pipeline.NR_BENCHMARKING_RUNS);
+    for (size_t i = 0; i < pipeline.NR_BENCHMARKING_RUNS; ++i) {
+      float ms = 0.0f;
+      if (cudaEventElapsedTime(&ms, pipeline.start_run[i],
+                               pipeline.stop_run[i]) == cudaSuccess &&
+          ms != 0.0f) {
+        run_timings.push_back(ms);
+      }
+    }
+    writeVectorToCSV(run_timings, timings_csv);
   }
-  writeVectorToCSV(run_timings, "output_timings.csv");
   FLUSH_LOG();
   spdlog::shutdown();
   std::cout << "Shutdown complete.\n";

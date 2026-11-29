@@ -106,13 +106,16 @@ public:
     if (process.count("VmRSS"))
       values["process_rss_bytes"] = process.at("VmRSS");
     const auto now = std::chrono::steady_clock::now();
+    const double elapsed =
+        last_ != std::chrono::steady_clock::time_point{}
+            ? std::chrono::duration<double>(now - last_).count()
+            : 0.0;
     timespec usage{};
     if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &usage) == 0) {
       const double seconds = usage.tv_sec + usage.tv_nsec * 1e-9;
-      if (last_ != std::chrono::steady_clock::time_point{})
+      if (elapsed > 0.0)
         values["process_cpu_percent"] =
-            100 * (seconds - process_seconds_) /
-            std::chrono::duration<double>(now - last_).count();
+            100 * (seconds - process_seconds_) / elapsed;
       process_seconds_ = seconds;
     }
     std::istringstream vm(read_text("/proc/vmstat"));
@@ -121,11 +124,9 @@ public:
     while (vm >> key >> pages) {
       if (key != "pswpin" && key != "pswpout")
         continue;
-      if (swap_.count(key) && pages >= swap_[key] &&
-          last_ != std::chrono::steady_clock::time_point{})
+      if (swap_.count(key) && pages >= swap_[key] && elapsed > 0.0)
         values[key + "_bytes_per_second"] =
-            (pages - swap_[key]) * double(sysconf(_SC_PAGESIZE)) /
-            std::chrono::duration<double>(now - last_).count();
+            (pages - swap_[key]) * double(sysconf(_SC_PAGESIZE)) / elapsed;
       swap_[key] = pages;
     }
     last_ = now;
@@ -202,9 +203,12 @@ public:
         metadata_(std::move(metadata)),
         run_(std::to_string(wall_ms()) + "-" + std::to_string(getpid())),
         prefix_("starspin:" + run_) {
-    if (!std::isfinite(interval_) || interval_ < 1 || frequencies_.empty())
+    if (!std::isfinite(interval_) || interval_ < 1)
       throw std::invalid_argument(
           "monitor interval must be finite and at least one second");
+    if (frequencies_.empty())
+      throw std::invalid_argument(
+          "monitor requires at least one frequency channel");
     metadata_["run_id"] = run_;
     metadata_["host_memory_scope"] =
         "/proc/meminfo (host view unless virtualised)";
@@ -216,7 +220,7 @@ public:
                              "integration sample counters";
     publisher_.start();
     worker_ = std::thread([this] { run(); });
-    std::fprintf(stderr, "Starspin monitoring run: %s\n", run_.c_str());
+    std::fprintf(stderr, "starspin monitoring run: %s\n", run_.c_str());
   }
   ~StarspinMonitor() {
     stopped_ = true;
@@ -231,14 +235,16 @@ public:
     if (last_counters_ != std::chrono::steady_clock::time_point{}) {
       const double elapsed =
           std::chrono::duration<double>(now - last_counters_).count();
-      for (const auto &name :
-           {"packets_received", "packets_processed", "packets_missing",
-            "packets_discarded", "nic_drops"})
-        if (values.contains(name) && counters_.contains(name) &&
-            values[name] >= counters_[name])
-          values[std::string(name) + "_per_second"] =
-              (values[name].get<double>() - counters_[name].get<double>()) /
-              elapsed;
+      if (elapsed > 0.0) {
+        for (const auto &name :
+             {"packets_received", "packets_processed", "packets_missing",
+              "packets_discarded", "nic_drops"})
+          if (values.contains(name) && counters_.contains(name) &&
+              values[name] >= counters_[name])
+            values[std::string(name) + "_per_second"] =
+                (values[name].get<double>() - counters_[name].get<double>()) /
+                elapsed;
+      }
     }
     last_counters_ = now;
     counters_ = std::move(values);

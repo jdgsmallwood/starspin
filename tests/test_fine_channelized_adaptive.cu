@@ -1,9 +1,8 @@
-// Exercises pre-correlation fine channelization wired into
-// LambdaAdaptiveBeamformedSpectraPipeline -- correlate + eigendecompose +
-// RFI-mitigate (null or shrink mode) + dual-beam beamform, reusing
-// channelizer_output_to_corr_input and corr_input_to_col_maj_cons (same as
-// LambdaGPUPipeline). The whole-band post-beam FFT/edge-trim/ downsample is
-// deleted once channelized, same treatment LambdaGPUPipeline's own FFT got.
+// Tests pre-correlation fine channelization in
+// LambdaAdaptiveBeamformedSpectraPipeline (correlate, eigendecompose,
+// RFI-mitigate in null or shrink mode, and form dual beams). When
+// NR_FINE_CHANNELS > 1, fine channelization replaces the post-beam whole-band
+// FFT stage.
 #include "spatial/output.hpp"
 #include "spatial/packet_formats.hpp"
 #include "spatial/pipeline.hpp"
@@ -286,11 +285,9 @@ TEST_F(FineChannelizedAdaptiveTest,
   EXPECT_GT(power, 0);
 }
 
-// Regression guard: the original (non-channelized) correlate+eigen+beamform+FFT
-// path must keep working unmodified alongside the new channelizer wiring added
-// in the same pipeline. Compare public beam/eigenspectrum outputs with the
-// retained staged path. Rank zero avoids comparing the two paths' different
-// whitening/filter rules.
+// Verify that fused coarse-channel preparation produces the same eigenspectra
+// and beam voltages as the staged reference path (rank zero isolates the
+// sample-preparation stage from filter differences).
 TEST_F(FineChannelizedAdaptiveTest,
        CoarsePreparationPreservesStagedEigenspectraAndVoltages) {
   auto staged = std::make_shared<AdaptiveFineChannelTestOutput<Config>>();
@@ -570,4 +567,26 @@ TEST_F(FineChannelizedAdaptiveTest, AdaptiveGraphsMatchEagerVoltages) {
     check(std::integral_constant<BeamformingMode, BeamformingMode::Fine>{},
           protect);
   }
+}
+
+TEST_F(FineChannelizedAdaptiveTest,
+       CoarseModeEigenmodeStatsReportsCoarseChannelCount) {
+  auto output = std::make_shared<AdaptiveFineChannelTestOutput<Config>>();
+  auto weights = test_support::make_unity_beam_weights<Config>();
+  BeamSteering<Config> steering({}, {}, {}, FrequencyPlan{}, 0, ArrayLocation{},
+                                1, 1);
+  std::unordered_map<int, int> ranks{{0, 1}};
+  AdaptiveBeamPipeline<Config, BeamformingMode::Coarse> pipeline(
+      1, &weights, ranks, 0, std::move(steering), /*shrink_eigenvalues=*/false,
+      /*detect_signal_eigenmodes=*/true, /*detection_threshold_delta=*/3.0f,
+      /*eigenmode_stats_interval_seconds=*/3600.0);
+  test_support::SyntheticPipelineRun<Config> driver(pipeline, output);
+  driver.run(constant_sample, constant_scale);
+  ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+
+  testing::internal::CaptureStdout();
+  pipeline.print_eigenmode_stats();
+  const std::string stats = testing::internal::GetCapturedStdout();
+  EXPECT_NE(stats.find("ch=0 pol=0"), std::string::npos);
+  EXPECT_EQ(stats.find("ch=1 pol=0"), std::string::npos);
 }

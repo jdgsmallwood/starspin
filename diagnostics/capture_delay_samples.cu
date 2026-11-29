@@ -158,17 +158,28 @@ std::vector<std::string> split(const std::string &s) {
 } // namespace
 int main(int argc, char **argv) {
   argparse::ArgumentParser args("capture_delay_samples");
-  args.add_argument("--interfaces").required();
-  args.add_argument("--seed-delays").required();
+  args.add_argument("--interfaces")
+      .required()
+      .help("Four comma-separated network interface names in FPGA order");
+  args.add_argument("--seed-delays")
+      .required()
+      .help("JSON file mapping FPGA index (0-3) to integer sample seed offset");
   args.add_argument("--channels")
       .required()
-      .help("1--40 coarse selectors retained in RAM; no FPGA retuning");
+      .help("1-40 comma-separated coarse channels retained in RAM");
   args.add_argument("--output")
       .required()
-      .help("New directory; never overwritten");
-  args.add_argument("--samples").default_value(524288).scan<'i', int>();
-  args.add_argument("--timeout").default_value(5.0).scan<'g', double>();
-  args.add_argument("--port").default_value(36001).scan<'i', int>();
+      .help("New output directory; never overwritten");
+  args.add_argument("--samples")
+      .default_value(524288)
+      .scan<'i', int>()
+      .help("Number of aligned time samples to retain (multiple of 64)");
+  args.add_argument("--timeout")
+      .default_value(5.0)
+      .scan<'g', double>()
+      .help("Capture timeout in seconds (0, 60]");
+  args.add_argument("--port").default_value(36001).scan<'i', int>().help(
+      "UDP destination port to capture");
   try {
     args.parse_args(argc, argv);
     auto names = split(args.get<std::string>("--interfaces"));
@@ -180,7 +191,7 @@ int main(int argc, char **argv) {
         channels.front() < 0 || channels.back() > 65535 ||
         std::adjacent_find(channels.begin(), channels.end()) != channels.end())
       throw std::runtime_error("require four interfaces in FPGA order and "
-                               "1--40 distinct valid channels");
+                               "1-40 distinct valid channels");
     int samples = args.get<int>("--samples");
     double timeout = args.get<double>("--timeout");
     if (samples < 4096 || samples > 524288 || samples % 64 ||
@@ -191,7 +202,11 @@ int main(int argc, char **argv) {
     if (std::filesystem::exists(output))
       throw std::runtime_error("output already exists");
     json seed;
-    std::ifstream(args.get<std::string>("--seed-delays")) >> seed;
+    const auto seed_path = args.get<std::string>("--seed-delays");
+    std::ifstream seed_file(seed_path);
+    if (!seed_file)
+      throw std::runtime_error("cannot open seed-delays file: " + seed_path);
+    seed_file >> seed;
     SharedWindow window(samples);
     std::array<std::unique_ptr<SampleState>, 4> states;
     std::array<std::unique_ptr<LibibverbsPacketCapture>, 4> inputs;

@@ -52,10 +52,7 @@ static_assert(DEFAULT_PACKET_RING_BUFFER_SIZE % 2 == 0);
 static_assert(DEFAULT_PACKET_RING_BUFFER_SIZE % 3 == 0);
 static_assert(DEFAULT_PACKET_RING_BUFFER_SIZE % 4 == 0);
 
-inline void signal_handler(int signal) {
-  INFO_LOG("Caught CTRL+C, shutting down...");
-  running = false;
-}
+inline void signal_handler(int /*signal*/) { running = false; }
 
 inline std::string make_default_filename(const std::string prefix,
                                          const int min_freq_channel,
@@ -116,14 +113,9 @@ inline int nic_numa_node(const std::string &ifname) {
 }
 
 // Pins the calling thread to the CPUs of `node`. Since CPU affinity masks are
-// inherited across clone(), calling this on the main thread before any other
-// threads are spawned pins the whole process. This box is a dual-socket Xeon
-// with a *split* L3 (one slice per socket) and separate memory controllers,
-// so letting the scheduler scatter ring-buffer/pipeline threads across both
-// sockets means every ring-slot read/write and every pinned-buffer access can
-// cross the inter-socket link -- confining everything to the GPU's node keeps
-// it node-local. node < 0 disables pinning (e.g. topology couldn't be
-// determined).
+// inherited across clone(), calling this on the main thread before spawning
+// worker threads keeps ring-buffer and pipeline memory traffic node-local on
+// multi-socket hosts. Passing node < 0 disables pinning.
 inline void pin_current_thread_to_numa_node(int node) {
   if (node < 0)
     return;
@@ -387,12 +379,10 @@ build_fpga_delay_array(const CommonArgs &args, bool log_assignments = false) {
   return fpga_delays;
 }
 
-// Builds the per-NIC packet-capture objects for an app from the parsed args,
-// centralizing the pcap-vs-live and kernel-vs-ibverbs backend choice so every
-// binary selects backends identically: offline pcap replay when --pcap-filename
-// is set, otherwise one live capture per NIC using the --capture-backend the
-// user asked for. `kernel_recv_buffer_size` tunes SO_RCVBUF for the kernel
-// backend (pulsar-fold historically uses a larger value than the others).
+// Builds packet-capture objects from parsed arguments: PCAP replay when
+// --pcap_file is set, or one live capture per NIC matching --capture-backend.
+// `kernel_recv_buffer_size` sets SO_RCVBUF for the kernel backend (apps such as
+// pulsar-fold pass a larger value).
 inline std::vector<std::unique_ptr<PacketInput>>
 make_packet_captures(const CommonArgs &args,
                      int kernel_recv_buffer_size = 256 * 1024 * 1024) {
@@ -405,20 +395,16 @@ make_packet_captures(const CommonArgs &args,
   }
 
   const bool use_ibverbs = args.capture_backend == "ibverbs";
-  const bool use_ibverbs_gpudirect =
-      args.capture_backend == "ibverbs-gpudirect";
-  if (!use_ibverbs && !use_ibverbs_gpudirect &&
-      args.capture_backend != "kernel") {
-    throw std::runtime_error(
-        "Unknown --capture-backend '" + args.capture_backend +
-        "' (expected 'kernel', 'ibverbs', or 'ibverbs-gpudirect')");
+  if (!use_ibverbs && args.capture_backend != "kernel") {
+    throw std::runtime_error("Unknown --capture-backend '" +
+                             args.capture_backend +
+                             "' (expected 'kernel' or 'ibverbs')");
   }
 #ifndef HAVE_IBVERBS
-  if (use_ibverbs || use_ibverbs_gpudirect) {
+  if (use_ibverbs) {
     throw std::runtime_error(
-        "--capture-backend=" + args.capture_backend +
-        " requested but this binary was built without libibverbs (install "
-        "libibverbs-dev and rebuild on an RDMA host)");
+        "--capture-backend=ibverbs requested but this binary was built without "
+        "libibverbs (install libibverbs-dev and rebuild on an RDMA host)");
   }
 #endif
 
@@ -426,15 +412,6 @@ make_packet_captures(const CommonArgs &args,
   for (int i = 0; i < nr_nics; ++i) {
     auto nic = args.fpga_names[i];
 #ifdef HAVE_IBVERBS
-    if (use_ibverbs_gpudirect) {
-      // GPUDirect ingest path:
-      // constructed here like every other backend, but needs an explicit
-      // arm() call once the app's pipeline/ProcessorState exist -- see
-      // arm_gpudirect_captures() below, called separately from main().
-      capture.push_back(std::make_unique<LibibverbsGpuDirectPacketCapture>(
-          nic, args.port, BUFFER_SIZE));
-      continue;
-    }
     if (use_ibverbs) {
       capture.push_back(std::make_unique<LibibverbsPacketCapture>(
           nic, args.port, BUFFER_SIZE, i, nr_nics));
@@ -447,35 +424,6 @@ make_packet_captures(const CommonArgs &args,
   }
   return capture;
 }
-
-#ifdef HAVE_IBVERBS
-// Arms every LibibverbsGpuDirectPacketCapture in `captures` against `state`
-// (a no-op for every other backend/capture type) -- must be called once,
-// after `state`'s pipeline has GPU-resident landing buffers, and before
-// spawning the capture threads that call get_packets(). See
-// LibibverbsGpuDirectPacketCapture::arm()'s doc comment for why this can't
-// happen inside make_packet_captures() itself (the pipeline doesn't exist
-// yet at that point in every app's main()).
-inline void
-arm_gpudirect_captures(std::vector<std::unique_ptr<PacketInput>> &captures,
-                       ProcessorStateBase &state) {
-  for (auto &c : captures) {
-    if (auto *gpudirect =
-            dynamic_cast<LibibverbsGpuDirectPacketCapture *>(c.get())) {
-      gpudirect->arm(state);
-    }
-  }
-}
-
-// Arms CPU-memory ibverbs captures after ProcessorState has allocated its
-// packet ring. Non-ibverbs backends implement this hook as a no-op.
-inline void arm_ibverbs_zero_copy_captures(
-    std::vector<std::unique_ptr<PacketInput>> &captures,
-    ProcessorStateBase &state) {
-  for (auto &c : captures)
-    c->arm_zero_copy(state);
-}
-#endif
 
 template <typename CaptureContainer>
 inline uint32_t get_total_capture_drops(const CaptureContainer &capture) {
@@ -588,13 +536,12 @@ inline void monitor_app_stats(ProcessorStateBase &state,
   }
 }
 
-// Registers and parses the arguments that are common to every pipeline
-// binary. Extra arguments (e.g. --pulsar-period-samples) can be added to
-// `program` before calling this function; they will be parsed in the same
-// pass.
+// Registers and parses the arguments common to every pipeline binary.
+// Extra arguments can be added to `program` before calling this function;
+// they are parsed in the same pass.
 //
-// Returns true on success; on parse failure the function prints usage to
-// stderr and calls std::exit(1).
+// Returns the populated CommonArgs on success; on parse failure prints usage
+// to stderr and calls std::exit(1).
 inline CommonArgs parse_common_args(argparse::ArgumentParser &program, int argc,
                                     char *argv[],
                                     bool load_filter_files = true) {
@@ -646,13 +593,9 @@ inline CommonArgs parse_common_args(argparse::ArgumentParser &program, int argc,
       .store_into(args.port);
 
   program.add_argument("--capture-backend")
-      .help("Live packet-capture backend: 'kernel' (SOCK_DGRAM/recvmmsg), "
-            "'ibverbs' (libibverbs raw-packet QP, requires an RDMA NIC and a "
-            "build with libibverbs), or 'ibverbs-gpudirect' (GPUDirect RDMA "
-            "straight into GPU memory, requires an RDMA NIC with GPUDirect/"
-            "nvidia-peermem support in addition to libibverbs -- see the "
-            "arm_gpudirect_captures() call every app using this backend must "
-            "make once its pipeline exists)")
+      .help("Live packet-capture backend: 'kernel' (SOCK_DGRAM/recvmmsg) or "
+            "'ibverbs' (libibverbs raw-packet QP; requires an RDMA NIC and a "
+            "build with libibverbs)")
       .default_value(std::string("kernel"))
       .store_into(args.capture_backend);
 
@@ -693,7 +636,7 @@ inline CommonArgs parse_common_args(argparse::ArgumentParser &program, int argc,
       .store_into(args.fine_delays_filename);
 
   program.add_argument("-e", "--eigenvalue-num-filename")
-      .help("JSON file with number of eigenvalues to num per channel")
+      .help("JSON file with the number of eigenvalues to null per channel")
       .default_value("nr-signal-eigenvalues.json")
       .store_into(args.nr_signal_eigenvectors_filename);
 
@@ -706,9 +649,8 @@ inline CommonArgs parse_common_args(argparse::ArgumentParser &program, int argc,
 
   program.add_argument("--detect-signal-eigenmodes")
       .help("Automatically detect the number of interfering eigenmodes per "
-            "(channel, polarization) using the percentile-threshold rule "
-            "from pasguide.tex instead of using fixed counts from "
-            "--eigenvalue-num-filename")
+            "(channel, polarization) using a percentile-threshold rule "
+            "instead of fixed counts from --eigenvalue-num-filename")
       .default_value(false)
       .implicit_value(true)
       .store_into(args.detect_signal_eigenmodes);
@@ -782,8 +724,9 @@ inline CommonArgs parse_common_args(argparse::ArgumentParser &program, int argc,
 
   program.add_argument("--stream-antenna-map")
       .help("JSON file mapping each (FPGA, stream) to its physical antenna_id "
-            "and x_pol_index.  When supplied, the pipeline reorders receivers "
-            "into canonical antenna-ID order and ensures pol 0 = X.")
+            "and canonical polarization (0 = X, 1 = Y). When supplied, the "
+            "pipeline reorders receivers into ascending antenna-ID order with "
+            "pol 0 = X.")
       .default_value(std::string(""))
       .store_into(args.stream_antenna_map_filename);
 
@@ -810,11 +753,6 @@ inline CommonArgs parse_common_args(argparse::ArgumentParser &program, int argc,
     args.packet_format = packet_format == "codif"    ? PacketFormat::Codif
                          : packet_format == "lambda" ? PacketFormat::Lambda
                                                      : PacketFormat::Auto;
-    if (args.packet_format == PacketFormat::Codif &&
-        args.pcap_filename.empty() &&
-        args.capture_backend == "ibverbs-gpudirect")
-      throw std::runtime_error(
-          "CODIF requires --capture-backend kernel or ibverbs");
     if (!beam_excluded_antennas_csv.empty()) {
       std::stringstream excluded(beam_excluded_antennas_csv);
       std::string token;
@@ -909,20 +847,16 @@ inline CommonArgs parse_common_args(argparse::ArgumentParser &program, int argc,
       json sig = json::parse(e);
       for (const auto &[key, value] : sig.items()) {
         args.nr_signal_eigenvectors[std::stoi(key)] = value;
-        std::cout << "setting nr_signal_eigenvectors for channel " << key
-                  << " to " << value << std::endl;
+        DEBUG_LOG("nr_signal_eigenvectors[{}] = {}", key, value.get<int>());
       }
     }
-
-    std::cout << args.config.dump(4) << std::endl;
 
     std::ifstream j(args.fpga_delay_file);
     json delays = json::parse(j);
 
     for (const auto &[key, value] : delays.items()) {
       args.fpga_delays[std::stoi(key)] = value;
-      std::cout << "setting FPGA delays for Alveo " << key << " to " << value
-                << std::endl;
+      DEBUG_LOG("FPGA delay[{}] = {}", key, value.get<int64_t>());
     }
 
     // FPGA-ID → NIC name table.  config.json "network_interfaces" populates
@@ -1077,18 +1011,12 @@ inline CommonArgs parse_common_args(argparse::ArgumentParser &program, int argc,
 }
 
 inline std::shared_ptr<spdlog::async_logger> setup_logger(bool debug_logging) {
-
   static auto tp = std::make_shared<spdlog::details::thread_pool>(4 * 8192, 2);
   auto app_logger = std::make_shared<spdlog::async_logger>(
       "async_logger",
       std::make_shared<spdlog::sinks::basic_file_sink_mt>("app.log", true), tp,
       spdlog::async_overflow_policy::overrun_oldest);
 
-  // auto app_logger = spdlog::basic_logger_mt<spdlog::async_factory>(
-  //   "async_logger", "app.log", true);
-
-  // auto app_logger = spdlog::basic_logger_mt("packet_processor_live_logger",
-  //                                         "app.log", /*truncate*/ true);
   if (debug_logging) {
     app_logger->set_level(spdlog::level::debug);
   } else {
@@ -1102,12 +1030,11 @@ inline std::shared_ptr<spdlog::async_logger> setup_logger(bool debug_logging) {
 
 template <typename T>
 inline typename T::AntennaGains get_gains_structure(CommonArgs &args) {
-  // AntennaGains objects should be [Channel][Pol][Antenna]
+  // AntennaGains layout: [Channel][Pol][Antenna].
   typename T::AntennaGains output{};
   for (auto i = 0; i < T::NR_FPGA_CHANNELS; ++i) {
     for (auto j = 0; j < T::NR_POLARIZATIONS; ++j) {
       for (auto f = 0; f < T::NR_FPGA_SOURCES; ++f) {
-        int fpga_id = args.fpga_id_vec[f];
         for (auto k = 0; k < T::NR_RECEIVERS_PER_PACKET; ++k) {
           int receiver_idx = f * T::NR_RECEIVERS_PER_PACKET + k;
           int antenna_id = args.antenna_mapping[receiver_idx];
@@ -1135,11 +1062,9 @@ inline typename T::AntennaGains get_gains_structure(CommonArgs &args) {
 
                 args.gains["weights"][std::to_string(args.min_freq_channel + i)]
                           [pol_string][std::to_string(antenna_id)]["imag"]};
-          } catch (const std::exception &err) {
-            std::cout << "Gain not found for channel "
-                      << std::to_string(args.min_freq_channel + i) << " pol "
-                      << pol_string << " receiver_idx " << receiver_idx
-                      << std::endl;
+          } catch (const std::exception &) {
+            DEBUG_LOG("Gain not found for channel {} pol {} receiver_idx {}",
+                      args.min_freq_channel + i, pol_string, receiver_idx);
             val = {1.0f, 0.0f};
           }
 
@@ -1148,26 +1073,22 @@ inline typename T::AntennaGains get_gains_structure(CommonArgs &args) {
             val = {1.0f, 0.0f};
             mag = 1.0f;
           }
-          // we take the conjugate and divide by the magnitude to
-          // correct for both the phase and the amplitude.
+          // Apply conj(g) / |g|^2 to invert both phase and amplitude.
           output[i][j][receiver_idx] = {val.real() / mag, -val.imag() / mag};
-          std::cout << "Gain for channel " << args.min_freq_channel + i
-                    << ", pol " << pol_string << " FPGA " << f << " receiver "
-                    << k << " is " << val.real() << " + " << val.imag()
-                    << "j.\n";
+          DEBUG_LOG("Gain ch={} pol={} fpga={} rx={}: {} + {}j",
+                    args.min_freq_channel + i, pol_string, f, k, val.real(),
+                    val.imag());
         }
       }
     }
   }
   return output;
-};
+}
 
-// Canonical-order version of get_gains_structure.  Iterates canonical receiver
-// indices 0..NR_RECEIVERS-1 using the supplied canonical_mapping (canonical_idx
-// → antenna_id), producing gains[channel][pol][canonical_idx].  Unused slots
-// (antenna_id == -1) receive identity gain {1,0}.  Pol 0 → "XX", pol 1 → "YY"
-// — matching the reorder kernel's convention that pol 0 = X in
-// samples_reordered.
+// Canonical-order version of get_gains_structure. Iterates canonical receiver
+// indices 0..NR_RECEIVERS-1 using canonical_mapping (canonical_idx ->
+// antenna_id), producing gains[channel][pol][canonical_idx]. Unused slots
+// (antenna_id == -1) receive unity gain {1, 0}. Pol 0 -> "XX", pol 1 -> "YY".
 template <typename T>
 inline typename T::AntennaGains get_gains_structure_canonical(
     CommonArgs &args, const std::unordered_map<int, int> &canonical_mapping) {
@@ -1187,21 +1108,22 @@ inline typename T::AntennaGains get_gains_structure_canonical(
                 args.gains["weights"][std::to_string(args.min_freq_channel + i)]
                           [pol_string][std::to_string(antenna_id)]["imag"]};
           } catch (const std::exception &) {
-            std::cout << "Gain not found for channel "
-                      << std::to_string(args.min_freq_channel + i) << " pol "
-                      << pol_string << " canonical_idx " << k << " (antenna "
-                      << antenna_id << ")\n";
+            DEBUG_LOG("Gain not found for channel {} pol {} canonical_idx {} "
+                      "(antenna {})",
+                      args.min_freq_channel + i, pol_string, k, antenna_id);
             val = {1.0f, 0.0f};
           }
         }
         float mag = val.real() * val.real() + val.imag() * val.imag();
-        if (mag < 1e-12f)
+        if (mag < 1e-12f) {
+          val = {1.0f, 0.0f};
           mag = 1.0f;
+        }
         output[i][j][k] = {val.real() / mag, -val.imag() / mag};
-        std::cout << "Canonical gain for channel " << args.min_freq_channel + i
-                  << ", pol " << pol_string << " canonical_idx " << k
-                  << " (antenna " << antenna_id << "): " << val.real() << " + "
-                  << val.imag() << "j.\n";
+        DEBUG_LOG("Canonical gain ch={} pol={} canonical_idx={} (antenna {}): "
+                  "{} + {}j",
+                  args.min_freq_channel + i, pol_string, k, antenna_id,
+                  val.real(), val.imag());
       }
     }
   }

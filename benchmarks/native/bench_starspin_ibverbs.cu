@@ -9,6 +9,7 @@
 #include <memory>
 #include <sstream>
 #include <thread>
+#include <unordered_map>
 
 #ifdef HAVE_IBVERBS
 namespace {
@@ -217,6 +218,36 @@ std::vector<std::string> split(const std::string &s) {
     out.push_back(part);
   return out;
 }
+
+std::vector<int> cpus_for_node(int node) {
+  std::ifstream in("/sys/devices/system/node/node" + std::to_string(node) +
+                   "/cpulist");
+  std::string line;
+  if (!std::getline(in, line) || line.empty())
+    throw std::runtime_error("cannot read cpulist for NUMA node " +
+                             std::to_string(node));
+  std::vector<int> cpus;
+  for (const auto &token : split(line)) {
+    const size_t dash = token.find('-');
+    const int lo = std::stoi(token.substr(0, dash));
+    const int hi =
+        dash == std::string::npos ? lo : std::stoi(token.substr(dash + 1));
+    for (int c = lo; c <= hi; ++c)
+      cpus.push_back(c);
+  }
+  return cpus;
+}
+
+std::array<int, 4> parse_cpu_quad(const std::string &arg, const char *flag) {
+  const auto parts = split(arg);
+  if (parts.size() != 4)
+    throw std::runtime_error(std::string(flag) +
+                             " requires four comma-separated CPU indices");
+  std::array<int, 4> cpus{};
+  for (size_t i = 0; i < 4; ++i)
+    cpus[i] = std::stoi(parts[i]);
+  return cpus;
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -225,8 +256,21 @@ int main(int argc, char **argv) {
   args.add_argument("--layout")
       .default_value(std::string("split"))
       .help("split or whole");
-  args.add_argument("--interfaces").required();
-  args.add_argument("--seconds").default_value(15).scan<'i', int>();
+  args.add_argument("--interfaces")
+      .required()
+      .help("Four comma-separated NIC names");
+  args.add_argument("--seconds")
+      .default_value(15)
+      .scan<'i', int>()
+      .help("Measurement duration in seconds (2-120)");
+  args.add_argument("--capture-cpus")
+      .default_value(std::string())
+      .help("Four comma-separated capture CPU indices (default: auto-select "
+            "from each NIC's NUMA node)");
+  args.add_argument("--consumer-cpus")
+      .default_value(std::string())
+      .help("Four comma-separated ring-consumer CPU indices (default: "
+            "auto-select from each NIC's NUMA node)");
   try {
     args.parse_args(argc, argv);
     const auto mode = args.get<std::string>("--mode");
@@ -241,8 +285,34 @@ int main(int argc, char **argv) {
     const int seconds = args.get<int>("--seconds");
     if (seconds < 2 || seconds > 120)
       throw std::runtime_error("seconds out of range");
-    constexpr int capture_cpu[4] = {1, 11, 13, 15};
-    constexpr int worker_cpu[4] = {3, 16, 17, 18};
+    std::array<int, 4> capture_cpu{};
+    std::array<int, 4> worker_cpu{};
+    const auto cap_arg = args.get<std::string>("--capture-cpus");
+    const auto con_arg = args.get<std::string>("--consumer-cpus");
+    std::unordered_map<int, std::vector<int>> node_cpus;
+    std::unordered_map<int, size_t> node_cursor;
+    auto next_cpu_on_node = [&](int node) {
+      auto &pool = node_cpus[node];
+      if (pool.empty())
+        pool = cpus_for_node(node);
+      auto &cursor = node_cursor[node];
+      if (cursor >= pool.size())
+        throw std::runtime_error("not enough CPUs on NUMA node " +
+                                 std::to_string(node));
+      return pool[cursor++];
+    };
+    if (!cap_arg.empty()) {
+      capture_cpu = parse_cpu_quad(cap_arg, "--capture-cpus");
+    } else {
+      for (int i = 0; i < 4; ++i)
+        capture_cpu[i] = next_cpu_on_node(node_for_nic(names[i]));
+    }
+    if (!con_arg.empty()) {
+      worker_cpu = parse_cpu_quad(con_arg, "--consumer-cpus");
+    } else {
+      for (int i = 0; i < 4; ++i)
+        worker_cpu[i] = next_cpu_on_node(node_for_nic(names[i]));
+    }
     std::array<std::unique_ptr<Nic>, 4> nics;
     for (int i = 0; i < 4; ++i)
       nics[i] = std::make_unique<Nic>(names[i], capture_cpu[i], worker_cpu[i],

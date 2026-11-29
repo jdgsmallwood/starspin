@@ -3,32 +3,26 @@
 template <typename T>
 class LambdaBeamformedSpectraPipeline : public GPUPipeline {
 private:
-  static constexpr int NR_TIMES_PER_BLOCK = 128 / 16; // NR_BITS;
+  static constexpr int NR_TIMES_PER_BLOCK = 128 / 16; // fp16 pipeline
 
   static_assert((T::NR_PACKETS_FOR_CORRELATION * T::NR_TIME_STEPS_PER_PACKET) %
                         T::NR_FINE_CHANNELS ==
                     0,
                 "NR_PACKETS_FOR_CORRELATION * NR_TIME_STEPS_PER_PACKET must "
-                "divide evenly "
-                "by NR_FINE_CHANNELS");
-  // Per-fine-channel block count -- identical formula to LambdaGPUPipeline;
-  // equals today's value when NR_FINE_CHANNELS == 1.
+                "divide evenly by NR_FINE_CHANNELS");
   static constexpr int NR_BLOCKS_FOR_CORRELATION =
       (T::NR_PACKETS_FOR_CORRELATION * T::NR_TIME_STEPS_PER_PACKET /
        T::NR_FINE_CHANNELS) /
       NR_TIMES_PER_BLOCK;
   static constexpr int NR_TIME_STEPS_FOR_CORRELATION =
       T::NR_PACKETS_FOR_CORRELATION * T::NR_TIME_STEPS_PER_PACKET;
-  // Post-channelization per-(fine-)channel time length -- what BeamformerOutput
-  // and the beamforming GEMM actually operate on. Equals
-  // NR_TIME_STEPS_FOR_CORRELATION when NR_FINE_CHANNELS == 1.
+  // Post-channelization time samples per channel.
   static constexpr int NR_TIME_STEPS_PER_FINE_CHANNEL =
       T::NR_TIME_STEPS_PER_FINE_CHANNEL;
   static_assert(NR_TIME_STEPS_PER_FINE_CHANNEL ==
                     NR_BLOCKS_FOR_CORRELATION * NR_TIMES_PER_BLOCK,
                 "NR_TIME_STEPS_PER_FINE_CHANNEL (LambdaConfig) and "
-                "NR_BLOCKS_FOR_CORRELATION * "
-                "NR_TIMES_PER_BLOCK (this pipeline) must agree");
+                "NR_BLOCKS_FOR_CORRELATION * NR_TIMES_PER_BLOCK must agree");
   static constexpr int COMPLEX = 2;
 
   using FFTCUFFTInputType = float2[T::NR_CHANNELS][T::NR_POLARIZATIONS]
@@ -62,10 +56,8 @@ private:
     DevicePtr<BeamformerOutput> beamformer_output;
     DevicePtr<void> cufft_work_area;
 
-    // Fine-channelization scratch (only used when T::NR_FINE_CHANNELS > 1;
-    // allocated unconditionally for simplicity, matching LambdaGPUPipeline's
-    // PipelineResources -- a modest, documented memory cost for
-    // NR_FINE_CHANNELS == 1 configs).
+    // Fine-channelization scratch (allocated only when T::NR_FINE_CHANNELS >
+    // 1).
     DevicePtr<typename FineChannelizer<T>::FilterInputType> channelizer_input;
     DevicePtr<typename FineChannelizer<T>::FilterOutputType> channelizer_output;
 
@@ -86,16 +78,20 @@ private:
           samples_reordered(
               make_device_ptr<typename T::HalfPacketAlignedSamplesType>()),
           samples_cufft_input(make_device_ptr<FFTCUFFTInputType>()),
-          samples_cufft_output(make_device_ptr<FFTCUFFTOutputType>()),
+          samples_cufft_output(make_device_ptr_if<FFTCUFFTOutputType,
+                                                  T::NR_FINE_CHANNELS == 1>()),
           cufft_downsampled_output(make_device_ptr<FFTOutputType>()),
           weights(make_device_ptr<BeamWeights>()),
           weights_permuted(make_device_ptr<BeamWeights>()),
           beamformer_output(make_device_ptr<BeamformerOutput>()),
-          cufft_work_area(make_device_ptr<void>(work_size)),
+          cufft_work_area(
+              make_device_ptr_if<void, T::NR_FINE_CHANNELS == 1>(work_size)),
           channelizer_input(
-              make_device_ptr<typename FineChannelizer<T>::FilterInputType>()),
-          channelizer_output(make_device_ptr<
-                             typename FineChannelizer<T>::FilterOutputType>()) {
+              make_device_ptr_if<typename FineChannelizer<T>::FilterInputType,
+                                 (T::NR_FINE_CHANNELS > 1)>()),
+          channelizer_output(
+              make_device_ptr_if<typename FineChannelizer<T>::FilterOutputType,
+                                 (T::NR_FINE_CHANNELS > 1)>()) {
       // Stream Creation
       CUDA_CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
       CUDA_CHECK(
@@ -123,44 +119,24 @@ private:
   // Resource addresses must stay fixed while streams and graphs use them.
   std::deque<PipelineResources> buffers;
 
-  typename T::AntennaGains *d_gains;
-  // We are converting it to fp16 so this should not be changable anymore.
+  typename T::AntennaGains *d_gains = nullptr;
 
   inline static const __half alpha = __float2half(1.0f);
 
   static constexpr float alpha_32 = 1.0f;
-  // a = unpadded baselines
-  // b = block
-  // c = channel (widened, post-channelization T::NR_CHANNELS -- used by
-  // everything except
-  //     modePacket/modePacketPreAlign, which are pre-channelization and use 'C'
-  //     instead)
-  // C = NR_FPGA_CHANNELS, used only by modePacket/modePacketPreAlign (see
-  // LambdaGPUPipeline's
-  //     identical convention)
-  // d = padded receivers
-  // f = fpga
-  // g = packets for correlation + 2 (pre-alignment padding, dropped by
-  // apply_delays_launch) l = baseline m = beam n = receivers per packet o =
-  // packets for correlation p = polarization q = second polarization r =
-  // receiver s = time consolidated <block x time> t = times per block u = time
-  // steps per packet z = complex
-
+  // Mode axes:
+  // c = post-channelization channels, C = pre-channelization FPGA channels,
+  // f = fpga, g = packets for correlation + 2, m = beam,
+  // n = receivers per packet, o = packets for correlation,
+  // p = polarization, r = receiver, s = time samples per channel,
+  // u = time steps per packet, z = complex.
   inline static const std::vector<int> modePacket{'C', 'g', 'f', 'u',
                                                   'n', 'p', 'z'};
-  // Only actually invoked when T::NR_FINE_CHANNELS > 1 -- bridges
-  // d_samples_half into the layout
-  // apply_delays_launch/reorder_streams_launch/reorder_to_filter_input expect
-  // (same pattern LambdaGPUPipeline uses ahead of channelization).
   inline static const std::vector<int> modePacketPreAlign{'f', 'g', 'u', 'C',
                                                           'n', 'p', 'z'};
   inline static const std::vector<int> modePlanar{'c', 'p', 'z', 'f',
                                                   'n', 'o', 'u'};
   inline static const std::vector<int> modeCUFFTInput{'c', 'p', 'm', 's', 'z'};
-  // We need the planar samples matrix to be in column-major memory layout
-  // which is equivalent to transposing time and receiver structure here.
-  // We also squash the b,t axes into s = block * time
-  // CCGLIB requires that we have BLOCK x COMPLEX x COL x ROW structure.
   inline static const std::vector<int> modePlanarCons = {'c', 'p', 'z',
                                                          'f', 'n', 's'};
   inline static const std::vector<int> modePlanarColMajCons = {'c', 'p', 'z',
@@ -173,8 +149,6 @@ private:
                                                          'r'};
 
   inline static const std::unordered_map<int, int64_t> extent = {
-
-      {'b', NR_BLOCKS_FOR_CORRELATION},
       {'c', T::NR_CHANNELS},
       {'C', T::NR_FPGA_CHANNELS},
       {'f', T::NR_FPGA_SOURCES},
@@ -183,13 +157,10 @@ private:
       {'n', T::NR_RECEIVERS_PER_PACKET},
       {'o', T::NR_PACKETS_FOR_CORRELATION},
       {'p', T::NR_POLARIZATIONS},
-      {'q', T::NR_POLARIZATIONS}, // 2nd polarization for baselines
       {'r', T::NR_RECEIVERS},
       {'s', NR_BLOCKS_FOR_CORRELATION *NR_TIMES_PER_BLOCK},
-      {'t', NR_TIMES_PER_BLOCK},
       {'u', T::NR_TIME_STEPS_PER_PACKET},
-      {'z', 2}, // real, imaginary
-
+      {'z', 2},
   };
 
   CutensorSetup tensor_16;
@@ -199,37 +170,24 @@ private:
   std::atomic<int> last_frame_processed;
 
   BeamWeights *h_weights;
-  // See the comment on this member in LambdaGPUPipeline (pipeline.hpp above)
-  // -- same helper, same inert-when-unsteered contract.
+  // Periodically refreshes b.weights for tracked beam targets (no-op when
+  // steering is disabled).
   BeamSteering<T> beam_steering_;
-
-  static constexpr int fft_total_packets_per_block =
-      T::NR_CHANNELS * T::NR_PACKETS_FOR_CORRELATION * T::NR_FPGA_SOURCES;
-  int fft_missing_packets;
 
   // Fine-channelization path (only used when T::NR_FINE_CHANNELS > 1).
   std::unique_ptr<FineChannelizer<T>> channelizer_;
-  // [NR_FPGA_SOURCES], zeroed -- this pipeline never supported delay
-  // correction; these tables exist only so
-  // apply_delays_launch/reorder_streams_launch can bridge samples_pre_align
-  // into reorder_to_filter_input's expected samples_reordered layout as a true
-  // no-op reshape.
+  // Zeroed delays and identity permutations used to reshape into filter input.
   int *d_subpacket_delays = nullptr;
-  int *d_stream_perm_recv = nullptr,
-      *d_stream_perm_pol = nullptr; // identity by default
+  int *d_stream_perm_recv = nullptr, *d_stream_perm_pol = nullptr;
 
 public:
   void execute_pipeline(FinalPacketData *packet_data,
                         const bool dummy_run = false) override {
 
     auto &b = buffers[current_buffer];
-    // Re-steer tracked beams if due -- inert no-op when steering is disabled
-    // (no --targets-filename). A due refresh enqueues the new weights onto
-    // *every* buffer's stream in this one call, so all buffers always run
-    // with identical weights. Must run here, before anything below reads
-    // b.weights, and only from this single-threaded pipeline_feeder context
-    // -- see the BeamSteering<T> comment block (pipeline.hpp above) for why
-    // that ordering is what makes this safe without extra synchronization.
+    // Refresh steered weights on every buffer stream when due (no-op when
+    // beam steering is disabled). Runs on the single feeder thread before any
+    // work below reads b.weights.
     beam_steering_.maybe_refresh_for_block(packet_data->start_seq_id,
                                            dummy_run);
 
@@ -292,7 +250,7 @@ public:
           (__half *)b.samples_consolidated_col_maj.get(), b.stream);
     }
 
-    // this only needs to be run once.
+    // Convert current beam weights to ccglib planar layout.
     tensor_16.runPermutation("weightsInputToCCGLIB", alpha,
                              (__half *)b.weights.get(),
                              (__half *)b.weights_permuted.get(), b.stream);
@@ -305,11 +263,8 @@ public:
                              (float *)b.beamformer_output.get(),
                              (float *)b.samples_cufft_input.get(), b.stream);
 
-    // gpu-filter has already done the frequency decomposition once channelized
-    // (that's what the widened T::NR_CHANNELS axis now is) -- skip the
-    // redundant whole-band FFT and detect+downsample directly from
-    // samples_cufft_input (identical layout to samples_cufft_output, see their
-    // matching type declarations above).
+    // Run post-beamform FFT only when pre-beamform fine channelization is
+    // disabled; otherwise detect and downsample directly on the fine channels.
     if constexpr (T::NR_FINE_CHANNELS == 1) {
       CUFFT_CHECK(cufftXtExec(b.fft_plan, (void *)b.samples_cufft_input.get(),
                               (void *)b.samples_cufft_output.get(),
@@ -323,8 +278,6 @@ public:
         T::NR_POLARIZATIONS, NR_TIME_STEPS_PER_FINE_CHANNEL, T::NR_BEAMS,
         T::FFT_DOWNSAMPLE_FACTOR, b.stream);
     if (output_ != nullptr && !dummy_run) {
-      // -1, -1 is required but not used. Interface allows for single channel /
-      // pol to be passed but this implementation does not use it.
       size_t fft_block_num =
           output_->register_fft_block(start_seq_num, end_seq_num);
       submit_fft_output(output_, fft_block_num,
@@ -427,10 +380,9 @@ public:
         CUFFT_CHECK(cufftSetWorkArea(b.fft_plan, b.cufft_work_area.get()));
       }
 
-      cudaMemcpy(b.weights.get(), h_weights, sizeof(BeamWeights),
-                 cudaMemcpyDefault);
-      // Registered before the warmup run below, so the first (always-overdue)
-      // maybe_refresh() steers every buffer in one shot.
+      CUDA_CHECK(cudaMemcpy(b.weights.get(), h_weights, sizeof(BeamWeights),
+                            cudaMemcpyDefault));
+      // Register before warmup so the first refresh steers every buffer.
       beam_steering_.register_buffer(b.weights.get(), b.stream);
     }
     last_frame_processed = 0;
@@ -456,10 +408,8 @@ public:
                              CUTENSOR_COMPUTE_DESC_16F, "weightsInputToCCGLIB");
     tensor_32.addPermutation("beamCCGLIB", "cufftInput",
                              CUTENSOR_COMPUTE_DESC_32F, "beamToCUFFTInput");
-    cudaDeviceSynchronize();
-    // warm up the pipeline.
-    // This will JIT the template kernels to avoid having a long startup time
-    // Because everything is zeroed it should have negligible effect on output.
+    CUDA_CHECK(cudaDeviceSynchronize());
+    // Warm up the pipeline to JIT-compile kernels before live packets arrive.
     typename T::PacketFinalDataType warmup_packet;
     std::memset(warmup_packet.samples, 0,
                 warmup_packet.get_samples_elements_size());
@@ -467,8 +417,8 @@ public:
                 warmup_packet.get_scales_element_size());
     std::memset(warmup_packet.arrivals, 0, warmup_packet.get_arrivals_size());
     execute_pipeline(&warmup_packet, true);
-    cudaDeviceSynchronize();
-  };
+    CUDA_CHECK(cudaDeviceSynchronize());
+  }
 
   ~LambdaBeamformedSpectraPipeline() {
     if (d_gains)

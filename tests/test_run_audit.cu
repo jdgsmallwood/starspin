@@ -51,41 +51,44 @@ TEST(HDF5RunAuditTest, EmbedsManifestAndBidirectionalMappings) {
     write_hdf5_run_audit(file, args, 1, argv, 2, 2);
   }
 
-  HighFive::File file(hdf_path, HighFive::File::ReadOnly);
-  std::string text;
-  file.getDataSet("audit/run_manifest_json").read(text);
-  const auto manifest = json::parse(text);
-  EXPECT_EQ(manifest["command_line"], json::array({"observe_2_2"}));
-  EXPECT_EQ(manifest["normalized"]["selected_fpga_ids"], json::array({9, 4}));
-  EXPECT_EQ(manifest["input_files"]["config"]["content"],
-            R"({"source":"test"})");
-  EXPECT_EQ(manifest["input_files"]["deripple"]["content"],
-            R"({"response_id":"test-response"})");
-  EXPECT_FALSE(manifest["input_files"]["stream_antenna_map"]["present"]);
-  EXPECT_TRUE(manifest["build"].contains("git_commit"));
-  EXPECT_EQ(manifest["forward_mapping"].size(), 8);
-  EXPECT_EQ(manifest["reverse_mapping"].size(), 8);
+  {
+    HighFive::File file(hdf_path, HighFive::File::ReadOnly);
+    std::string text;
+    file.getDataSet("audit/run_manifest_json").read(text);
+    const auto manifest = json::parse(text);
+    EXPECT_EQ(manifest["command_line"], json::array({"observe_2_2"}));
+    EXPECT_EQ(manifest["normalized"]["selected_fpga_ids"], json::array({9, 4}));
+    EXPECT_EQ(manifest["input_files"]["config"]["content"],
+              R"({"source":"test"})");
+    EXPECT_EQ(manifest["input_files"]["deripple"]["content"],
+              R"({"response_id":"test-response"})");
+    EXPECT_FALSE(manifest["input_files"]["stream_antenna_map"]["present"]);
+    EXPECT_TRUE(manifest["build"].contains("git_commit"));
+    EXPECT_EQ(manifest["forward_mapping"].size(), 8);
+    EXPECT_EQ(manifest["reverse_mapping"].size(), 8);
 
-  auto forward = file.getDataSet("audit/forward_stream_mapping");
-  EXPECT_EQ(forward.getDimensions(), (std::vector<size_t>{8, 12}));
-  std::vector<int> fwd(8 * 12);
-  forward.read_raw(fwd.data());
-  EXPECT_EQ(fwd[0 * 12 + 2], 9);
-  EXPECT_EQ(fwd[0 * 12 + 7], 42);
-  EXPECT_EQ(fwd[0 * 12 + 8], 1);
-  EXPECT_EQ(fwd[2 * 12 + 7], -1);
-  EXPECT_EQ(fwd[2 * 12 + 10], 1);
-  auto reverse = file.getDataSet("audit/reverse_canonical_mapping");
-  EXPECT_EQ(reverse.getDimensions(), (std::vector<size_t>{8, 8}));
-  std::vector<int> rev(8 * 8);
-  reverse.read_raw(rev.data());
-  EXPECT_EQ(rev[0 * 8 + 1], 7);
-  EXPECT_EQ(rev[0 * 8 + 3], 5);
-  EXPECT_EQ(rev[2 * 8 + 1], 42);
-  EXPECT_EQ(rev[2 * 8 + 3], 0);
-  EXPECT_EQ(rev[4 * 8 + 1], -1);
-  EXPECT_EQ(rev[4 * 8 + 3], -1);
-  EXPECT_EQ(rev[4 * 8 + 7], 1);
+    auto forward = file.getDataSet("audit/forward_stream_mapping");
+    EXPECT_EQ(forward.getDimensions(), (std::vector<size_t>{8, 12}));
+    std::vector<int> fwd(8 * 12);
+    forward.read_raw(fwd.data());
+    EXPECT_EQ(fwd[0 * 12 + 2], 9);
+    EXPECT_EQ(fwd[0 * 12 + 7], 42);
+    EXPECT_EQ(fwd[0 * 12 + 8], 1);
+    EXPECT_EQ(fwd[2 * 12 + 7], -1);
+    EXPECT_EQ(fwd[2 * 12 + 10], 1);
+    auto reverse = file.getDataSet("audit/reverse_canonical_mapping");
+    EXPECT_EQ(reverse.getDimensions(), (std::vector<size_t>{8, 8}));
+    std::vector<int> rev(8 * 8);
+    reverse.read_raw(rev.data());
+    EXPECT_EQ(rev[0 * 8 + 1], 7);
+    EXPECT_EQ(rev[0 * 8 + 3], 5);
+    EXPECT_EQ(rev[2 * 8 + 1], 42);
+    EXPECT_EQ(rev[2 * 8 + 3], 0);
+    EXPECT_EQ(rev[4 * 8 + 1], -1);
+    EXPECT_EQ(rev[4 * 8 + 3], -1);
+    EXPECT_EQ(rev[4 * 8 + 7], 1);
+  }
+  fs::remove(hdf_path);
   fs::remove(config_path);
   fs::remove(deripple_path);
 }

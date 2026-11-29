@@ -1,10 +1,6 @@
-// Exercises pre-correlation fine channelization wired into
-// LambdaStarspinPipeline (the correlation-only, visibilities-only pipeline).
-// Unlike LambdaCorrBeamOnlyGPUPipeline, LambdaStarspinPipeline always runs the
-// same delay/reorder -> (optional channelize) -> correlate sequence --
-// NR_FINE_CHANNELS == 1 and > 1 are the same code shape at a different width
-// (see enqueue_corr's if constexpr branch), so this test just confirms both
-// widths satisfy the same physical invariants.
+// Tests LambdaStarspinPipeline (correlation-only, visibilities-only) across
+// fine-channelized and non-channelized widths, de-ripple, active-receiver
+// compaction, fused preparation, dynamic range, and multi-FPGA delays.
 #include "spatial/output.hpp"
 #include "spatial/deripple.hpp"
 #include "spatial/packet_formats.hpp"
@@ -160,18 +156,17 @@ TEST_F(FineChannelizedStarspinTest, RuntimeDerippleProducesFiniteVisibilities) {
   std::filesystem::remove(path);
 }
 
-// Regression guard: the disabled (non-channelized) path must keep working
-// unmodified alongside the channelizer wiring.
+// Verify the non-channelized path (NR_FINE_CHANNELS == 1).
 TEST_F(FineChannelizedStarspinTest, DisabledConfigSatisfiesPhysicalInvariants) {
   using UnchannelizedConfig = test_support::SmallSingleFPGAConfig;
   static_assert(UnchannelizedConfig::NR_FINE_CHANNELS == 1);
   run_and_check_physical_invariants<UnchannelizedConfig>();
 }
 
-// Independent CPU oracle for the complete wire-packet -> ProcessorState ->
-// Starspin -> packed-visibility path.  Distinct complex values and scales on
-// all FPGA sources make an FPGA-local scale lookup, channel crossover, hand
-// swap, or baseline/conjugation reversal visible in the output.
+// Independent CPU oracle for the wire-packet -> ProcessorState -> starspin ->
+// packed-visibility path. Distinct complex values and scales on all FPGA
+// sources expose scale-lookup, channel-crossover, hand-swap, or conjugation
+// errors.
 TEST_F(FineChannelizedStarspinTest,
        EightCoarseChannelsFourFpgaVisibilitiesMatchCpuOracle) {
   using MC = LambdaConfig<8, 4, 8, 8, 2, 2, 1, 1, 32, 32, 1>;
@@ -485,9 +480,8 @@ TEST_F(FineChannelizedStarspinTest,
               0.01 * 128.0 * 128.0);
 }
 
-// The FPGA delay JSON contains whole-packet and within-packet offsets. Exercise
-// the production fine-channelized Starspin path with the actual high-band
-// within-packet remainders, not only the older non-channelized GPU pipeline.
+// Exercise within-packet integer delay alignment in the fine-channelized
+// starspin pipeline.
 TEST_F(FineChannelizedStarspinTest,
        FourFpgaWithinPacketDelaysRestoreBroadbandCoherence) {
   using FC = LambdaConfig<1, 4, 64, 8, 2, 2, 2, 1, 32, 32, 1, false, 128, 8, 1>;
@@ -543,10 +537,10 @@ TEST_F(FineChannelizedStarspinTest,
   EXPECT_LT(uncorrected, 0.60f);
 }
 
-// A residual sub-sample delay is deliberately *not* corrected by Starspin's
-// integer-delay stage. It must survive as the expected phase slope across fine
-// bins so that a downstream per-fine-channel calibration can remove it. An
-// independent coarse-channel phase step must also survive at the boundary.
+// A residual sub-sample delay is not corrected by starspin's integer-delay
+// stage. It must survive as the expected phase slope across fine bins so
+// downstream per-fine-channel calibration can remove it. An independent
+// coarse-channel phase step must also survive at the boundary.
 TEST_F(FineChannelizedStarspinTest,
        FractionalDelayAndCoarsePhaseStepReachFineVisibilitiesWithCorrectSign) {
   using FC = LambdaConfig<2, 4, 512, 8, 2, 2, 1, 1, 32, 32, 1, false, 128, 32,

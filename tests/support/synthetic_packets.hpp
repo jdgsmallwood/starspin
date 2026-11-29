@@ -8,11 +8,8 @@
 #include <cstring>
 #include <netinet/in.h>
 
-// Builders for synthetic on-the-wire LAMBDA packets (Ethernet + IP + UDP +
-// CustomHeader + payload), consolidating the near-duplicate byte-layout logic
-// that previously lived separately in tests/test_processor.cu
-// (`create_lambda_packet`) and tests/test_packet_formats.cpp
-// (`create_valid_test_packet`).
+// Builders for synthetic wire-format LAMBDA packets (Ethernet + IP + UDP +
+// CustomHeader + payload).
 namespace test_support {
 
 // Writes one wire-format packet for config `T` at `dest`, with sample/scale

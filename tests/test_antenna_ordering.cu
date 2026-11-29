@@ -519,68 +519,70 @@ TEST_F(AntennaOrderingPipelineTest, HDF5MetadataMatchesCanonicalOrdering) {
     writer.flush();
   }
 
-  HighFive::File verify(fname, HighFive::File::ReadOnly);
+  {
+    HighFive::File verify(fname, HighFive::File::ReadOnly);
 
-  // antenna_ids[canonical_idx] must be in ascending antenna-ID order.
-  std::vector<int> antenna_ids;
-  verify.getDataSet("antenna_ids").read(antenna_ids);
-  ASSERT_EQ(antenna_ids.size(), 4u);
-  EXPECT_EQ(antenna_ids[0], 10);
-  EXPECT_EQ(antenna_ids[1], 20);
-  EXPECT_EQ(antenna_ids[2], 30);
-  EXPECT_EQ(antenna_ids[3], 40);
+    // antenna_ids[canonical_idx] must be in ascending antenna-ID order.
+    std::vector<int> antenna_ids;
+    verify.getDataSet("antenna_ids").read(antenna_ids);
+    ASSERT_EQ(antenna_ids.size(), 4u);
+    EXPECT_EQ(antenna_ids[0], 10);
+    EXPECT_EQ(antenna_ids[1], 20);
+    EXPECT_EQ(antenna_ids[2], 30);
+    EXPECT_EQ(antenna_ids[3], 40);
 
-  // baseline_antenna_ids[baseline, 0/1] follow packed-triangular baseline
-  // order.
-  constexpr size_t NR_BL = Config::NR_BASELINES_UNPADDED; // = 10
-  std::vector<int> bl_ants(2 * NR_BL);
-  verify.getDataSet("baseline_antenna_ids").read_raw(bl_ants.data());
+    // baseline_antenna_ids[baseline, 0/1] follow packed-triangular baseline
+    // order.
+    constexpr size_t NR_BL = Config::NR_BASELINES_UNPADDED; // = 10
+    std::vector<int> bl_ants(2 * NR_BL);
+    verify.getDataSet("baseline_antenna_ids").read_raw(bl_ants.data());
 
-  // bl(0,0)=0: [ant10, ant10]
-  EXPECT_EQ(bl_ants[0], 10);
-  EXPECT_EQ(bl_ants[1], 10);
-  // bl(0,1)=1: [ant10, ant20]
-  EXPECT_EQ(bl_ants[2], 10);
-  EXPECT_EQ(bl_ants[3], 20);
-  // bl(1,1)=2: [ant20, ant20]
-  EXPECT_EQ(bl_ants[4], 20);
-  EXPECT_EQ(bl_ants[5], 20);
-  // bl(0,2)=3: [ant10, ant30]
-  EXPECT_EQ(bl_ants[6], 10);
-  EXPECT_EQ(bl_ants[7], 30);
-  // bl(1,2)=4: [ant20, ant30]
-  EXPECT_EQ(bl_ants[8], 20);
-  EXPECT_EQ(bl_ants[9], 30);
-  // bl(2,2)=5: [ant30, ant30]
-  EXPECT_EQ(bl_ants[10], 30);
-  EXPECT_EQ(bl_ants[11], 30);
-  // bl(0,3)=6: [ant10, ant40]
-  EXPECT_EQ(bl_ants[12], 10);
-  EXPECT_EQ(bl_ants[13], 40);
-  // bl(1,3)=7: [ant20, ant40]
-  EXPECT_EQ(bl_ants[14], 20);
-  EXPECT_EQ(bl_ants[15], 40);
-  // bl(2,3)=8: [ant30, ant40]
-  EXPECT_EQ(bl_ants[16], 30);
-  EXPECT_EQ(bl_ants[17], 40);
-  // bl(3,3)=9: [ant40, ant40]
-  EXPECT_EQ(bl_ants[18], 40);
-  EXPECT_EQ(bl_ants[19], 40);
+    // bl(0,0)=0: [ant10, ant10]
+    EXPECT_EQ(bl_ants[0], 10);
+    EXPECT_EQ(bl_ants[1], 10);
+    // bl(0,1)=1: [ant10, ant20]
+    EXPECT_EQ(bl_ants[2], 10);
+    EXPECT_EQ(bl_ants[3], 20);
+    // bl(1,1)=2: [ant20, ant20]
+    EXPECT_EQ(bl_ants[4], 20);
+    EXPECT_EQ(bl_ants[5], 20);
+    // bl(0,2)=3: [ant10, ant30]
+    EXPECT_EQ(bl_ants[6], 10);
+    EXPECT_EQ(bl_ants[7], 30);
+    // bl(1,2)=4: [ant20, ant30]
+    EXPECT_EQ(bl_ants[8], 20);
+    EXPECT_EQ(bl_ants[9], 30);
+    // bl(2,2)=5: [ant30, ant30]
+    EXPECT_EQ(bl_ants[10], 30);
+    EXPECT_EQ(bl_ants[11], 30);
+    // bl(0,3)=6: [ant10, ant40]
+    EXPECT_EQ(bl_ants[12], 10);
+    EXPECT_EQ(bl_ants[13], 40);
+    // bl(1,3)=7: [ant20, ant40]
+    EXPECT_EQ(bl_ants[14], 20);
+    EXPECT_EQ(bl_ants[15], 40);
+    // bl(2,3)=8: [ant30, ant40]
+    EXPECT_EQ(bl_ants[16], 30);
+    EXPECT_EQ(bl_ants[17], 40);
+    // bl(3,3)=9: [ant40, ant40]
+    EXPECT_EQ(bl_ants[18], 40);
+    EXPECT_EQ(bl_ants[19], 40);
 
-  // baseline_ids encoding: ant1*256 + ant2.
-  std::vector<int> baseline_ids;
-  verify.getDataSet("baseline_ids").read(baseline_ids);
-  ASSERT_EQ(baseline_ids.size(), NR_BL);
-  EXPECT_EQ(baseline_ids[0], 10 * 256 + 10); // bl(0,0)
-  EXPECT_EQ(baseline_ids[1], 10 * 256 + 20); // bl(0,1)
-  EXPECT_EQ(baseline_ids[2], 20 * 256 + 20); // bl(1,1)
-  EXPECT_EQ(baseline_ids[3], 10 * 256 + 30); // bl(0,2)
-  EXPECT_EQ(baseline_ids[4], 20 * 256 + 30); // bl(1,2)
-  EXPECT_EQ(baseline_ids[5], 30 * 256 + 30); // bl(2,2)
-  EXPECT_EQ(baseline_ids[6], 10 * 256 + 40); // bl(0,3)
-  EXPECT_EQ(baseline_ids[7], 20 * 256 + 40); // bl(1,3)
-  EXPECT_EQ(baseline_ids[8], 30 * 256 + 40); // bl(2,3)
-  EXPECT_EQ(baseline_ids[9], 40 * 256 + 40); // bl(3,3)
+    // baseline_ids encoding: ant1*256 + ant2.
+    std::vector<int> baseline_ids;
+    verify.getDataSet("baseline_ids").read(baseline_ids);
+    ASSERT_EQ(baseline_ids.size(), NR_BL);
+    EXPECT_EQ(baseline_ids[0], 10 * 256 + 10); // bl(0,0)
+    EXPECT_EQ(baseline_ids[1], 10 * 256 + 20); // bl(0,1)
+    EXPECT_EQ(baseline_ids[2], 20 * 256 + 20); // bl(1,1)
+    EXPECT_EQ(baseline_ids[3], 10 * 256 + 30); // bl(0,2)
+    EXPECT_EQ(baseline_ids[4], 20 * 256 + 30); // bl(1,2)
+    EXPECT_EQ(baseline_ids[5], 30 * 256 + 30); // bl(2,2)
+    EXPECT_EQ(baseline_ids[6], 10 * 256 + 40); // bl(0,3)
+    EXPECT_EQ(baseline_ids[7], 20 * 256 + 40); // bl(1,3)
+    EXPECT_EQ(baseline_ids[8], 30 * 256 + 40); // bl(2,3)
+    EXPECT_EQ(baseline_ids[9], 40 * 256 + 40); // bl(3,3)
+  }
 
   fs::remove(fname);
 }
@@ -675,50 +677,53 @@ TEST_F(AntennaOrderingPipelineTest,
     writer.flush();
   }
 
-  HighFive::File verify(fname, HighFive::File::ReadOnly);
+  {
+    HighFive::File verify(fname, HighFive::File::ReadOnly);
 
-  // Antenna IDs must reflect real LAMBDA IDs in ascending order.
-  std::vector<int> antenna_ids;
-  verify.getDataSet("antenna_ids").read(antenna_ids);
-  ASSERT_EQ(antenna_ids.size(), 4u);
-  EXPECT_EQ(antenna_ids[0], 1);
-  EXPECT_EQ(antenna_ids[1], 15);
-  EXPECT_EQ(antenna_ids[2], 16);
-  EXPECT_EQ(antenna_ids[3], 35);
+    // Antenna IDs must reflect real LAMBDA IDs in ascending order.
+    std::vector<int> antenna_ids;
+    verify.getDataSet("antenna_ids").read(antenna_ids);
+    ASSERT_EQ(antenna_ids.size(), 4u);
+    EXPECT_EQ(antenna_ids[0], 1);
+    EXPECT_EQ(antenna_ids[1], 15);
+    EXPECT_EQ(antenna_ids[2], 16);
+    EXPECT_EQ(antenna_ids[3], 35);
 
-  // baseline_ids encoding: 256*ant1 + ant2 in packed-triangular order.
-  constexpr size_t NR_BL = Config::NR_BASELINES_UNPADDED; // 10
-  std::vector<int> baseline_ids;
-  verify.getDataSet("baseline_ids").read(baseline_ids);
-  ASSERT_EQ(baseline_ids.size(), NR_BL);
-  EXPECT_EQ(baseline_ids[bl(0, 0)], 256 * 1 + 1);   //   257
-  EXPECT_EQ(baseline_ids[bl(0, 1)], 256 * 1 + 15);  //   271
-  EXPECT_EQ(baseline_ids[bl(1, 1)], 256 * 15 + 15); //  3855
-  EXPECT_EQ(baseline_ids[bl(0, 2)], 256 * 1 + 16);  //   272
-  EXPECT_EQ(baseline_ids[bl(1, 2)], 256 * 15 + 16); //  3856
-  EXPECT_EQ(baseline_ids[bl(2, 2)], 256 * 16 + 16); //  4112
-  EXPECT_EQ(baseline_ids[bl(0, 3)], 256 * 1 + 35);  //   291
-  EXPECT_EQ(baseline_ids[bl(1, 3)], 256 * 15 + 35); //  3875
-  EXPECT_EQ(baseline_ids[bl(2, 3)], 256 * 16 + 35); //  4131
-  EXPECT_EQ(baseline_ids[bl(3, 3)], 256 * 35 + 35); //  8995
+    // baseline_ids encoding: 256*ant1 + ant2 in packed-triangular order.
+    constexpr size_t NR_BL = Config::NR_BASELINES_UNPADDED; // 10
+    std::vector<int> baseline_ids;
+    verify.getDataSet("baseline_ids").read(baseline_ids);
+    ASSERT_EQ(baseline_ids.size(), NR_BL);
+    EXPECT_EQ(baseline_ids[bl(0, 0)], 256 * 1 + 1);   //   257
+    EXPECT_EQ(baseline_ids[bl(0, 1)], 256 * 1 + 15);  //   271
+    EXPECT_EQ(baseline_ids[bl(1, 1)], 256 * 15 + 15); //  3855
+    EXPECT_EQ(baseline_ids[bl(0, 2)], 256 * 1 + 16);  //   272
+    EXPECT_EQ(baseline_ids[bl(1, 2)], 256 * 15 + 16); //  3856
+    EXPECT_EQ(baseline_ids[bl(2, 2)], 256 * 16 + 16); //  4112
+    EXPECT_EQ(baseline_ids[bl(0, 3)], 256 * 1 + 35);  //   291
+    EXPECT_EQ(baseline_ids[bl(1, 3)], 256 * 15 + 35); //  3875
+    EXPECT_EQ(baseline_ids[bl(2, 3)], 256 * 16 + 35); //  4131
+    EXPECT_EQ(baseline_ids[bl(3, 3)], 256 * 35 + 35); //  8995
 
-  // Verify the actual visibility value at bl(3,3) survived the HDF5 round-trip.
-  // Layout: float[NR_CHANNELS][NR_BASELINES_UNPADDED][NR_POL][NR_POL][COMPLEX]
-  //       = float[1][10][2][2][2]   →   80 floats per block.
-  constexpr size_t stride_bl = 2 * 2 * 2; // NR_POL * NR_POL * COMPLEX
-  std::vector<float> stored_vis(NR_BL * stride_bl);
-  verify.getDataSet("visibilities").read_raw(stored_vis.data());
+    // Verify the actual visibility value at bl(3,3) survived the HDF5
+    // round-trip. Layout:
+    // float[NR_CHANNELS][NR_BASELINES_UNPADDED][NR_POL][NR_POL][COMPLEX]
+    //       = float[1][10][2][2][2] -> 80 floats per block.
+    constexpr size_t stride_bl = 2 * 2 * 2; // NR_POL * NR_POL * COMPLEX
+    std::vector<float> stored_vis(NR_BL * stride_bl);
+    verify.getDataSet("visibilities").read_raw(stored_vis.data());
 
-  // bl(3,3) XX re: offset = bl(3,3) * stride_bl = 9 * 8 = 72
-  EXPECT_NEAR(stored_vis[bl(3, 3) * stride_bl], Vant35, 1.0f)
-      << "visibility value at bl(3,3) did not survive HDF5 round-trip";
-  // All other baselines must be near-zero in the stored file.
-  for (size_t b = 0; b < NR_BL; ++b) {
-    if (b == bl(3, 3))
-      continue;
-    for (size_t k = 0; k < stride_bl; ++k)
-      EXPECT_NEAR(stored_vis[b * stride_bl + k], 0.0f, 1.0f)
-          << "unexpected non-zero at baseline " << b << " component " << k;
+    // bl(3,3) XX re: offset = bl(3,3) * stride_bl = 9 * 8 = 72
+    EXPECT_NEAR(stored_vis[bl(3, 3) * stride_bl], Vant35, 1.0f)
+        << "visibility value at bl(3,3) did not survive HDF5 round-trip";
+    // All other baselines must be near-zero in the stored file.
+    for (size_t b = 0; b < NR_BL; ++b) {
+      if (b == bl(3, 3))
+        continue;
+      for (size_t k = 0; k < stride_bl; ++k)
+        EXPECT_NEAR(stored_vis[b * stride_bl + k], 0.0f, 1.0f)
+            << "unexpected non-zero at baseline " << b << " component " << k;
+    }
   }
 
   fs::remove(fname);

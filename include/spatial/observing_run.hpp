@@ -15,9 +15,6 @@ public:
     state_.nr_capture_threads =
         args.pcap_filename.empty() ? static_cast<int>(captures_.size()) : 0;
     if (args.pcap_filename.empty()) {
-#ifdef HAVE_IBVERBS
-      arm_gpudirect_captures(captures_, state_);
-#endif
       for (auto &capture : captures_)
         capture->arm_zero_copy(state_);
     }

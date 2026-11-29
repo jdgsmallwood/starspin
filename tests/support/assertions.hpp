@@ -13,17 +13,9 @@
 
 // Property/invariant-based assertions for pipeline output buffers.
 //
-// These check physical and mathematical truths that must hold regardless of
-// *how* the GPU computes them (correlator internals, normalization constants,
-// kernel launch shapes, ...) -- the goal is for these checks to keep passing
-// across the planned pipeline.hpp refactor, rather than being tied to today's
-// exact intermediate values.
-//
-// Exact-value golden checks (e.g. test_pipeline.cu::Ex1's expected 8.0f/64.0f
-// results) are intentionally NOT generalized here: they only make sense for
-// LambdaGPUPipeline, the one variant simple enough to hand-derive expected
-// numbers for. For the rest (adaptive/eigen-projection/FFT/folding), invariant
-// checks like the ones below are the right tool.
+// These check physical and mathematical invariants (finiteness, positive
+// real autocorrelations, Hermitian polarization blocks) independent of
+// internal kernel layout or normalization details.
 namespace test_support {
 
 // The Tensor Core Correlator stores visibilities in packed lower-triangular

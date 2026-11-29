@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the exact PSRDADA header for compacted Lambda fine channels."""
+"""Generate the PSRDADA header for compacted fine channels."""
 
 import argparse
 import json

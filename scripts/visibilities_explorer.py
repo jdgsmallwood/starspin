@@ -7,14 +7,15 @@ app = marimo.App(width="full")
 @app.cell(hide_code=True)
 def _(mo):
     _intro = """
-    # Starspin Visibilities Explorer
+    # starspin Visibilities Explorer
 
     Select a visibility HDF5 file to inspect its schema, capture metadata,
     receiver mapping, packed baselines, packet loss, and visibility amplitude/phase.
 
     Launch with `marimo run scripts/visibilities_explorer.py` after installing
-    `requirements-viewer.txt`. New files are self-describing; a matching
-    `*.streams.csv` sidecar also shows the FPGA datastream wiring.
+    `requirements-viewer.txt`. Files with embedded audit metadata are
+    self-describing; a matching `*.streams.csv` sidecar also shows the FPGA
+    datastream wiring.
     """
     mo.md(_intro)
     return
@@ -259,7 +260,7 @@ def _(forward_mapping_df, manifest, mo, pd, reverse_mapping_df):
         )
     else:
         _manifest_view = mo.callout(
-            "This older file has no embedded run manifest.", kind="warn"
+            "This file has no embedded run manifest.", kind="warn"
         )
 
     _mapping_view = (
@@ -463,7 +464,9 @@ def _(forward_mapping_df, mo, np, plt):
     _fig.colorbar(_im, ax=_ax, label="Canonical receiver index")
     _ax.set_xlim(-0.5, _n_slots - 0.5)
     _ax.set_ylim(_n_fpgas - 0.5, -0.5)
-    mo.vstack([mo.md("## Wiring grid"), _fig])
+    _view = mo.vstack([mo.md("## Wiring grid"), _fig])
+    plt.close(_fig)
+    _view
     return
 
 
@@ -498,8 +501,14 @@ def _(
             kind="info",
         ),
     )
-    with open(_cfg_path) as _f:
-        _cfg = json.load(_f)
+    try:
+        with open(_cfg_path) as _f:
+            _cfg = json.load(_f)
+    except (OSError, json.JSONDecodeError) as _error:
+        mo.stop(
+            True,
+            mo.callout(f"Could not read `{_cfg_path}`: {_error}", kind="danger"),
+        )
 
     # {antenna_id: (east_m, north_m)}
     _enu = {}
@@ -561,7 +570,9 @@ def _(
     if _seen_fpgas:
         _ax.legend(title="FPGA", fontsize=8)
     _ax.grid(True, alpha=0.25)
-    mo.vstack([mo.md("## Physical antenna layout"), _fig])
+    _view = mo.vstack([mo.md("## Physical antenna layout"), _fig])
+    plt.close(_fig)
+    _view
     return
 
 
@@ -652,7 +663,7 @@ def _(
     _axes[1].set_title("Visibility phase")
     _figure.colorbar(_phase_image, ax=_axes[1], label="Radians")
 
-    mo.vstack(
+    _view = mo.vstack(
         [
             mo.md(
                 f"## Selected visibility\n\n"
@@ -662,6 +673,8 @@ def _(
             _figure,
         ]
     )
+    plt.close(_figure)
+    _view
     return
 
 
@@ -837,7 +850,9 @@ def _(
         f"Correlation matrix — channel {corr_channel_picker.value}, "
         f"integration {corr_integration_picker.value}"
     )
-    mo.vstack([mo.md("## Correlation matrix"), _figure])
+    _view = mo.vstack([mo.md("## Correlation matrix"), _figure])
+    plt.close(_figure)
+    _view
     return
 
 
@@ -878,6 +893,10 @@ def _(inventory_df, mo):
 
 @app.cell(hide_code=True)
 def _(dataset_picker, h5py, mo, np, pd, visibility_path):
+    mo.stop(
+        dataset_picker.value is None,
+        mo.callout("No datasets available to preview.", kind="info"),
+    )
     with h5py.File(visibility_path, "r") as _hdf:
         _dataset = _hdf[dataset_picker.value]
         _selection = tuple(slice(0, min(2, size)) for size in _dataset.shape)

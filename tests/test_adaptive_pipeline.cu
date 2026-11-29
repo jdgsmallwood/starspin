@@ -1,5 +1,5 @@
-// Tests for LambdaAdaptiveBeamformedSpectraPipeline — covering both nulling
-// (the existing behaviour) and the new eigenvalue-shrinkage mode.
+// Tests for LambdaAdaptiveBeamformedSpectraPipeline covering both subspace
+// nulling and eigenvalue-shrinkage modes.
 //
 // The pipeline hard-codes CUFFT_FFT_SIZE=64, so NR_TIME_STEPS_PER_PACKET must
 // be 64 (with NR_PACKETS_FOR_CORRELATION=1 → 64 total time steps for the FFT).
@@ -510,14 +510,8 @@ TEST_F(AdaptivePipelineTest, NullingModePhysicalInvariants) {
   test_support::assert_all_finite(*r.output->fft_output, "fft_output");
 }
 
-// With K=0 (projection = I) both beams must be bit-identical at every element:
-// they use the same weights (adapted_weights = weights * I = weights) on the
-// same samples. This is the K=0 invariant and a direct regression test for the
-// "stale original-beam weights" bug: if slot 0 of weights_rfi_mitigated were
-// ever allowed to drift from the current b.weights (e.g. because a BeamSteering
-// refresh fired after construction but slot 0 was only initialised once), then
-// beam[0] would use a different set of weights than beam[1] and this test would
-// fail even under K=0.
+// With K=0 (projection = I), both beams apply the same weights to the same
+// samples and must match bit-for-bit.
 TEST_F(AdaptivePipelineTest,
        NullingModeK0OriginalAndMitigatedBeamsAreIdentical) {
   AdaptiveRun r(/*shrink=*/false, /*K=*/0);
@@ -739,21 +733,24 @@ TEST_F(AdaptivePipelineTest,
     cudaDeviceSynchronize();
   }
 
-  HighFive::File verify_file(filename, HighFive::File::ReadOnly);
-  auto beam_ds = verify_file.getDataSet("beam_data");
-  const auto dims = beam_ds.getDimensions();
-  ASSERT_EQ(dims.size(), 6u);
-  EXPECT_EQ(dims[0], 1u);
-  EXPECT_EQ(dims[1], AdaptiveConfig::NR_CHANNELS);
-  EXPECT_EQ(dims[2], AdaptiveConfig::NR_POLARIZATIONS);
-  EXPECT_EQ(dims[3], 2 * AdaptiveConfig::NR_BEAMS);
-  EXPECT_EQ(dims[4], AdaptiveConfig::NR_PACKETS_FOR_CORRELATION *
-                         AdaptiveConfig::NR_TIME_STEPS_PER_PACKET);
-  EXPECT_EQ(dims[5], 2u);
+  {
+    HighFive::File verify_file(filename, HighFive::File::ReadOnly);
+    auto beam_ds = verify_file.getDataSet("beam_data");
+    const auto dims = beam_ds.getDimensions();
+    ASSERT_EQ(dims.size(), 6u);
+    EXPECT_EQ(dims[0], 1u);
+    EXPECT_EQ(dims[1], AdaptiveConfig::NR_CHANNELS);
+    EXPECT_EQ(dims[2], AdaptiveConfig::NR_POLARIZATIONS);
+    EXPECT_EQ(dims[3], 2 * AdaptiveConfig::NR_BEAMS);
+    EXPECT_EQ(dims[4], AdaptiveConfig::NR_PACKETS_FOR_CORRELATION *
+                           AdaptiveConfig::NR_TIME_STEPS_PER_PACKET);
+    EXPECT_EQ(dims[5], 2u);
 
-  std::vector<uint16_t> stored_bits(sizeof(BeamOut) / sizeof(uint16_t));
-  beam_ds.read_raw(stored_bits.data());
-  EXPECT_EQ(stored_bits, beam_bits(*reference.output->beam_data));
+    std::vector<uint16_t> stored_bits(sizeof(BeamOut) / sizeof(uint16_t));
+    beam_ds.read_raw(stored_bits.data());
+    EXPECT_EQ(stored_bits, beam_bits(*reference.output->beam_data));
+  }
+  std::filesystem::remove(filename);
 }
 
 // With rank-1 input λ̄ = mean(λ_0..λ_{N-2}) = 0, so d[N-1] = 0/λ = 0.
@@ -1076,26 +1073,21 @@ TEST_F(AdaptivePipelineTest, DiagonalWhitenNormalizesOffDiagonal) {
   constexpr int N = 3;
   constexpr int BATCHES = 1;
 
-  // Simple diagonal-dominant Hermitian matrix: real diagonal, complex off-diag.
-  // V = [[9, 3+1i, 6-2i],
-  //      [3-1i,  4,  2+0i],
-  //      [6+2i, 2+0i, 16]]   (stored column-major)
+  // Diagonal-dominant Hermitian matrix stored column-major (col * N + row):
+  // V = [[9,    3-1i, 6-2i],
+  //      [3+1i, 4,    2+0i],
+  //      [6+2i, 2+0i, 16  ]]
   const float diag[3] = {9.0f, 4.0f, 16.0f};
   std::vector<float2> h_V(N * N, {0.0f, 0.0f});
-  h_V[0 * N + 0] = {9, 0};  // (0,0)
-  h_V[1 * N + 0] = {3, -1}; // (0,1) col=1, row=0
-  h_V[2 * N + 0] = {6, -2}; // (0,2) wait, this is col=2, row=0? No: col*N+row
-  // col-major: element (row,col) at col*N+row
-  // Let me redo:
-  h_V[0 * N + 0] = {9, 0};  // (row=0,col=0)
-  h_V[0 * N + 1] = {3, +1}; // (row=1,col=0): lower triangle
-  h_V[0 * N + 2] = {6, +2}; // (row=2,col=0): lower triangle
-  h_V[1 * N + 0] = {3, -1}; // (row=0,col=1): upper triangle
-  h_V[1 * N + 1] = {4, 0};  // (row=1,col=1)
-  h_V[1 * N + 2] = {2, 0};  // (row=2,col=1): lower triangle
-  h_V[2 * N + 0] = {6, -2}; // (row=0,col=2): upper triangle
-  h_V[2 * N + 1] = {2, 0};  // (row=1,col=2): upper triangle
-  h_V[2 * N + 2] = {16, 0}; // (row=2,col=2)
+  h_V[0 * N + 0] = {9, 0};  // (row=0, col=0)
+  h_V[0 * N + 1] = {3, +1}; // (row=1, col=0)
+  h_V[0 * N + 2] = {6, +2}; // (row=2, col=0)
+  h_V[1 * N + 0] = {3, -1}; // (row=0, col=1)
+  h_V[1 * N + 1] = {4, 0};  // (row=1, col=1)
+  h_V[1 * N + 2] = {2, 0};  // (row=2, col=1)
+  h_V[2 * N + 0] = {6, -2}; // (row=0, col=2)
+  h_V[2 * N + 1] = {2, 0};  // (row=1, col=2)
+  h_V[2 * N + 2] = {16, 0}; // (row=2, col=2)
 
   float2 *d_V = nullptr;
   float *d_sqrt_diag = nullptr;

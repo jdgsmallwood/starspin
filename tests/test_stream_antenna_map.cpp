@@ -1,6 +1,7 @@
 #include "spatial/stream_antenna_map.hpp"
 
 #include <gtest/gtest.h>
+#include <stdexcept>
 
 TEST(StreamAntennaMapTest, SuppliedMapIsAuthoritative) {
   StreamAntennaMap map;
@@ -29,4 +30,28 @@ TEST(StreamAntennaMapTest, SuppliedMapIsAuthoritative) {
   EXPECT_EQ(canonical.at(1), 42);
   EXPECT_EQ(canonical.at(2), -1);
   EXPECT_EQ(canonical.at(3), -1);
+}
+
+TEST(StreamAntennaMapTest, CanonicalMappingRejectsTooManyAntennas) {
+  StreamAntennaMap map;
+  map.entries[0][0] = {10, 0};
+  map.entries[0][1] = {20, 0};
+  map.entries[0][2] = {30, 0};
+  map.entries[0][3] = {30, 1};
+
+  EXPECT_THROW(map.build_canonical_antenna_mapping({0}, /*nr_recv_per_fpga=*/2,
+                                                   /*nr_polarizations=*/2),
+               std::runtime_error);
+}
+
+TEST(StreamAntennaMapTest, BuildPermutationRejectsDuplicateAntennaPol) {
+  StreamAntennaMap map;
+  map.entries[0][0] = {10, 0};
+  map.entries[0][1] = {10, 1};
+  map.entries[0][2] = {10, 0};
+  map.entries[0][3] = {-1, 1};
+
+  EXPECT_THROW(map.build_permutation({0}, /*nr_recv_per_fpga=*/2,
+                                     /*nr_polarizations=*/2),
+               std::runtime_error);
 }

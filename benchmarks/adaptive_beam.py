@@ -18,15 +18,34 @@ import tempfile
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("binary", type=Path)
-    parser.add_argument("output", type=Path)
-    parser.add_argument("--fpgas", type=int, default=1, choices=(1, 2, 3, 4))
-    parser.add_argument("--channels", type=int, default=8)
-    parser.add_argument("--repeats", type=int, default=2)
-    parser.add_argument("--seconds", type=float, default=5)
+    parser.add_argument(
+        "binary", type=Path, help="Path to the adaptive_beam executable"
+    )
+    parser.add_argument(
+        "output", type=Path, help="Directory for logs, runs.json, and runs.csv"
+    )
+    parser.add_argument(
+        "--fpgas",
+        type=int,
+        default=1,
+        choices=(1, 2, 3, 4),
+        help="Number of simulated FPGA streams",
+    )
+    parser.add_argument(
+        "--channels", type=int, default=8, help="Number of coarse channels"
+    )
+    parser.add_argument(
+        "--repeats", type=int, default=2, help="Number of randomized repeats"
+    )
+    parser.add_argument(
+        "--seconds", type=float, default=5, help="Replay duration per trial in seconds"
+    )
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument(
-        "--modes", nargs="+", choices=("weights-only", "coarse", "fine")
+        "--modes",
+        nargs="+",
+        choices=("weights-only", "coarse", "fine"),
+        help="Subset of beamforming modes to run",
     )
     selection.add_argument(
         "--weights-only", action="store_true", help="Run only the weights-only baseline"
@@ -34,7 +53,13 @@ def main():
     parser.add_argument(
         "--gpu-buffers", type=int, help="Override the app's GPU buffer count"
     )
-    parser.add_argument("--ranks", nargs="+", type=int, default=[0, 1, 2, 4])
+    parser.add_argument(
+        "--ranks",
+        nargs="+",
+        type=int,
+        default=[0, 1, 2, 4],
+        help="Interference nulling ranks to benchmark",
+    )
     parser.add_argument(
         "--skip-visibilities",
         action="store_true",
@@ -108,9 +133,9 @@ def main():
                         "channel_bandwidth_hz": 781250,
                     },
                     "array_location": {
-                        "latitude_deg": -30.31,
-                        "longitude_deg": 149.55,
-                        "height_m": 240,
+                        "latitude_deg": 0.0,
+                        "longitude_deg": 0.0,
+                        "height_m": 0,
                     },
                     "network_interfaces": {str(f): "lo" for f in range(args.fpgas)},
                     "antenna_positions": {
@@ -146,7 +171,7 @@ def main():
                     "--sun-protection",
                     "rank-one" if protected else "off",
                     "--steering-utc",
-                    "2026-10-29T02:00:00Z",
+                    "2026-10-29T12:00:00Z",
                     "--packet-format",
                     "codif",
                     "-p",

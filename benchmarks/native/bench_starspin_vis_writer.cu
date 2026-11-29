@@ -1,5 +1,5 @@
-// Measure the actual HDF5 visibility writer with 28- and 27-bin Starspin
-// output layouts. No packet capture or GPU pipeline is involved.
+// Measure the HDF5 visibility writer with 28- and 27-bin starspin output
+// layouts without packet capture or GPU processing.
 #include "spatial/common.hpp"
 #include <chrono>
 #include <cstring>
@@ -42,10 +42,19 @@ void run(int blocks, const std::filesystem::path &directory) {
 }
 
 int main(int argc, char **argv) {
+  if (argc > 1 &&
+      (std::string(argv[1]) == "-h" || std::string(argv[1]) == "--help")) {
+    std::cout << "Usage: bench_starspin_vis_writer [blocks 1..1000] "
+                 "[output_dir]\n";
+    return 0;
+  }
   const int blocks = argc > 1 ? std::atoi(argv[1]) : 96;
   const std::filesystem::path directory = argc > 2 ? argv[2] : "/tmp";
-  if (blocks < 1 || blocks > 1000)
+  if (blocks < 1 || blocks > 1000) {
+    std::cerr << "Usage: bench_starspin_vis_writer [blocks 1..1000] "
+                 "[output_dir]\n";
     return 1;
+  }
   std::filesystem::create_directories(directory);
   run<Config<0>>(blocks, directory);
   run<Config<1>>(blocks, directory);

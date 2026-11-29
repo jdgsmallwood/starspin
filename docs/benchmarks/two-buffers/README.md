@@ -1,17 +1,20 @@
-# Fixed two-buffer paper assets
+# Fixed two-buffer adaptive beamforming benchmark assets
 
-Use this package for the current comparison: every method has two GPU buffers.
+This bundle archives the fixed two-GPU-buffer throughput comparison across
+weights-only, coarse, and fine adaptive beamforming modes (32-bin PFB with 28
+retained bins per coarse channel, 1,120 fine channels):
 
-- `throughput.pdf` / `.svg` / `.png`: publication figure and preview.
-- `throughput.tex` / `.md` / `.csv`: LaTeX table (booktabs), readable table and data.
-- `trials.csv`: all 30 selected, anonymized records.
-- `paper_results.md`: methods, results, caption and verification limits.
-- `build_publication.py`: verifies the included trial CSV hash and regenerates numeric
-  assets and the figure using NumPy and Matplotlib.
+- `throughput.pdf` / `.svg` / `.png`: publication figure and previews.
+- `throughput.tex` / `.md` / `.csv`: LaTeX (`booktabs`), Markdown, and CSV
+  summary tables.
+- `trials.csv`: all 30 anonymized trial records (two GPU buffers per trial).
+- `paper_results.md`: methods, results, figure caption, and scope notes.
+- `build_publication.py`: verifies the `trials.csv` SHA-256 hash against
+  `input_provenance.json` and regenerates the tables, figures, and
+  `MANIFEST.sha256` using NumPy and Matplotlib.
 
-Regenerate from the project root with:
-`python3 docs/benchmarks/two-buffers/build_publication.py`
-The anonymized trial CSV is included; the original source ZIP is not required.
+Regenerate from the repository root with:
 
-The previous all-buffer package remains a historical export. Three-buffer
-profiles and replay results are not part of this fixed two-buffer comparison.
+```bash
+python3 docs/benchmarks/two-buffers/build_publication.py
+```

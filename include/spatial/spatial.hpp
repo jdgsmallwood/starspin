@@ -8,7 +8,6 @@
 #include <iostream>
 #include <libtcc/Correlator.h>
 #include <netinet/in.h>
-// #include <sys/socket.h>
 #include <algorithm>
 #include <atomic>
 #include <barrier>
@@ -38,18 +37,6 @@
 
 #include <cuda_fp16.h>
 
-// template <typename T>
-// void eigendecomposition(float *h_eigenvalues, int n, const std::vector<T>
-// *A); template <typename T> void d_eigendecomposition(float *d_eigenvalues,
-// const int n,
-//                           const int num_channels, const int
-//                           num_polarizations, T *d_A, cudaStream_t stream);
-void ccglib_mma(__half *A, __half *B, float *C, const int n_row,
-                const int n_col, const int batch_size, int n_inner = -1);
-
-void ccglib_mma_opt(__half *A, __half *B, float *C, const int n_row,
-                    const int n_col, const int batch_size, int n_inner,
-                    const int tile_size_x, const int tile_size_y);
 template <size_t NR_CHANNELS, size_t NR_FPGA_SOURCES> struct BufferState {
   bool is_ready;
   std::array<uint64_t, NR_FPGA_SOURCES> start_seq;
@@ -375,30 +362,6 @@ public:
   virtual void process_all_available_packets() = 0;
 
   virtual void handle_buffer_completion(bool force_flush = false) = 0;
-
-  // GPUDirect ingest support (see libibverbs.hpp's
-  // LibibverbsGpuDirectPacketCapture). Resolves where a
-  // packet with the given (sample_count, fpga_id, freq_channel) belongs,
-  // using the same placement arithmetic as the reactive
-  // copy_data_to_input_buffer_if_able path (locate_packet()), and returns the
-  // GPU-resident samples/scales addresses to relocate its payload to.
-  // Returns false for stale/unresolved packets (caller should not relocate)
-  // or when the paired GPUPipeline has no GPU-resident landing buffers.
-  // Default false is safe for every existing ProcessorStateBase subclass
-  // (BenchCaptureState, FakeProcessorState, test fakes) -- only
-  // ProcessorState<T,...> overrides this meaningfully.
-  virtual bool resolve_gpu_slot(uint64_t /*sample_count*/, uint32_t /*fpga_id*/,
-                                uint16_t /*freq_channel*/,
-                                void *& /*out_samples_addr*/,
-                                void *& /*out_scales_addr*/) {
-    return false;
-  }
-  // Byte size of one packet's samples/scales slot in the GPU-resident
-  // landing buffers above -- queried once by
-  // LibibverbsGpuDirectPacketCapture::arm(). Default 0 signals "not
-  // GPUDirect-capable."
-  virtual size_t gpu_samples_slot_bytes() const { return 0; }
-  virtual size_t gpu_scales_slot_bytes() const { return 0; }
 };
 template <typename T, size_t NR_INPUT_BUFFERS = 2,
           size_t RING_BUFFER_SIZE = 1000, int WORKER_COUNT = 3>
@@ -623,9 +586,8 @@ public:
       }
     }
     write_index.store(next_write_index, std::memory_order_release);
-    //  DEBUG_LOG("Next write index is...{}", next_write_index);
     return true;
-  };
+  }
 
   // Rate-limited (at most once/sec) snapshot of why the ring buffer is full,
   // logged from get_next_write_index() right before it starts spinning. If
@@ -671,31 +633,13 @@ public:
     }
   }
 
-  // Core placement formula for one candidate buffer window: which packet
-  // slot (relative to that buffer's start_seq[fpga_index]) this sample_count
-  // maps to. Single source of truth -- copy_data_to_input_buffer_if_able's
-  // scan loop below and locate_packet() (used by the GPUDirect ingest path,
-  // see docs/architecture.md) both call this instead of duplicating the
-  // arithmetic.
+  // Maps sample_count to its signed packet offset relative to
+  // buffers[buffer_index].start_seq[fpga_index]. Subtracts in signed 64-bit
+  // arithmetic and clamps before narrowing to int so packets before window
+  // start or with large inter-FPGA delays never wrap into a valid slot index.
   int packet_index_for_buffer(uint64_t sample_count, size_t fpga_index,
                               int buffer_index) const {
     const uint64_t buffer_start = buffers[buffer_index].start_seq[fpga_index];
-    // sample_count < buffer_start is the *normal* case this function must
-    // detect correctly (every packet before its buffer's window opens hits
-    // it, and callers rely on a properly negative result to discard/defer
-    // it) -- computing the difference in uint64_t underflows and wraps to a
-    // huge positive value instead, which the final `int` cast then
-    // truncates essentially arbitrarily (sometimes staying visibly out of
-    // range, sometimes wrapping back into what looks like a small, "valid"
-    // in-buffer index). This was latent for small FPGA delays (tens of
-    // millions, per alveo_delays.json) but became a serious problem with a
-    // FPGA-restart-sized delay (~-80.8 billion, 2026-09-20 32-channel test):
-    // sample_count and buffer_start differ by roughly that much, so nearly
-    // every packet from that source hit the underflow. Do the subtraction
-    // in signed 64-bit (both operands are always well within int64_t's
-    // range, so this cannot itself overflow) and clamp before the final
-    // narrowing cast, so a legitimately huge mismatch clamps to an
-    // unambiguous "very out of range" sentinel instead of wrapping.
     const int64_t diff =
         static_cast<int64_t>(sample_count) - static_cast<int64_t>(buffer_start);
     const int64_t index64 = diff / static_cast<int64_t>(NR_BETWEEN_SAMPLES);
@@ -706,98 +650,6 @@ public:
     if (index64 > kClampBound)
       return static_cast<int>(kClampBound);
     return static_cast<int>(index64);
-  }
-
-  enum class PacketLocationStatus {
-    kValid,     // packet_index/buffer_index below are where this packet belongs
-    kStale,     // older than the lowest possible start token -- discard
-    kUnresolved // didn't land in any of the NR_INPUT_BUFFERS windows scanned
-  };
-  struct PacketLocation {
-    PacketLocationStatus status;
-    int buffer_index = -1;
-    int packet_index = 0;
-  };
-
-  // Resolves the (buffer_index, packet_index) a packet maps to, scanning the
-  // NR_INPUT_BUFFERS windows starting at current_buffer exactly as
-  // copy_data_to_input_buffer_if_able does. Used by the GPUDirect ingest
-  // path's proactive placement (see libibverbs.hpp) instead of duplicating
-  // this scan.
-  //
-  // Known limitation vs. the reactive path below: guard/boundary packets
-  // whose packet_index falls in the overlap between two adjacent buffer
-  // windows are copied into BOTH buffers by the reactive path (see
-  // is_extended/num_copied below) -- this returns only the first (lowest
-  // buffer_num) match. Acceptable for the GPUDirect path's first cut since
-  // it affects only the ~2 guard packets per buffer rotation, not steady
-  // state; revisit if boundary-packet correctness matters for a given
-  // consumer.
-  PacketLocation locate_packet(uint64_t sample_count, size_t fpga_index) const {
-    const int current_buf = current_buffer;
-    for (int buffer_num = 0; buffer_num < NR_INPUT_BUFFERS; ++buffer_num) {
-      const int buffer_index = (current_buf + buffer_num) % NR_INPUT_BUFFERS;
-      const int packet_index =
-          packet_index_for_buffer(sample_count, fpga_index, buffer_index);
-      if (buffer_num == 0 && packet_index < -1) [[unlikely]] {
-        return {PacketLocationStatus::kStale, -1, packet_index};
-      }
-      if (packet_index >= -1 &&
-          packet_index < static_cast<int>(NR_PACKETS_FOR_CORRELATION) + 1) {
-        return {PacketLocationStatus::kValid, buffer_index, packet_index};
-      }
-    }
-    return {PacketLocationStatus::kUnresolved, -1, 0};
-  }
-
-  // GPUDirect ingest support (see ProcessorStateBase::resolve_gpu_slot's doc
-  // comment). Reuses fpga_index_lut/fpga_ids and locate_packet() exactly as
-  // the reactive path does -- this is the second consumer of
-  // initialize_buffers()'s output the plan describes, proactive instead of
-  // reactive.
-  bool resolve_gpu_slot(uint64_t sample_count, uint32_t fpga_id,
-                        uint16_t freq_channel, void *&out_samples_addr,
-                        void *&out_scales_addr) override {
-    int fpga_index_i =
-        fpga_id < fpga_index_lut.size() ? fpga_index_lut[fpga_id] : -1;
-    if (fpga_index_i < 0) [[unlikely]] {
-      const auto it = fpga_ids.find(fpga_id);
-      if (it == fpga_ids.end())
-        return false;
-      fpga_index_i = it->second;
-    }
-    const size_t fpga_index = static_cast<size_t>(fpga_index_i);
-
-    const int channel =
-        static_cast<int>(freq_channel) - static_cast<int>(MIN_FREQ_CHANNEL);
-    if (channel < 0 || channel >= static_cast<int>(T::NR_FPGA_CHANNELS))
-      return false;
-
-    const auto loc = locate_packet(sample_count, fpga_index);
-    if (loc.status != PacketLocationStatus::kValid)
-      return false;
-    if (!pipeline_)
-      return false;
-
-    auto *samples_base = static_cast<typename T::InputPacketSamplesType *>(
-        pipeline_->gpu_landing_samples_ptr(loc.buffer_index));
-    auto *scales_base = static_cast<typename T::PacketScalesType *>(
-        pipeline_->gpu_landing_scales_ptr(loc.buffer_index));
-    if (!samples_base || !scales_base)
-      return false; // CPU-memory pipeline, not GPUDirect
-
-    out_samples_addr =
-        &(*samples_base)[channel][loc.packet_index + 1][fpga_index];
-    const size_t receiver_index = fpga_index * T::NR_RECEIVERS_PER_PACKET;
-    out_scales_addr =
-        &(*scales_base)[channel][loc.packet_index + 1][receiver_index];
-    return true;
-  }
-  size_t gpu_samples_slot_bytes() const override {
-    return sizeof(typename T::PacketDataStructure);
-  }
-  size_t gpu_scales_slot_bytes() const override {
-    return sizeof(typename T::PacketScaleStructure);
   }
 
   struct BatchWatermarks {
@@ -892,27 +744,20 @@ public:
         return;
       }
 
-      // we extend here to allow for buffer packets
+      // Extend by one guard packet at each end for sub-packet delay alignment.
       if (packet_index >= -1 &&
           packet_index < static_cast<int>(NR_PACKETS_FOR_CORRELATION) + 1) {
         const int receiver_index = fpga_index * T::NR_RECEIVERS_PER_PACKET;
-        // DEBUG_LOG("Copying data to packet_index {} and channel index {} and "
-        //           "receiver_index {} of buffer {}",
-        //           packet_index, freq_channel, receiver_index, buffer_index);
-
         auto &buffer = d_samples[buffer_index];
-        // we need to add 1 to the packet index to allow for the
-        // packet at the front which is technically not part of the
-        // correlation block.
+        // Offset by +1 to account for the leading guard packet at index -1.
         auto &samples =
             (*buffer->samples)[freq_channel][packet_index + 1][fpga_index];
         auto &scales =
             (*buffer->scales)[freq_channel][packet_index + 1][receiver_index];
         auto &arrival =
             buffer->arrivals[0][freq_channel][packet_index + 1][fpga_index];
-        // Samples (2.5 KB for the default shape, always 64 B-aligned dest):
-        // streamed past the cache — the CPU never reads this buffer, the GPU
-        // DMAs it.  Scales are 40 B and stride-unaligned; plain memcpy.
+        // Samples (64 B-aligned destination): stream past CPU cache since the
+        // GPU DMAs them out. Scales are 40 B and stride-unaligned.
         copy_nt(&samples, pkt.sample_data(),
                 sizeof(typename T::PacketDataStructure), defer_nt_fence);
         pkt.copy_scales(&scales);
@@ -927,15 +772,9 @@ public:
             packet_index == NR_PACKETS_FOR_CORRELATION) {
           is_extended = true;
         }
-        // DEBUG_LOG("Setting original_packet_processed as true...");
-        // DEBUG_LOG("original_packet_processed_before={}",
-        //           *pkt.original_packet_processed);
 
         if (num_copied >= 1 + is_extended) {
           pkt.original_packet_processed->store(true, std::memory_order_release);
-          // DEBUG_LOG("DEBUG: original_packet_processed_after={}",
-          //           *pkt.original_packet_processed);
-
           return;
         }
       }
@@ -1028,29 +867,20 @@ public:
 #endif
   };
 
-  // `processed_accum`, when non-null, receives the processed-packet count in a
-  // thread-local so concurrent workers don't each do a per-packet fetch_add on
-  // the single global `packets_processed` atomic (that cacheline ping-ponging
-  // across workers was capping useful worker scaling).  Workers pass a local
-  // and flush it to the atomic once per dispatched slice; the single-threaded
-  // callers (future-queue drain, process_all_available_packets) pass null and
-  // increment the atomic directly, keeping the exact counts the tests assert.
+  // When `processed_accum` is non-null, workers accumulate their processed
+  // packet count locally and flush once per batch to avoid atomic contention
+  // on `packets_processed`. Single-threaded callers pass nullptr.
   __attribute__((hot)) void process_packet_data(
       typename T::PacketEntryType *pkt, const int current_read_index,
       const std::array<uint64_t, T::NR_FPGA_SOURCES> &global_max,
       uint64_t *processed_accum = nullptr,
       BatchWatermarks *batch_watermarks = nullptr,
       bool defer_nt_fence = false) {
-
-    // This is where you'd do your actual processing
-    // For now, just print the info and simulate some work
-
     if (pkt->processed.load(std::memory_order_relaxed)) [[unlikely]] {
       return;
     }
 
-    // Non-virtual call — allows the compiler to inline parse() which carries
-    // __attribute__((flatten)) and eliminates the vtable dispatch overhead.
+    // Non-virtual call allows inlining parse() without vtable dispatch.
     using ConcreteEntry = typename T::PacketEntryType;
     ProcessedPacket parsed =
         static_cast<ConcreteEntry *>(pkt)->ConcreteEntry::parse(packet_format);
@@ -1058,15 +888,6 @@ public:
       packets_discarded.fetch_add(1, std::memory_order_relaxed);
       return;
     }
-    // DEBUG_LOG(
-    //     "Processing packet: sample_count={}, freq_channel={}, fpga_id={}, "
-    //     "payload={} bytes",
-    //     parsed.sample_count, parsed.freq_channel, parsed.fpga_id,
-    //     parsed.payload_size);
-
-    // DEBUG_LOG("First data point...{} + {} i",
-    //           parsed.payload->data[0][0][0].real(),
-    //           parsed.payload->data[0][0][0].imag());
     if (parsed.sample_count == 0 && !parsed.codif_header) [[unlikely]] {
       throw std::runtime_error(
           "parsed sample count was zero - something has gone wrong!");
@@ -1187,8 +1008,6 @@ public:
 #endif
   }
 
-  void execute_processing_pipeline_on_buffer(const int buffer_index){};
-
   __attribute__((hot)) void release_buffer(const int buffer_index) {
 #ifdef SPATIAL_TIMING_DIAGNOSTICS
     const uint64_t handed_off = timing_handoff_start_ns[buffer_index].exchange(
@@ -1232,17 +1051,9 @@ public:
     diagnostic_buffer_releases.fetch_add(1, std::memory_order_relaxed);
 #endif
     buffer_available_cv.notify_one();
-    // INFO_LOG("[ProcessorState] added buffer index {} back to queue with "
-    //          "start_seq {}",
-    //          buffer_index, buffers[buffer_index].start_seq);
-  };
+  }
   __attribute__((hot)) int advance_to_next_buffer() {
-
-    // Move to next buffer
-    // This is not necessarily the next buffer as the buffers can be
-    // updated in any order. This will be the buffer that has the next
-    // highest start_seq.
-    // INFO_LOG("advancing to next buffer...");
+    // Select the ready buffer with the lowest start_seq (next in time).
     BufferOrder b;
     std::unique_lock<std::mutex> lock(buffer_index_mutex);
 #ifdef SPATIAL_DIAGNOSTICS
@@ -1258,31 +1069,13 @@ public:
     b = buffer_ordering_queue.top();
     buffer_ordering_queue.pop();
     lock.unlock();
-    // INFO_LOG("Current buffer start seq is {}", current_buffer_start_seq);
     current_buffer = b.index;
 
-    // INFO_LOG(
-    //     "next current_buffer is {} and has start_seq {} and is it ready? {}",
-    //     current_buffer, buffers[current_buffer].start_seq,
-    //     buffers[current_buffer].is_ready);
-
-    // this is kinda assuming there's an async callback that will
-    // ready the buffer after the data has been transferred out.
-    // This async callback will come from the GPUPipeline class.
-    // Reset new current buffer
-    // This is just NR_CHANNELS_DEF booleans that tell us if the current
-    // buffer has all the data it needs.
+    // Reset channel-completion flags and recheck all channels on the next
+    // completion pass in case packets for this window have already arrived.
     buffers[b.index].is_populated.reset();
-    // Set modified to true so that all channels get checked on next
-    // completion check in case there are packets that went ahead.
     for (auto &f : modified_since_last_completion_check)
       f.store(true, std::memory_order_relaxed);
-    //  INFO_LOG(
-    //      "Current buffer is all complete. Moving to next buffer which is
-    //      #{}", current_buffer);
-    //  INFO_LOG("New buffer starts at packet {} and ends at {}",
-    //           buffers[current_buffer].start_seq,
-    //           buffers[current_buffer].end_seq);
     return b.index;
   }
 
@@ -1290,8 +1083,7 @@ public:
 
     const int current_buf = current_buffer;
     for (int i = 0; i < NR_INPUT_BUFFERS; ++i) {
-      // i want current buffer to be the first one in the list to preserve
-      // ordering.
+      // Check current_buffer first to preserve chronological ordering.
       const int buf_idx = (current_buf + i) % NR_INPUT_BUFFERS;
       auto &buffer = buffers[buf_idx];
       if (!buffer.is_ready) {
@@ -1306,8 +1098,8 @@ public:
         }
         bool all_fpgas_complete = true;
         for (int fpga = 0; fpga < T::NR_FPGA_SOURCES; ++fpga) {
-          // we wait for halfway through the next buffer to be complete to avoid
-          // missing out of order packets.
+          // Wait until packet arrival advances past end_seq by half a packet
+          // interval to tolerate minor packet reordering.
           const uint64_t latest = latest_packet_received[channel][fpga].load(
               std::memory_order_acquire);
           const uint64_t threshold = end_seq[fpga] + NR_BETWEEN_SAMPLES / 2;
@@ -1332,27 +1124,18 @@ public:
       modified_since_last_completion_check[channel].store(
           false, std::memory_order_relaxed);
     }
-  };
+  }
 
-  // How long a stream's future-queued packets may sit stuck beyond the buffer
-  // horizon before the stall safety net force-completes (see
-  // handle_future_stall).  The delay is the hysteresis that distinguishes a
-  // genuine stream jump (sustained packet loss -- buffers stop completing, the
-  // queue stays undrainable) from benign bounded skew between capture threads,
-  // which resolves within microseconds as buffers release and the horizon
-  // advances.  Default ~6 production buffer periods (16.5 ms each).  Runtime
-  // member (not constexpr) so tests can shrink it to exercise the recovery
-  // path without real sleeps.
+  // How long a stream's future-queued packets may sit beyond the buffer
+  // horizon before handle_future_stall() force-completes the stalled buffers.
+  // Distinguishes sustained packet loss from bounded inter-thread skew.
   std::chrono::milliseconds future_stall_force_threshold{100};
 
-  // Stall safety net.  Requires future_packet_queue_mutex to be held.
-  // First sighting of a stuck-beyond-horizon queue arms a timer; if the queue
-  // is still stuck past future_stall_force_threshold, bump the completion
-  // watermark for every queued packet's (channel, fpga) so the stalled
-  // buffers complete (holes zero-filled), release, and the horizon chases the
-  // jumped stream until the queue becomes drainable -- the same loss-recovery
-  // outcome the old parse-time watermark bump provided, but gated so it can
-  // never race a benignly-skewed packet out of its buffer.
+  // Stall safety net (caller must hold future_packet_queue_mutex).
+  // Once a stream remains stuck beyond the buffer horizon longer than
+  // future_stall_force_threshold, advance completion watermarks for its
+  // queued packets so stalled buffers complete (missing slots zero-filled)
+  // and the horizon catches up.
   void handle_future_stall(const int fpga_index) {
     const auto now = std::chrono::steady_clock::now();
     if (!future_stuck_since_valid[fpga_index]) {
@@ -1432,9 +1215,6 @@ public:
     }
 #endif
 
-    // using clock = std::chrono::high_resolution_clock;
-    // auto cpu_start = clock::now();
-    // auto cpu_end = clock::now();
     INFO_LOG("Processor thread started");
     INFO_LOG("Listening for freq_channels [{}, {}), NR_FPGA_SOURCES={}",
              MIN_FREQ_CHANNEL, MIN_FREQ_CHANNEL + T::NR_FPGA_CHANNELS,
@@ -1536,38 +1316,9 @@ public:
       per_thread_my_read[tid] = static_cast<uint64_t>(tid);
 
     std::array<uint64_t, T::NR_FPGA_SOURCES> global_max{};
-    // Upper bound on how many slots a single dispatch_and_wait() call below
-    // may be asked to process for one capture thread's turn in the
-    // round-robin `for (tid...)` loop. dispatch_and_wait() blocks until
-    // every slot in its batch is committed, and per_thread_read_linear[tid]
-    // (this thread's published *progress*, as opposed to per_thread_claim,
-    // its published *reservation* watermark) only advances once the whole
-    // call returns -- so a large cap here does not just risk one slow
-    // thread starving the other three of a turn (the case the surrounding
-    // per-thread loop's own comment already calls out), it means progress
-    // is only ever visible in large, infrequent jumps.
-    // For KernelSocketPacketCapture this was rarely the limiting factor:
-    // reservation there happens synchronously with the recvmmsg batch that
-    // fills it (capped at BATCH_SIZE=256 packets), so per_thread_claim
-    // naturally tracks real arrival and rarely approaches this cap.
-    // LibibverbsPacketCapture's zero-copy path reserves active_frames_
-    // (~1024) receive buffers up front to keep the RDMA pipeline fed, and
-    // then continuously reserves one replacement per completion regardless
-    // of how far ahead of actual processing that puts it -- confirmed by
-    // direct measurement (2026-09-20) that with the 6000 cap, a single
-    // dispatch_and_wait() call for one thread's ~1500-slot backlog was
-    // still not complete after 30+ seconds, during which the other three
-    // threads' already-committed data went completely unprocessed and
-    // per_thread_read_linear (hence Stats' "Processed" counter) never
-    // advanced from zero. Reducing the cap to match KernelSocketPacketCapture's
-    // own natural batch granularity fixes this for zero-copy while being a
-    // no-op for the kernel-socket path (whose batches essentially never
-    // reach this size in the first place).
-    // The default 48+ path uses a 64-slot handoff matching the ibverbs CQ
-    // poll batch; lower channel counts use 256. The four-FPGA 48-channel
-    // Starspin target overrides this to 256 after a live CPU-worker A/B test.
-    // Both paths check the committed prefix before dispatching below, since a
-    // claimed but uncommitted receive can deadlock at 40 channels too.
+    // Maximum slots handed to dispatch_and_wait() per capture thread turn.
+    // Bounded so one thread's backlog cannot starve other threads and
+    // per_thread_read_linear advances at regular intervals.
     constexpr int REGULAR_BATCH_SIZE =
 #ifdef SPATIAL_PROCESSOR_BATCH_SIZE
         SPATIAL_PROCESSOR_BATCH_SIZE;
@@ -1579,13 +1330,10 @@ public:
     uint64_t dispatch_generation = 0;
     int idle_iterations = 0;
 
-    // Distribute `slots` items (each `stride` ring-index steps apart, starting
-    // at `base_ring`) across the processor thread plus WORKER_COUNT helpers.
-    // The processor used to spin while every byte was copied by the helpers;
-    // making it process one slice adds useful copy bandwidth without adding a
-    // thread or another task-completion synchronization.
-    // Write all task ranges before any release store so workers see consistent
-    // state from their acquire load on worker_has_task.
+    // Distribute `slots` items (spaced by `stride` ring slots from
+    // `base_ring`) across the processor thread and WORKER_COUNT helpers.
+    // All task ranges are written before the release stores so workers read
+    // consistent state.
     auto dispatch_and_wait = [&](int base_ring, int slots, int stride) {
       using DispatchClock = std::chrono::steady_clock;
       const auto dispatch_start = profile_worker_dispatch
@@ -1627,16 +1375,8 @@ public:
       const auto wait_start = profile_worker_dispatch
                                   ? DispatchClock::now()
                                   : DispatchClock::time_point{};
-      // Wait for the workers to actually FINISH the dispatched slices.
-      // Breaking out early on !running (the old behaviour) let the
-      // completion check below run concurrently with in-flight worker
-      // copies at shutdown, so a buffer could complete off one worker's
-      // watermark while another worker's arrival flags weren't written yet
-      // -- real arrivals then counted missing and zero-filled.  Workers are
-      // guaranteed to terminate their slices even at shutdown (their
-      // committed-spin bails on !running), so only stop waiting once every
-      // worker has exited (workers_alive == 0) and its pending decrements
-      // can no longer come.
+      // Wait for all workers to finish their dispatched slices before running
+      // completion checks, exiting early only once every worker has exited.
       if (use_worker_mailboxes) {
         for (int i = 0; i < workers_with_tasks; ++i) {
           while (worker_mailboxes[i].completed.load(
@@ -1947,9 +1687,8 @@ public:
 
   __attribute__((hot)) void worker_thread_fn(int worker_id) {
     std::cout << "Starting worker with id " << worker_id << std::endl;
-    // Affinity is opt-in via SPATIAL_WORKER_CPUS="4,5,6" (one entry per
-    // worker).  Unset means no pinning — the previous hard pin to cores
-    // 0..N-1 landed workers on the cores NIC IRQs typically use.
+    // Optional CPU affinity via SPATIAL_WORKER_CPUS="4,5,6" (one CPU per
+    // worker). Leave unset to let the OS scheduler place workers freely.
     const int cpu =
         nth_cpu_from_list(std::getenv("SPATIAL_WORKER_CPUS"), worker_id);
     if (cpu >= 0) {
@@ -2142,16 +1881,10 @@ public:
           "Pipeline has not been set. Ensure that set_pipeline has been "
           "called on ProcessorState class.");
     }
-    // A GPU H2D completion may have released a host buffer and extended the
-    // packet horizon since the last batch. Place every newly eligible queued
-    // packet before deciding whether that buffer is complete.
+    // Place newly eligible queued packets before checking buffer completion.
     std::array<uint64_t, T::NR_FPGA_SOURCES> global_max{};
     get_global_max_packet_array(global_max);
     drain_future_packets(global_max);
-    using clock = std::chrono::high_resolution_clock;
-    auto cpu_start = clock::now();
-    auto cpu_end = clock::now();
-    // INFO_LOG("Checking buffer completion...");
     std::vector<int> buffers_complete;
     check_buffer_completion(buffers_complete);
 #ifdef SPATIAL_TIMING_DIAGNOSTICS
@@ -2180,16 +1913,11 @@ public:
                     current_buf) == buffers_complete.end()) [[unlikely]] {
         return;
       }
-      // INFO_LOG("Buffer is complete - passing to output pipeline...");
-      //  Send off data to be processed by CUDA pipeline.
-      //  Then advance to next buffer and keep iterating.
 
       buffer.is_ready = false;
 #ifdef SPATIAL_DIAGNOSTICS
       diagnostic_buffer_handoffs.fetch_add(1, std::memory_order_relaxed);
 #endif
-      cpu_start = clock::now();
-      // INFO_LOG("Zeroing missing packets...");
 #ifdef SPATIAL_TIMING_DIAGNOSTICS
       const uint64_t zero_missing_start = timing_now_ns();
 #endif
@@ -2211,27 +1939,13 @@ public:
       }
 #endif
       packets_missing += d_samples[current_buf]->get_num_missing_packets();
-      cpu_end = clock::now();
-      // DEBUG_LOG("CPU time for zeroing packets: {} us",
-      //           std::chrono::duration_cast<std::chrono::microseconds>(cpu_end
-      //           -
-      //                                                                 cpu_start)
-      //               .count());
-      // Use FPGA-0's window boundaries as the canonical block identifier.
-      // release_buffer() will overwrite buffer.start_seq/end_seq for the next
-      // cycle, so capture them now before handing off to the pipeline.
+      // Capture FPGA 0's window boundaries before handing the buffer to the
+      // pipeline, since release_buffer() will overwrite them on reuse.
       d_samples[current_buf]->start_seq_id = buffer.start_seq[0];
       d_samples[current_buf]->end_seq_id = buffer.end_seq[0];
-      //  order here is important. As the pipeline can async update
-      //  the start/end seqs we need to capture the
-      //  start_seq, then execute the pipeline, then advance using
-      //  the saved copy of the start_seq.
-      // INFO_LOG("Enqueueing buffer {} for pipeline...", current_buffer);
       {
         if (!synchronous_pipeline) [[likely]] {
-          // Lock-free SPSC push: producer is always this thread (processor),
-          // consumer is pipeline_feeder.  Spin on full only in the extremely
-          // rare case that the GPU falls behind by PIPELINE_Q_CAP buffers.
+          // Lock-free SPSC push to pipeline_feeder.
           const uint64_t t = pipeline_q_tail_.v.load(std::memory_order_relaxed);
           while (t - pipeline_q_head_.v.load(std::memory_order_acquire) >=
                  PIPELINE_Q_CAP) {
@@ -2246,9 +1960,7 @@ public:
           pipeline_runs_queued += 1;
         }
       }
-      cpu_start = clock::now();
       current_buf = advance_to_next_buffer();
-      cpu_end = clock::now();
       if (current_buf < 0) {
 #ifdef SPATIAL_TIMING_DIAGNOSTICS
         timing_buffer_handoff.record(timing_now_ns() - handoff_start);
@@ -2259,13 +1971,7 @@ public:
       timing_buffer_handoff.record(timing_now_ns() - handoff_start);
 #endif
     }
-    // DEBUG_LOG("CPU time for advancing to next buffer: {} us",
-    //           std::chrono::duration_cast<std::chrono::microseconds>(cpu_end
-    //           -
-    //                                                                 cpu_start)
-    //               .count());
-    // INFO_LOG("Done!");
-  };
+  }
 
   void shutdown() {
     // Workers and pipeline_feeder both spin-check running and exit naturally.
@@ -2721,13 +2427,8 @@ public:
     //   4. commit the filled slots; abandon the rest as empty so neither
     //      side ever waits on them.
     static constexpr int BATCH_SIZE = 256;
-    // Plain stack locals, not `static thread_local`: get_packets is this
-    // receiver thread's entire body (called once, loops internally for the
-    // thread's lifetime), so a stack array already has the right lifetime
-    // and is inherently per-thread. `thread_local` here can hit glibc's
-    // __tls_get_addr, which has a known race with concurrent dlopen() (e.g.
-    // CUDA driver/NVRTC/cuSOLVER lazy-loading during pipeline construction)
-    // -- intermittent SIGSEGV in __tls_get_addr on a freshly started thread.
+    // Stack-allocated per-thread receive descriptors (avoids glibc
+    // thread_local TLS initialization races with concurrent CUDA dlopen).
     struct mmsghdr msgs[BATCH_SIZE];
     struct iovec iovecs[BATCH_SIZE];
     struct sockaddr_in client_addrs[BATCH_SIZE];
@@ -2745,25 +2446,14 @@ public:
       msgs[i].msg_hdr.msg_namelen = sizeof(client_addrs[i]);
     }
 
-    // Opt-in local-staging path (SPATIAL_CAPTURE_STAGE_LOCAL): on this box the
-    // ring buffer is first-touch-allocated on the GPU's NUMA node (see
-    // ProcessorState's constructor), but two of the three live NICs are on
-    // the *other* socket -- every recvmmsg into a ring slot directly is a
-    // small, kernel-mediated cross-socket copy_to_user for those threads'
-    // capture. Staging into a buffer this thread first-touches itself (so
-    // it lands node-local, same node this thread is pinned to via
-    // SPATIAL_CAPTURE_CPUS) keeps recvmmsg's own copy local/cheap, and moves
-    // the unavoidable cross-socket traffic into one bulk streaming-store
-    // copy per batch instead of many small per-datagram ones. Off by
-    // default: it's an extra copy, and whether bulking the cross-socket
-    // traffic actually wins depends on the interconnect/traffic pattern --
-    // measure before enabling.
+    // Opt-in local staging (SPATIAL_CAPTURE_STAGE_LOCAL): receives into a
+    // NUMA-local buffer first-touched by this capture thread, then copies the
+    // batch to the packet ring with streaming stores. Useful on multi-socket
+    // hosts when a NIC sits on a different NUMA node from the packet ring.
     const bool use_local_stage =
         std::getenv("SPATIAL_CAPTURE_STAGE_LOCAL") != nullptr;
     std::vector<char> local_stage;
     if (use_local_stage) {
-      // First touch (the zero-init below) happens on this thread, so the
-      // pages land on whatever NUMA node this thread is currently pinned to.
       local_stage.assign(static_cast<size_t>(BATCH_SIZE) * slot_cap, 0);
       INFO_LOG("Capture thread {}: local-staging enabled ({} KB)", thread_id_,
                local_stage.size() / 1024);
@@ -2776,10 +2466,7 @@ public:
     int lens_buf[BATCH_SIZE];
     sockaddr_in addr_buf[BATCH_SIZE];
 
-    // Adaptive batch: tracks the recent drain size so light traffic doesn't
-    // burn (and immediately abandon) 256 ring slots per datagram, while
-    // sustained load quickly ramps back to full batches.
-    int reserve_target = BATCH_SIZE;
+    const int reserve_target = BATCH_SIZE;
 
     while (state.running) {
       // Wait for data before claiming any slots.  100 ms timeout keeps the

@@ -1,52 +1,45 @@
 #pragma once
-#include <optional>
-#include <deque>
+#include "ccglib/common/precision.h"
 #include "spatial/cuda_graph.hpp"
+#include "spatial/deripple.hpp"
+#include "spatial/logging.hpp"
 #include "spatial/output_transfer.hpp"
 #include "spatial/packet_formats.hpp"
-#include "spatial/deripple.hpp"
-#include "spatial/pointing.hpp"
-#include "spatial/spatial.hpp"
-#include <algorithm>
-#include <chrono>
-#include <cmath>
-#include <complex>
-#include <cstring>
-#include <ctime>
-#include <iomanip>
-#include <sstream>
-#include <stdexcept>
-#include <cuda_fp16.h>
-#include <cuda_runtime.h>
-#include <cufftXt.h>
-#include <limits>
-#include <mutex>
-#include <vector>
-
-#include "ccglib/common/precision.h"
-#include "spatial/logging.hpp"
-#include "spatial/packet_formats.hpp"
 #include "spatial/pipeline_base.hpp"
+#include "spatial/pointing.hpp"
 #include "spatial/spatial.cuh"
+#include "spatial/spatial.hpp"
 #include "spatial/tensor.hpp"
+#include <algorithm>
 #include <atomic>
 #include <ccglib/ccglib.hpp>
 #include <ccglib/common/complex_order.h>
 #include <ccglib/pipeline/pipeline.h>
 #include <ccglib/transpose/transpose.h>
+#include <chrono>
+#include <cmath>
 #include <complex>
+#include <cstring>
+#include <ctime>
 #include <cuComplex.h>
 #include <cublas_v2.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <cudawrappers/cu.hpp>
+#include <cufftXt.h>
 #include <cusolverDn.h>
+#include <deque>
 #include <highfive/highfive.hpp>
+#include <iomanip>
 #include <iostream>
 #include <libfilter/Filter.h>
 #include <libtcc/Correlator.h>
+#include <limits>
+#include <mutex>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
 #include <sys/time.h>
-#include <ctime>
 #include <unistd.h>
 #include <unordered_map>
 #include <vector>
@@ -69,9 +62,12 @@ template <typename T> struct BeamWeightsT {
 inline constexpr double kSpeedOfLightMetresPerSecond = 299792458.0;
 
 // Set BEAM_DEBUG=1 in the environment to enable verbose beam-tracking and
-// beam-output diagnostics.  Checked once at first call; zero cost thereafter.
+// beam-output diagnostics. Checked once at first call.
 inline bool beam_debug() {
-  static bool result = std::getenv("BEAM_DEBUG") != nullptr;
+  static const bool result = [] {
+    const char *env = std::getenv("BEAM_DEBUG");
+    return env != nullptr && env[0] != '\0' && std::strcmp(env, "0") != 0;
+  }();
   return result;
 }
 
@@ -98,11 +94,8 @@ inline bool beam_debug() {
 // back to ENUPosition{0,0,0} (zero path-length difference, i.e. zero geometric
 // phase).
 //
-// Receivers mapped to a *negative* antenna ID (AntennaMapRegistry uses -100
-// for FPGA streams with no antenna connected, e.g. FPGA 0 streams 0/2/4/6)
-// are null inputs: their weights are left exactly zero for every
-// beam/channel/pol, so the disconnected stream's noise is never summed into
-// a beam.
+// Receivers mapped to a negative antenna ID are disconnected inputs: their
+// weights stay zero across every beam, channel, and polarization.
 template <typename T>
 inline BeamWeightsT<T> compute_steering_weights(
     const std::vector<BeamTarget> &targets,
@@ -377,14 +370,15 @@ template <typename T> struct BeamSteering {
       return false;
     }
 
-    // last_update_ starts at the epoch, so the very first call -- during the
-    // constructor's warmup run -- is immediately overdue and synthesizes real
-    // weights right away rather than running on placeholder h_weights.
     const auto now = fixed_time_.value_or(std::chrono::system_clock::now());
+    const bool first_refresh =
+        last_update_ == std::chrono::system_clock::time_point{};
     const double elapsed_s =
-        std::chrono::duration<double>(now - last_update_).count();
+        first_refresh
+            ? 0.0
+            : std::chrono::duration<double>(now - last_update_).count();
 
-    if ((now - last_update_) < update_interval_) {
+    if (!first_refresh && (now - last_update_) < update_interval_) {
       if (beam_debug())
         std::cout << "[BeamSteering] maybe_refresh: not due (" << elapsed_s
                   << "s elapsed, interval=" << update_interval_.count()
@@ -392,9 +386,13 @@ template <typename T> struct BeamSteering {
       return false;
     }
 
-    INFO_LOG(
-        "BeamSteering: refreshing beam weights ({:.1f}s since last update)",
-        elapsed_s);
+    if (first_refresh) {
+      INFO_LOG("BeamSteering: computing initial beam weights");
+    } else {
+      INFO_LOG(
+          "BeamSteering: refreshing beam weights ({:.1f}s since last update)",
+          elapsed_s);
+    }
 
     current_weights_ = compute_steering_weights<T>(
         targets_, antenna_positions_, antenna_mapping_, frequency_plan_,
@@ -404,13 +402,12 @@ template <typename T> struct BeamSteering {
     INFO_LOG("BeamSteering: weights recomputed, enqueuing to {} buffer(s)",
              buffers_.size());
 
-    // One recompute, every buffer, one call: all copies are enqueued here so
-    // no buffer beamforms with older (or newer) weights than its peers.
-    // current_weights_ stays untouched until the next recompute -- minutes
-    // away -- so every async copy reads it intact.
+    // Enqueue updated weights onto every registered stream so all buffers run
+    // with identical weights.
     for (const auto &buf : buffers_) {
-      cudaMemcpyAsync(buf.device_weights, &current_weights_,
-                      sizeof(BeamWeights), cudaMemcpyDefault, buf.stream);
+      CUDA_CHECK(cudaMemcpyAsync(buf.device_weights, &current_weights_,
+                                 sizeof(BeamWeights), cudaMemcpyDefault,
+                                 buf.stream));
     }
     return true;
   }
@@ -511,12 +508,9 @@ struct BeamCountsTransferCompleteContext {
   std::vector<int32_t> *stats_history = nullptr;
 };
 
-// Static function to be called by cudaLaunchHostFunc
 static void release_buffer_host_func(void *data) {
-
   auto *ctx = static_cast<BufferReleaseContext *>(data);
   if (!ctx->dummy_run) {
-    // DEBUG_LOG("Releasing buffer #{}", ctx->buffer_index);
     ctx->state->release_buffer(ctx->buffer_index);
   }
   delete ctx;
@@ -582,6 +576,9 @@ inline float sorted_percentile_linear(const float *sorted_values, int count,
          fraction * (sorted_values[upper] - sorted_values[lower]);
 }
 
+// Estimates noise spread from the 20th-80th inter-percentile range using the
+// Gaussian scale factor 2 * Phi^{-1}(0.8) ~= 2 * 0.8416, then counts
+// eigenvalues exceeding p50 + delta * sigma_noise.
 inline int detect_signal_eigenmode_count(const float *sorted_eigenvalues, int n,
                                          float delta) {
   const float p20 = sorted_percentile_linear(sorted_eigenvalues, n, 0.2f);
@@ -604,7 +601,7 @@ auto get_default_gains() {
       output;
   output.fill({1.0f, 0.0f});
   return output;
-};
+}
 
 template <typename T> struct LambdaPipelineIngest {
 
@@ -673,33 +670,12 @@ template <typename T> struct LambdaPipelineIngest {
   }
 };
 
-// Pre-correlation fine channelization via ASTRON's gpu-filter (ppf::Filter), a
-// GPU polyphase filterbank. FilterArgs has no "channel of channels" axis
-// (confirmed against libfilter/Filter.cc's launch grid, which is
-// (nrPolarizations, nrReceivers, nrSamplesPerChannel/16) with no coarse-channel
-// dimension), so each coarse channel is launched separately over its own
-// input/output slice.
-//
-// Ring-buffer mode is intentionally left off (FilterArgs::ringBufferSize stays
-// nullopt): with it off, Filter::launchAsync carries zero cross-call state
-// (confirmed by reading Filter.cc -- it only builds a kernel-parameter list and
-// calls stream.launchKernel(), no member read/write), so each call is a pure
-// function of the input buffer handed to it. gpu-filter's FIR kernel
-// (readInputAndDoFIRfiltering in FilterAndCorrect.cu) looks *forward* from each
-// output tick, so that input must include NR_TAPS-1 trailing look-ahead samples
-// past the "real" data; reorder_to_filter_input (spatial.cuh) zero-pads them at
-// the end of every buffer rather than carrying continuity across buffers -- a
-// known, accepted per-buffer edge transient for v1. Because there's no
-// cross-call state, one Filter object can launch every coarse-channel slice,
-// including concurrent launches from the pipeline's multiple streams. This
-// matters because the Filter constructor NVRTC-compiles its kernel:
-// constructing one identical object per coarse channel needlessly compiled the
-// same kernel 48 times for starspin_4_48.
-//
-// Native per-antenna delay compensation (FilterArgs::delays, applied during
-// channelization in the frequency domain) is intentionally left disabled here
-// -- wiring real delay values through is deferred to the call site that retires
-// the old apply_fine_delay_correction() path.
+// Pre-correlation fine channelization via ASTRON's gpu-filter (ppf::Filter).
+// One stateless ppf::Filter instance is shared across all coarse channels and
+// streams (ring-buffer mode is disabled). Each coarse channel is launched over
+// its own input/output slice with NR_TAPS - 1 trailing zero-padded look-ahead
+// frames supplied by reorder_to_filter_input. Native per-antenna frequency-
+// domain delay compensation in FilterArgs::delays is left disabled.
 template <typename T, size_t NR_FILTER_RECEIVERS = T::NR_RECEIVERS,
           typename ComplexOutput = __half2>
 struct FineChannelizer {
@@ -730,7 +706,8 @@ struct FineChannelizer {
   // output needs no block-regrouping to feed TCC's CorrelatorInput.
   static_assert(std::is_same_v<ComplexOutput, __half2> ||
                 std::is_same_v<ComplexOutput, float2>);
-  static constexpr size_t NR_TIMES_PER_OUTPUT_BLOCK = 32 / sizeof(ComplexOutput);
+  static constexpr size_t NR_TIMES_PER_OUTPUT_BLOCK =
+      32 / sizeof(ComplexOutput);
   static_assert(NR_FINE == 1 ||
                     NR_SAMPLES_PER_FINE_CHANNEL % NR_TIMES_PER_OUTPUT_BLOCK ==
                         0,
@@ -753,9 +730,9 @@ struct FineChannelizer {
   // directly to signed 8-bit I/Q using measured scales.
   using FilterOutputType =
       ComplexOutput[NR_COARSE][NR_FINE]
-             [NR_SAMPLES_PER_FINE_CHANNEL / NR_TIMES_PER_OUTPUT_BLOCK]
-             [NR_FILTER_RECEIVERS][T::NR_POLARIZATIONS]
-             [NR_TIMES_PER_OUTPUT_BLOCK];
+                   [NR_SAMPLES_PER_FINE_CHANNEL / NR_TIMES_PER_OUTPUT_BLOCK]
+                   [NR_FILTER_RECEIVERS][T::NR_POLARIZATIONS]
+                   [NR_TIMES_PER_OUTPUT_BLOCK];
 
   std::unique_ptr<ppf::Filter> filter;
   DevicePtr<float> deripple_gains_;

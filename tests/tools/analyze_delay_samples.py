@@ -154,7 +154,11 @@ def main():
     p.add_argument("--block-samples", type=int, default=16384)
     p.add_argument("--max-lag", type=int, default=1024)
     p.add_argument("--min-coverage", type=float, default=0.995)
-    p.add_argument("--exclude-antennas", default="14")
+    p.add_argument(
+        "--exclude-antennas",
+        default="",
+        help="Comma-separated antenna IDs to exclude from lag scoring",
+    )
     p.add_argument(
         "--channels", help="Comma-separated subset of retained channels; default all"
     )

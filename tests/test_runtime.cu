@@ -196,3 +196,28 @@ TEST(ObservingRun, ArmingFailureStartsNoThreadsOrWriters) {
   EXPECT_EQ(checks.receiving.load(), 0);
   EXPECT_EQ(checks.flushes, 0);
 }
+
+TEST(CutensorSetupTest, UnknownPermutationThrowsOutOfRange) {
+  CutensorSetup setup({{'a', 4}}, CUTENSOR_R_16F);
+  float alpha = 1.0f;
+  EXPECT_THROW(setup.runPermutation("nonexistent", alpha,
+                                    static_cast<const void *>(nullptr), nullptr,
+                                    nullptr),
+               std::out_of_range);
+}
+
+TEST(CommonArgsTest, CanonicalGainsNearZeroDefaultsToUnity) {
+  CommonArgs args;
+  args.min_freq_channel = 0;
+  args.gains =
+      nlohmann::json{{"weights",
+                      {{"0",
+                        {{"XX", {{"10", {{"real", 0.0}, {"imag", 0.0}}}}},
+                         {"YY", {{"10", {{"real", 2.0}, {"imag", 0.0}}}}}}}}}};
+  const std::unordered_map<int, int> canonical_map{{0, 10}};
+  auto gains = get_gains_structure_canonical<Config>(args, canonical_map);
+  EXPECT_FLOAT_EQ(gains[0][0][0].real(), 1.0f);
+  EXPECT_FLOAT_EQ(gains[0][0][0].imag(), 0.0f);
+  EXPECT_FLOAT_EQ(gains[0][1][0].real(), 0.5f);
+  EXPECT_FLOAT_EQ(gains[0][1][0].imag(), 0.0f);
+}

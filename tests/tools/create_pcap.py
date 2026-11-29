@@ -81,8 +81,8 @@ def custom_header(
     return struct.pack("<QIHQ", sample_count, fpga_id, freq_channel, magic_number)
 
 
-def scale_factors() -> bytes:
-    return b"".join(struct.pack("<H", 1 + i) for i in range(g_FILTERBANKS * 4))
+def scale_factors(n_receivers: int = g_FILTERBANKS * 4) -> bytes:
+    return b"".join(struct.pack("<H", 1 + i) for i in range(n_receivers))
 
 
 def filterbank_data(
@@ -130,11 +130,11 @@ def filterbank_data(
 
     data_np = np.zeros((n_channels, n_receivers, n_samples), dtype=np.complex64)
 
-    t = np.linspace(0, n_samples / sampling_rate_hz - 1 / n_samples, n_samples)
+    t = np.arange(n_samples, dtype=np.float64) / sampling_rate_hz
     for channel in range(n_channels):
         # Tone signal
         tone = tone_amp[channel] * np.exp(
-            2 * np.pi * 1j * tone_freq[channel] * t + tone_phase
+            1j * (2 * np.pi * tone_freq[channel] * t + tone_phase)
         )
 
         data_np[channel, :, :] = noise[channel] + common_noise + tone
@@ -143,8 +143,7 @@ def filterbank_data(
 
 
 def packetize_data(data: np.ndarray) -> bytes:
-    # This data will be n_receivers, n_samples
-    # so tranpose it to be n_samples x n_receivers
+    # Input shape is (n_receivers, n_samples); transpose to (n_samples, n_receivers).
     data = data.copy().transpose()
 
     output_data = bytearray()
@@ -163,8 +162,9 @@ def quantize_data(total_real: float, total_imag: float) -> bytes:
 
 
 def pcap_packet_header(packet_len: int) -> bytes:
-    ts = int(time.time())
-    ts_usec = int((time.time() - ts) * 1_000_000)
+    now = time.time()
+    ts = int(now)
+    ts_usec = int((now - ts) * 1_000_000)
     return struct.pack("IIII", ts, ts_usec, packet_len, packet_len)
 
 
@@ -245,7 +245,7 @@ if __name__ == "__main__":
             data_packet = packetize_data(data_to_packetize)
 
             # Build packet
-            data_section = scale_factors() + data_packet
+            data_section = scale_factors(N_RECEIVERS) + data_packet
             custom = custom_header(
                 sample_count=packet_num * N_SAMPLES_PER_PACKET,
                 fpga_id=0xABCD1234,
@@ -262,12 +262,11 @@ if __name__ == "__main__":
             )
             packets.append(packet)
 
-    # === Write PCAP ===
+    # Write PCAP
     with open(output_file, "wb") as f:
         f.write(pcap_global_header())
         for packet in packets:
-            # assert len(packet) == 2664
             f.write(pcap_packet_header(len(packet)))
             f.write(packet)
 
-    print(f"✅ PCAP file '{output_file}' written.")
+    print(f"PCAP file '{output_file}' written.")

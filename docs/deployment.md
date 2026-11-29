@@ -1,33 +1,40 @@
 # External deployment configuration
 
-Keep hardware addresses, physical antenna maps, coordinates, calibration,
-credentials, and observing records outside this repository. `config.example.json`
-is a synthetic loopback example, not a telescope configuration.
+Keep site hardware addresses, physical antenna maps, observatory coordinates,
+calibration solutions, credentials, and observing records outside this
+repository.
 
-Pass the site's JSON using `--config-file`. It may contain `array_location`,
-`frequency_plan`, `antenna_positions`, and `network_interfaces`. Optional
-`antenna_mapping` maps FPGA-ID strings to arrays of ten physical receiver IDs;
-negative IDs denote disconnected receivers. Every selected FPGA must be present
-when that mapping is supplied. Without a mapping, output uses logical receiver
-indices, which must not be interpreted as physical antenna IDs.
+## Example and template files
 
-Use `--stream-antenna-map` for explicit per-polarization wiring and canonical
-ordering, `--gains` for gains, and `--delay-file` for a calibration verified for
-the current FPGA boot. Preserve boot state, channel readback and delay closure
-with each live observing session. Do not substitute synthetic zero delays for
-site calibration. Production receiver pruning requires its explicit stream map.
+The repository root provides three starter files to adapt for a site deployment:
 
-Invoke the built application directly with the options above; site launchers and
-hardware configuration commands belong in the external deployment repository.
-The test-only PSRDADA header generator in `tests/tools/` requires `--telescope`;
-the public software does not supply an observatory identity or installation path.
+- `config.example.json`: synthetic loopback configuration showing the JSON
+  structure (`array_location`, `frequency_plan`, `antenna_positions`,
+  `network_interfaces`).
+- `weights_template.json`: template showing the per-channel, per-polarization,
+  per-antenna complex gain schema passed via `--gains` / `--beam-weights`.
+- `fine_delays_template.json`: template showing the per-antenna fractional-delay
+  schema (in seconds) passed via `--fine-delays` for coarse (`NR_FINE_CHANNELS=1`)
+  runs.
 
-Commissioning runbooks and one-off observing analyses have moved to the local
-private deployment archive. Tested numerical references, wire-format implementations,
-synthetic tests, and paper attribution remain public. Existing site scripts may
-need paths adjusted after migration. Saved output embeds configuration for
-provenance, so inspect it before sharing it publicly.
+## Runtime options
 
-Removing tracked files changes the working tree, not existing Git history,
-previous releases, clones, or ignored local artifacts. No history rewrite has
-been performed. Coordinate any required historical cleanup separately.
+Pass the site's JSON file via `--config-file`. Optional `antenna_mapping` maps
+FPGA-ID strings to arrays of ten physical receiver IDs, using negative IDs for
+disconnected receivers. Every selected FPGA must appear when `antenna_mapping`
+is present; without it, outputs record logical receiver indices rather than
+physical antenna IDs.
+
+Pass `--stream-antenna-map` for explicit per-polarization wiring and canonical
+receiver ordering, `--gains` for calibration gains, and `--delay-file` for
+per-FPGA packet delays verified for the active FPGA boot. Four-FPGA wide-band
+`starspin` targets with 36 active receivers require an explicit canonical stream
+map.
+
+Invoke the compiled applications directly with these flags; site launch scripts
+and hardware control utilities belong in an external deployment repository. The
+test PSRDADA header helper (`tests/tools/generate_fine_dada_header.py`) requires
+`--telescope` so no observatory identity is hardcoded in the public software.
+
+Saved HDF5 files embed the active configuration in `audit/run_manifest_json` for
+provenance; inspect embedded metadata before sharing output files publicly.

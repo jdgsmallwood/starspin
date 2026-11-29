@@ -104,6 +104,8 @@ struct FinalPacketData {
   uint64_t end_seq_id;
   size_t buffer_index;
 
+  virtual ~FinalPacketData() = default;
+
   virtual void *get_samples_ptr() = 0;
   virtual size_t get_samples_elements_size() = 0;
 
@@ -292,6 +294,10 @@ struct LambdaFinalPacketData : public FinalPacketData {
                              cudaHostAllocDefault));
     std::memset(arrivals, 0, sizeof(ArrivalsType));
   };
+  LambdaFinalPacketData(const LambdaFinalPacketData &) = delete;
+  LambdaFinalPacketData &operator=(const LambdaFinalPacketData &) = delete;
+  LambdaFinalPacketData(LambdaFinalPacketData &&) = delete;
+  LambdaFinalPacketData &operator=(LambdaFinalPacketData &&) = delete;
   ~LambdaFinalPacketData() {
 #ifdef SPATIAL_THP_INPUT_BUFFERS
     if (sample_mapping) {
@@ -306,7 +312,7 @@ struct LambdaFinalPacketData : public FinalPacketData {
     CUDA_CHECK(cudaFreeHost(scales));
 #endif
     CUDA_CHECK(cudaFreeHost(arrivals));
-  };
+  }
 };
 
 template <typename PacketScaleStructure, typename PacketDataStructure>
@@ -355,12 +361,8 @@ struct ProcessedPacket {
 // fill their reserved slots in parallel.
 template <typename PacketScaleStructure, typename PacketDataStructure>
 struct PacketEntry {
-  // Slot capacity derived from the config instead of the fixed 4 KB
-  // BUFFER_SIZE: largest frame this config can produce is a PCAP-replayed
-  // Ethernet frame with either a legacy LAMBDA or CODIF header.
-  // Rounded up to a cache line.  For the default LAMBDA shape this shrinks
-  // each slot from ~4.2 KB to ~2.7 KB, cutting the ring's working set by
-  // ~35%.
+  // Cache-line-rounded slot capacity sized for the largest PCAP-replayed
+  // Ethernet frame this config can receive (legacy LAMBDA or CODIF header).
   static constexpr size_t DATA_CAPACITY =
       (42 +
        std::max(sizeof(CustomHeader) + sizeof(PacketScaleStructure),
@@ -471,10 +473,9 @@ struct LambdaPacketEntry
             parse_packet(*this, codif_offset);
       }
     }
-    // ibverbs zero-copy lands CustomHeader+payload without Ethernet/IP/UDP;
-    // the kernel socket and legacy ibverbs paths land the complete frame.
-    // A partial payload must never be parsed: process_packet_data copies the
-    // entire samples array and would otherwise read stale ring-slot bytes.
+    // ibverbs zero-copy delivers CustomHeader+payload without Ethernet/IP/UDP;
+    // kernel sockets and PCAP replay deliver the complete frame. Reject
+    // truncated payloads so downstream copies never read stale ring bytes.
     if (length < MIN_PCAP_HEADER_SIZE || length > Base::DATA_CAPACITY ||
         (format == PacketFormat::Lambda &&
          length != static_cast<int>(bare_packet_size) &&
@@ -509,39 +510,22 @@ struct LambdaPacketEntry
             const PacketPayload<PacketScaleStructure, PacketDataStructure> *>(
             base + offset + sizeof(CustomHeader)),
         .original_packet_processed = &this->processed,
-        // for now - take the IP address as the fpga_id.
-        // i.e. 10.0.3.10 = FPGA ID 3.
-        .fpga_id = fpga_id, // custom->fpga_id,
+        .fpga_id = fpga_id,
         .payload_size =
             static_cast<uint32_t>(length - (offset + sizeof(CustomHeader))),
         .freq_channel = custom->freq_channel};
   };
 };
 
-// NR_CHANNELS_T is the number of coarse channels delivered per-packet by the
-// FPGAs -- kept as the first template parameter (unchanged position, for source
-// compatibility with every existing call site) but its *meaning* is now
-// "coarse/FPGA channel count", exposed as NR_FPGA_CHANNELS below.
-// NR_FINE_CHANNELS_T (trailing, defaulted to 1) is the number of gpu-filter PFB
-// fine channels each coarse channel is split into pre-correlation; NR_CHANNELS
-// becomes the derived, widened "processing/output channel count" used by
-// everything downstream of channelization (visibilities, beam output,
-// eigendecomposition, spectra). With the default of 1, NR_CHANNELS ==
-// NR_FPGA_CHANNELS and every type below is numerically identical to before this
-// parameter existed.
+// Compile-time geometry and buffer layout for a pipeline configuration.
 //
-// NR_FINE_CHANNEL_EDGE_TRIM_T (trailing, defaulted to 0) is how many fine
-// channels to drop from *each* edge of every coarse channel's fine-channel
-// breakdown before correlation/beamforming -- the FPGA's own coarse channelizer
-// is itself a 32/27-oversampled PFB, so raw samples near each coarse channel's
-// edge carry that channelizer's own guard-band aliasing, and gpu-filter's fine
-// channels nearest those edges inherit it. gpu-filter/FineChannelizer<T> itself
-// still computes the full NR_FINE_CHANNELS_T (the PFB can't selectively skip
-// edge channels); only NR_CHANNELS (and everything derived from it --
-// visibilities, beam output, eigendecomposition) is sized by the trimmed count,
-// and channelizer_output_to_corr_input (spatial.cuh) is what actually drops the
-// edge fine channels when gathering FineChannelizer's output. Default 0 keeps
-// every existing (non-edge-trimmed) config numerically identical.
+// NR_CHANNELS_T (exposed as NR_FPGA_CHANNELS) is the number of coarse channels
+// delivered by each FPGA. When NR_FINE_CHANNELS_T > 1, each coarse channel is
+// split by the pre-correlation gpu-filter PFB into NR_FINE_CHANNELS_T fine
+// channels, NR_FINE_CHANNEL_EDGE_TRIM_T bins are dropped from each edge (plus
+// NR_FINE_CHANNEL_LOWER_EXTRA_TRIM_T from the lower edge), and NR_CHANNELS
+// holds the resulting processing/output channel count. When
+// NR_FINE_CHANNELS_T == 1, NR_CHANNELS == NR_FPGA_CHANNELS.
 template <size_t NR_CHANNELS_T, size_t NR_FPGA_SOURCES_T,
           size_t NR_TIME_STEPS_PER_PACKET_T, size_t NR_RECEIVERS_T,
           size_t NR_POLARIZATIONS_T, size_t NR_RECEIVERS_PER_PACKET_T,
@@ -683,9 +667,8 @@ struct LambdaConfig {
   using EigenvectorOutputType =
       std::complex<float>[NR_CHANNELS][NR_POLARIZATIONS][NR_POLARIZATIONS]
                          [NR_RECEIVERS][NR_RECEIVERS];
-  // Used only by LambdaAntennaSpectraPipeline (no beamforming there) -- sized
-  // by NR_RECEIVERS, see the MultiChannelFFTCUFFT*Type comment below for why
-  // NR_BEAMS was wrong here.
+  // Per-antenna FFT buffers for LambdaAntennaSpectraPipeline (sized by
+  // NR_RECEIVERS rather than NR_BEAMS).
   using FFTCUFFTPreprocessingType =
       __half2[NR_CHANNELS][NR_POLARIZATIONS][NR_RECEIVERS]
              [NR_TIME_STEPS_PER_PACKET * NR_PACKETS_FOR_CORRELATION];
@@ -696,14 +679,6 @@ struct LambdaConfig {
       float2[NR_CHANNELS][NR_POLARIZATIONS][NR_BEAMS]
             [NR_TIME_STEPS_PER_PACKET * NR_PACKETS_FOR_CORRELATION];
 
-  // Antenna-level (not beamformed) FFT working buffers, used only by
-  // LambdaAntennaSpectraPipeline -- sized by NR_RECEIVERS, not NR_BEAMS (there
-  // is no beamforming in that pipeline).
-  // get_data_for_multi_channel_fft_launch/detect_and_downsample_multi_channel_fft_launch
-  // (spatial.cuh) both size their total element count off NR_RECEIVERS
-  // explicitly; these types previously declared NR_BEAMS here instead, a latent
-  // heap-buffer-overflow whenever NR_BEAMS != NR_RECEIVERS (the common case --
-  // NUMBER_BEAMS defaults to 1).
   using MultiChannelFFTCUFFTInputType =
       float2[NR_CHANNELS][NR_POLARIZATIONS][NR_RECEIVERS]
             [NR_TIME_STEPS_PER_PACKET * NR_PACKETS_FOR_CORRELATION];
@@ -718,38 +693,28 @@ struct LambdaConfig {
   using AntennaFFTOutputType =
       float[NR_RECEIVERS][NR_TIME_STEPS_PER_PACKET *
                           NR_PACKETS_FOR_CORRELATION / FFT_DOWNSAMPLE_FACTOR];
-  // LambdaAntennaSpectraPipeline's per-antenna spectral monitoring output. The
-  // trailing axis is NR_TIME_STEPS_PER_FINE_CHANNEL (not the raw
-  // NR_TIME_STEPS_PER_PACKET*NR_PACKETS_FOR_CORRELATION block length) so this
-  // naturally shrinks once channelized: gpu-filter's fine channels are already
-  // the frequency decomposition (the widened NR_CHANNELS axis), so what's left
-  // per fine channel is only its own time-domain samples, downsampled by simple
-  // power-averaging (no FFT -- see channelizer_output_to_antenna_power in
-  // spatial.cuh) rather than a second frequency decomposition. Identical to
-  // today's shape when NR_FINE_CHANNELS == 1 (NR_TIME_STEPS_PER_FINE_CHANNEL
-  // == NR_TIME_STEPS_FOR_CORRELATION then).
+  // Per-antenna spectral monitoring output for LambdaAntennaSpectraPipeline.
+  // When fine channelization is enabled, each fine channel's time axis has
+  // length NR_TIME_STEPS_PER_FINE_CHANNEL and is power-averaged by
+  // FFT_DOWNSAMPLE_FACTOR without a second FFT.
   using MultiChannelAntennaFFTOutputType =
       float[NR_CHANNELS][NR_POLARIZATIONS][NR_RECEIVERS]
            [NR_TIME_STEPS_PER_FINE_CHANNEL / FFT_DOWNSAMPLE_FACTOR];
   using Complex = std::complex<float>;
   using ReceiverArray = std::array<Complex, NR_RECEIVERS>;
   using PolArray = std::array<ReceiverArray, NR_POLARIZATIONS>;
-  // Calibration gains are loaded per *coarse* channel from JSON and applied by
-  // scale_and_convert_to_half before channelization -- see
-  // get_gains_structure() in common.hpp.
+  // Calibration gains loaded per coarse channel and applied by
+  // scale_and_convert_to_half before channelization.
   using AntennaGains = std::array<PolArray, NR_FPGA_CHANNELS>;
-  // Calibration folded into coherent beam weights is instead indexed by the
-  // post-PFB processing channel.  This preserves independent complex gain
-  // solutions for every retained fine channel.
+  // Calibration folded into coherent beam weights, indexed by post-PFB
+  // processing channel.
   using FineAntennaGains = std::array<PolArray, NR_CHANNELS>;
 
   // Per-antenna delay in nanoseconds, one per receiver.
   using AntennaDelays = std::array<float, NR_RECEIVERS>;
 
-  // Precomputed fine-channel phase correction table [chan][recv][fine_bin].
-  // Backs the pre-channelization apply_fine_delay_correction() path
-  // (NR_FINE_CHANNELS==1 configs only -- retired in favour of gpu-filter's
-  // native delay compensation once channelization is active). Each entry is
+  // Precomputed phase-ramp table [chan][recv][bin] for
+  // apply_fine_delay_correction() when NR_FINE_CHANNELS == 1. Each entry holds
   // {cos(phi), sin(phi)} where phi = -2*pi*f_fine*tau.
   using FineDelayPhases =
       float2[NR_FPGA_CHANNELS][NR_RECEIVERS][NR_TIME_STEPS_FOR_CORRELATION];

@@ -188,8 +188,25 @@ private:
 };
 
 int main(int argc, char *argv[]) {
-  std::cout << "Starting....\n";
-  argparse::ArgumentParser program("pipeline");
+  argparse::ArgumentParser program("beamformed_bandpass");
+  std::string eigenvectors_file = "output_eigenvectors_4.hdf5";
+  int projected_beam = 1;
+  int nr_eigenvectors = 3;
+  program.add_argument("--eigenvectors-file")
+      .default_value(eigenvectors_file)
+      .help("HDF5 file containing projection_eigenvectors and "
+            "projection_seq_nums")
+      .store_into(eigenvectors_file);
+  program.add_argument("--projected-beam")
+      .default_value(projected_beam)
+      .scan<'i', int>()
+      .help("Zero-based beam index to project out signal eigenmodes from")
+      .store_into(projected_beam);
+  program.add_argument("--nr-eigenvectors")
+      .default_value(nr_eigenvectors)
+      .scan<'i', int>()
+      .help("Number of dominant eigenmodes to project out")
+      .store_into(nr_eigenvectors);
   CommonArgs args = parse_common_args(program, argc, argv);
   std::signal(SIGINT, signal_handler);
   auto logger = setup_logger(args.debug_logging);
@@ -225,14 +242,7 @@ int main(int argc, char *argv[]) {
       true, fft_downsample_factor, num_lambda_fine_channels,
       num_lambda_fine_channel_edge_trim>;
 
-  // Matches LambdaBeamformedSpectraPipeline's own (private) FFTOutputType
-  // exactly -- its trailing axis is Config::NR_TIME_STEPS_PER_FINE_CHANNEL (not
-  // the raw
-  // nr_lambda_time_steps_per_packet*NR_OBSERVING_PACKETS_FOR_CORRELATION
-  // product), which shrinks once channelized since gpu-filter's fine channels
-  // replace the whole-band FFT. Also Config::NR_CHANNELS (widened), not the raw
-  // NR_OBSERVING_CHANNELS -- both must stay in sync with the pipeline's
-  // internal type since sizeof(FFTOutputType) drives the output memcpy size.
+  // Matches LambdaBeamformedSpectraPipeline's internal FFTOutputType.
   using FFTOutputType =
       float[Config::NR_CHANNELS][nr_lambda_polarizations][nr_lambda_beams]
            [Config::NR_TIME_STEPS_PER_FINE_CHANNEL / fft_downsample_factor];
@@ -242,20 +252,12 @@ int main(int argc, char *argv[]) {
                              "number of FPGA sources.");
   }
 
-  std::array<int64_t, nr_fpga_sources> fpga_delays;
-  for (auto i = 0; i < nr_fpga_sources; ++i) {
-    fpga_delays[i] = 0;
-  }
+  auto fpga_delays = build_fpga_delay_array<nr_fpga_sources>(args);
   ProcessorState<Config, num_packet_buffers, DEFAULT_PACKET_RING_BUFFER_SIZE>
       state(nr_lambda_packets_for_correlation, nr_lambda_time_steps_per_packet,
             args.min_freq_channel, fpga_delays, args.fpga_ids,
             args.packet_format);
 
-  // RedisBeamFFTWriter always receives spectral output, channelized or not:
-  // unlike observe.cu's whole-band FFT (deleted outright when channelized),
-  // this pipeline's FFT path is retargeted -- see execute_pipeline's if
-  // constexpr (NR_FINE_CHANNELS == 1) gate around cufftXtExec -- rather than
-  // removed, since gpu-filter's fine channels ARE this pipeline's spectrum.
   std::cout << "Creating FFT Writer" << std::endl;
   auto fft_writer = std::make_unique<RedisBeamFFTWriter<FFTOutputType>>(
       Config::NR_CHANNELS, nr_lambda_beams, Config::NR_POLARIZATIONS,
@@ -267,12 +269,8 @@ int main(int argc, char *argv[]) {
       nullptr, nullptr, nullptr, std::move(fft_writer));
 
   std::cout << "Loading weights...\n";
-  BeamWeightsT<Config> h_weights;
+  BeamWeightsT<Config> h_weights{};
 
-  // BeamWeightsT<Config>::weights is sized by the widened Config::NR_CHANNELS,
-  // not the raw (coarse) num_lambda_channels -- looping only
-  // num_lambda_channels would leave the extra fine-channel weight entries
-  // uninitialized once channelization is active.
   for (auto i = 0; i < Config::NR_CHANNELS; ++i) {
     for (auto j = 0; j < nr_lambda_receivers; ++j) {
       for (auto k = 0; k < nr_lambda_beams; ++k) {
@@ -284,12 +282,10 @@ int main(int argc, char *argv[]) {
     }
   }
 
-  ProjectionWeightApplicator<Config> beam_weight_updater(
-      "output_eigenvectors_4.hdf5");
+  ProjectionWeightApplicator<Config> beam_weight_updater(eigenvectors_file);
 
   BeamWeightsT<Config> projected = beam_weight_updater.apply_latest(
-      /*beam_idx=*/1,
-      /*nr_eigenvectors=*/3, h_weights);
+      projected_beam, nr_eigenvectors, h_weights);
 
   const bool use_canonical = !args.canonical_recv_perm.empty();
   const auto &active_mapping =

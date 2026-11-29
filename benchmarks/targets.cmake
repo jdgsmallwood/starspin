@@ -1,4 +1,4 @@
-# Full-array local comparison with bounded memory on an 8 GB GPU.
+# Full-array adaptive beamforming benchmark sized for one GPU buffer on 8 GiB devices.
 add_executable(bench_adaptive_beam_4_40 EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/apps/adaptive-beam.cu)
 target_link_libraries(bench_adaptive_beam_4_40 PRIVATE gpu_app_common)
 target_compile_definitions(bench_adaptive_beam_4_40 PRIVATE
@@ -16,7 +16,7 @@ foreach(NR_CHANNELS 56 64 72 80)
         SPATIAL_THP_OUTPUT_BUFFERS=1)
 endforeach()
 
-# Compare the 40-channel Starspin GPU path with 28 and 27 retained fine bins
+# Compare the 40-channel starspin GPU path with 28 and 27 retained fine bins
 # at the same integration cadence, independent of packet capture and HDF5.
 foreach(NR_LOWER_EXTRA_TRIM 0 1)
     math(EXPR NR_RETAINED_FINE "28 - ${NR_LOWER_EXTRA_TRIM}")
@@ -36,12 +36,13 @@ add_executable(bench_weights_pipeline_40 EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/
 target_link_libraries(bench_weights_pipeline_40 PRIVATE gpu_app_common)
 target_compile_definitions(bench_weights_pipeline_40 PRIVATE
     NR_OBSERVING_CHANNELS=40 SPATIAL_THP_INPUT_BUFFERS=1)
-# Focused Starspin HDF5 writer throughput comparison.
+
+# Isolated starspin HDF5 visibility writer throughput benchmark.
 add_executable(bench_starspin_vis_writer EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/benchmarks/native/bench_starspin_vis_writer.cu)
 target_link_libraries(bench_starspin_vis_writer PRIVATE gpu_app_common)
 
-# Retained end-to-end CPU ingest benchmark. It executes the normal packet
-# capture and assembly path but releases completed host buffers immediately.
+# End-to-end CPU ingest benchmark: executes packet capture and assembly and
+# releases completed host buffers without GPU submission.
 foreach(NR_CHANNELS IN LISTS STARSPIN_CHANNEL_COUNTS)
     set(CAPTURE_ONLY_TARGET "starspin_4_${NR_CHANNELS}_capture_only")
     add_executable(${CAPTURE_ONLY_TARGET} EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/apps/starspin.cu)
@@ -62,8 +63,6 @@ foreach(NR_CHANNELS IN LISTS STARSPIN_CHANNEL_COUNTS)
             SPATIAL_PER_NIC_RING_SLOTS=1536
             SPATIAL_DIRECT_NIC_WORKERS=1
             SPATIAL_BATCH_PACKET_WATERMARKS=1)
-        target_compile_options(${CAPTURE_ONLY_TARGET} PRIVATE
-            $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-march=native>)
     elseif(NR_CHANNELS GREATER_EQUAL 48)
         target_compile_definitions(${CAPTURE_ONLY_TARGET} PRIVATE
             SPATIAL_STARSPIN_WORKER_THREADS=4
@@ -71,24 +70,18 @@ foreach(NR_CHANNELS IN LISTS STARSPIN_CHANNEL_COUNTS)
     endif()
 endforeach()
 
-add_executable(gpu_benchmark EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/benchmarks/native/gpu_benchmark.cu)
-target_link_libraries(gpu_benchmark PRIVATE gpu_app_common)
-
 add_executable(bench_starspin_ibverbs EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/benchmarks/native/bench_starspin_ibverbs.cu)
 target_link_libraries(bench_starspin_ibverbs PRIVATE gpu_app_common)
 set_target_properties(bench_starspin_ibverbs PROPERTIES BUILD_RPATH "${SPATIAL_APP_BUILD_RPATH}")
 
-# Microbenchmark binaries.
-# bench_processor feeds synthetic packets, so it needs the tests/support headers.
+# Component microbenchmark binaries.
 add_executable(bench_capture EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/benchmarks/native/bench_capture.cu)
 target_link_libraries(bench_capture PRIVATE gpu_app_common)
 
 add_executable(bench_processor EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/benchmarks/native/bench_processor.cu)
 target_include_directories(bench_processor PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_link_libraries(bench_processor PRIVATE gpu_app_common)
-# Enable full native CPU ISA for the bench host code: unlocks AVX-512 in copy_nt
-# (40 NT stores per 2560-byte copy vs 160 SSE2), better autovectorisation, and
-# Zen 4 / Ice Lake scheduling.  Bench-only; production apps stay portable.
+# Enable native CPU ISA for microbenchmarking copy_nt on the build host.
 target_compile_options(bench_processor PRIVATE
     $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-march=native>)
 
@@ -108,10 +101,3 @@ foreach(NR_CHANNELS IN ITEMS 48 54)
     target_compile_definitions(bench_starspin_pipeline_${NR_CHANNELS} PRIVATE
         NR_OBSERVING_CHANNELS=${NR_CHANNELS})
 endforeach()
-
-# Phase 0 validation benchmark for the GPUDirect RDMA ingest plan (see
-# docs/architecture.md and the plan referenced there): CUDA-graph-replay
-# scatter relocation throughput/contention, no ibverbs/NIC dependency.
-add_executable(bench_gpudirect_scatter EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/benchmarks/native/bench_gpudirect_scatter.cu)
-target_include_directories(bench_gpudirect_scatter PRIVATE ${PROJECT_SOURCE_DIR}/include)
-target_link_libraries(bench_gpudirect_scatter PRIVATE spdlog::spdlog argparse CUDA::cudart cuda)

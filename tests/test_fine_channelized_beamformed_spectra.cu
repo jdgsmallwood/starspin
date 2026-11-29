@@ -1,11 +1,7 @@
-// Exercises pre-correlation fine channelization wired into
-// LambdaBeamformedSpectraPipeline -- unlike LambdaAntennaSpectraPipeline
-// (test_fine_channelized_antenna_spectra.cu), this pipeline beamforms first and
-// keeps its FFT/downsample output path (retargeted, not deleted): once
-// channelized, gpu-filter's fine channels replace the whole-band cuFFT's
-// frequency decomposition, so cufftXtExec is skipped and
-// detect_and_downsample_fft_launch runs directly on the (now per-fine-channel)
-// beamformer output.
+// Tests LambdaBeamformedSpectraPipeline across both fine-channelized and
+// non-channelized configurations. When NR_FINE_CHANNELS > 1,
+// detect_and_downsample_fft_launch runs directly on the per-fine-channel
+// beamformer output instead of executing a whole-band cuFFT.
 #include "spatial/output.hpp"
 #include "spatial/packet_formats.hpp"
 #include "spatial/pipeline.hpp"
@@ -180,9 +176,7 @@ TEST_F(FineChannelizedBeamformedSpectraTest, ResolvesTaggedTones) {
   run_and_check_tagged_tones<Config>();
 }
 
-// Regression guard: the original whole-band-FFT path (NR_FINE_CHANNELS == 1)
-// must keep working unmodified alongside the new channelizer wiring added in
-// the same pipeline.
+// Verify the non-channelized whole-band-FFT path (NR_FINE_CHANNELS == 1).
 TEST_F(FineChannelizedBeamformedSpectraTest,
        DisabledConfigResolvesTaggedTones) {
   using UnchannelizedConfig = test_support::SmallBeamformedSpectraConfig;

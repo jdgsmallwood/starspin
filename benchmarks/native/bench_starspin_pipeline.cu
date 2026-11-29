@@ -1,4 +1,4 @@
-// Synthetic pinned input through the actual 4-FPGA, 36-receiver Starspin GPU
+// Synthetic pinned input through the 4-FPGA, 36-receiver starspin GPU
 // pipeline, including the integrated visibility copy back to pinned host
 // memory.
 #include "spatial/output.hpp"
@@ -41,11 +41,20 @@ struct BenchState : ProcessorStateBase {
 };
 
 int main(int argc, char **argv) {
+  if (argc > 1 &&
+      (std::string(argv[1]) == "-h" || std::string(argv[1]) == "--help")) {
+    std::cout << "Usage: bench_starspin_pipeline [repeats 1..1000] "
+                 "[integration_blocks 1..1000]\n";
+    return 0;
+  }
   const int repeats = argc > 1 ? std::atoi(argv[1]) : 96;
   const int integration_blocks = argc > 2 ? std::atoi(argv[2]) : 56;
   if (repeats < 1 || repeats > 1000 || integration_blocks < 1 ||
-      integration_blocks > 1000)
+      integration_blocks > 1000) {
+    std::cerr << "Usage: bench_starspin_pipeline [repeats 1..1000] "
+                 "[integration_blocks 1..1000]\n";
     return 1;
+  }
   try {
     BenchState state;
     LambdaStarspinPipeline<Config> pipeline(3, integration_blocks);
@@ -59,6 +68,8 @@ int main(int argc, char **argv) {
       packets.back()->start_seq_id = 0;
       packets.back()->end_seq_id = 0;
     }
+    pipeline.execute_pipeline(packets[0].get(), true);
+    CUDA_CHECK(cudaDeviceSynchronize());
     const auto begin = std::chrono::steady_clock::now();
     for (int n = 0; n < repeats; ++n) {
       const int i = n % BenchState::kBuffers;

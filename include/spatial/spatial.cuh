@@ -2,6 +2,7 @@
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
+#include <stdexcept>
 #include <stdint.h>
 #include <stdio.h>
 __global__ void convert_int8_to_half_kernel(const int8_t *d_input,
@@ -264,20 +265,11 @@ void starspin_raw_to_filter_input(const char2 *raw, const int16_t *scales,
 }
 
 // Gathers samples_reordered
-// (__half[FPGA][PACKET][TIME_IN_PACKET][CHANNEL(coarse)]
-// [RECEIVER_IN_PACKET][POL][COMPLEX], same layout aligned_to_corr_input_kernel
-// reads above) into a contiguous per-coarse-channel [RECEIVER][POL][TIME]
-// complex-float time series -- the input shape FineChannelizer<T>'s gpu-filter
-// Filter instances expect. gpu-filter's FIR kernel (readInputAndDoFIRfiltering
-// in FilterAndCorrect.cu) looks *forward* from each output tick -- output tick
-// T is computed from raw input ticks [T, T+NR_TAPS-1] -- so the extra
-// (NR_TAPS-1)*NR_FINE_CHANNELS samples its InputType reserves beyond
-// NR_SAMPLES_PER_CHANNEL are trailing look-ahead for the last output block, not
-// leading history for the first. Real samples are therefore written starting at
-// t_dst=0; the trailing look-ahead region is zero-filled in the same kernel (v1
-// doesn't carry PFB history/look-ahead across buffers, see FineChannelizer's
-// class comment for the accepted per-buffer edge-transient tradeoff), avoiding
-// a separate full-buffer memset.
+// (__half[FPGA][PACKET][TIME_IN_PACKET][CHANNEL][RECEIVER_IN_PACKET][POL][COMPLEX])
+// into a contiguous per-coarse-channel [RECEIVER][POL][TIME] complex-float
+// time series for FineChannelizer<T>. Because gpu-filter's FIR kernel reads
+// forward over [t, t + NR_TAPS - 1], real samples start at t_dst = 0 and the
+// trailing (NR_TAPS - 1) * NR_FINE_CHANNELS look-ahead region is zero-filled.
 template <size_t NR_CHANNELS, size_t NR_POLARIZATIONS, size_t NR_RECEIVERS,
           size_t NR_RECEIVERS_PER_PACKET, size_t NR_TIME_STEPS_PER_PACKET,
           size_t NR_PACKETS_FOR_CORRELATION, size_t NR_TAPS,
@@ -357,29 +349,11 @@ void reorder_to_filter_input(const __half *input, float2 *filter_input,
 }
 
 // Gathers FineChannelizer<T>::FilterOutputType
-// (__half2[COARSE][FINE][BLOCK][RECEIVER][POL] [TIME_IN_BLOCK] -- gpu-filter's
-// native per-coarse-channel output, bit-identical complex layout to TCC's
-// trailing [COMPLEX] axis since cuda::std::complex<__half> == __half2) directly
-// into TCC's CorrelatorInput
-// (__half[C][BLOCK][PADDED_RECEIVER][POL][TIME_IN_BLOCK][COMPLEX], where C =
-// coarse*NR_EFFECTIVE_FINE_CHANNELS + (fine - NR_EDGE_TRIM -
-// NR_LOWER_EXTRA_TRIM)). Padding rows (receiver >= NR_RECEIVERS) are left
-// untouched -- corr_input is zeroed once at buffer construction, same
-// convention aligned_to_corr_input_kernel relies on for the non-channelized
-// path.
-//
-// Implements the 32/27-oversampling edge-channel trim: gpu-filter still
-// computes all NR_FINE_CHANNELS fine channels per coarse channel (the PFB can't
-// selectively skip edge channels), but only fine indices in [NR_EDGE_TRIM +
-// NR_LOWER_EXTRA_TRIM, NR_FINE_CHANNELS - NR_EDGE_TRIM) are gathered into
-// corr_input -- the NR_EDGE_TRIM channels nearest each edge of the coarse
-// channel's passband carry the FPGA coarse channelizer's own guard-band
-// aliasing (see LambdaConfig's NR_FINE_CHANNEL_EDGE_TRIM_T comment in
-// packet_formats.hpp) and are dropped, not just left unused
-// -- NR_CHANNELS itself is sized by the trimmed NR_EFFECTIVE_FINE_CHANNELS
-// count. Starspin uses NR_LOWER_EXTRA_TRIM=1 to discard raw bin 2, which
-// duplicates the previous coarse channel's raw bin 29 in the 32/27 frequency
-// grid.
+// (__half2[COARSE][FINE][BLOCK][RECEIVER][POL][TIME_IN_BLOCK]) into TCC's
+// CorrelatorInput (__half[C][BLOCK][PADDED_RECEIVER][POL][TIME_IN_BLOCK][2]),
+// dropping NR_EDGE_TRIM fine bins from each coarse-channel edge and
+// NR_LOWER_EXTRA_TRIM bins from the lower edge. Padding rows
+// (receiver >= NR_RECEIVERS) remain untouched (zeroed once at init).
 template <size_t NR_FPGA_CHANNELS, size_t NR_FINE_CHANNELS, size_t NR_EDGE_TRIM,
           size_t NR_POLARIZATIONS, size_t NR_RECEIVERS,
           size_t NR_PADDED_RECEIVERS, size_t NR_BLOCKS_FOR_CORRELATION,
@@ -473,20 +447,10 @@ void channelizer_output_to_corr_input(const __half2 *filter_output,
       filter_output, corr_input, deripple_gains);
 }
 
-// Gathers FineChannelizer<T>::FilterOutputType directly into
-// per-(fine-channel,receiver,pol) power
-// (|sample|^2, averaged over DOWNSAMPLE_FACTOR consecutive time samples within
-// that fine channel), into MultiChannelAntennaFFTOutputType
-// (float[C][POL][RECEIVER][NR_TIME_STEPS_PER_FINE_CHANNEL /
-// FFT_DOWNSAMPLE_FACTOR]). Replaces the whole-band
-// get_data_for_multi_channel_fft_launch -> cufftXtExec ->
-// detect_and_downsample_multi_channel_fft_launch triad for
-// LambdaAntennaSpectraPipeline once channelized: gpu-filter has already done
-// the frequency decomposition (that's what the widened C axis now is), so all
-// that's left is power-detection + time-averaging, no FFT needed. Applies the
-// same edge-channel trim as channelizer_output_to_corr_input (see its comment)
-// -- gathers only fine indices in [NR_EDGE_TRIM, NR_FINE_CHANNELS -
-// NR_EDGE_TRIM).
+// Detects power (|sample|^2) from FineChannelizer<T>::FilterOutputType and
+// averages over DOWNSAMPLE_FACTOR consecutive fine-channel time samples into
+// MultiChannelAntennaFFTOutputType, dropping NR_EDGE_TRIM edge bins per coarse
+// channel.
 template <size_t NR_FPGA_CHANNELS, size_t NR_FINE_CHANNELS, size_t NR_EDGE_TRIM,
           size_t NR_POLARIZATIONS, size_t NR_RECEIVERS,
           size_t NR_SAMPLES_PER_FINE_CHANNEL, size_t NR_TIMES_PER_OUTPUT_BLOCK>
@@ -730,19 +694,11 @@ void aligned_to_col_maj_cons(const __half *input, __half *output,
       <<<blocks, threads, 0, stream>>>(input, output);
 }
 
-// Beamforming-source replacement for aligned_to_col_maj_cons: reads from
-// CorrelatorInput
-// (__half[C][BLOCK][PADDED_RECEIVER][POL][TIME_IN_BLOCK][COMPLEX], the same
-// buffer TCC consumes, populated either by aligned_to_corr_input or the
-// fine-channelizer path) instead of the raw packet layout, so beamforming runs
-// on the same (possibly fine-channelized) data as correlation. Produces the
-// identical output layout aligned_to_col_maj_cons did
-// (__half[C][POL][COMPLEX][S=BLOCK*TIME][FPGA][RECEIVER_IN_PACKET], matching
-// modePlanarColMajCons's 'c','p','z','s','f','n' convention), dropping the
-// padding rows (receiver >= NR_RECEIVERS) that CorrelatorInput carries but the
-// GEMM doesn't want. Works uniformly whether or not fine channelization is
-// active: NR_CHANNELS/NR_BLOCKS_FOR_CORRELATION already carry the
-// widened/per-fine-channel values from the caller.
+// Rearranges CorrelatorInput
+// (__half[C][BLOCK][PADDED_RECEIVER][POL][TIME_IN_BLOCK][2]) into the
+// beamformer column-major layout
+// (__half[C][POL][COMPLEX][S=BLOCK*TIME][FPGA][RECEIVER_IN_PACKET]), dropping
+// receiver padding rows (receiver >= NR_RECEIVERS).
 template <size_t NR_CHANNELS, size_t NR_POLARIZATIONS, size_t NR_RECEIVERS,
           size_t NR_RECEIVERS_PER_PACKET, size_t NR_PADDED_RECEIVERS,
           size_t NR_BLOCKS_FOR_CORRELATION, size_t NR_TIMES_PER_BLOCK>
@@ -1080,66 +1036,6 @@ __global__ void scale_and_convert_to_half_kernel(
   }
 };
 
-// ---- GPU-resident missing-packet zero-fill (GPUDirect ingest) ------------
-//
-// Device-side equivalent of LambdaFinalPacketData::zero_missing_packets()
-// (packet_formats.hpp) for the GPUDirect ingest path: once
-// `scales` is device memory (relocated there directly by the capture
-// backend instead of landing in a pinned host buffer), the host-side loop
-// in LambdaFinalPacketData can no longer touch it, so this kernel does the
-// same [channel][packet][fpga] scan on the GPU before every buffer hand-off
-// to the correlator. `d_arrivals` must be device-readable (e.g. allocated
-// with cudaHostAllocMapped and passed via cudaHostGetDevicePointer, or a
-// genuine device allocation) -- a plain cudaHostAllocDefault pointer is not
-// dereferenceable from device code.
-template <size_t NR_CHANNELS, size_t NR_PACKETS_PLUS2, size_t NR_FPGAS,
-          size_t NR_RECEIVERS_PER_PACKET, size_t NR_POLARIZATIONS>
-__global__ void
-zero_missing_scales_kernel(int16_t *__restrict__ d_scales,
-                           const bool *__restrict__ d_arrivals) {
-  const int channel_idx = blockIdx.x % NR_CHANNELS;
-  const int packet_idx = blockIdx.x / NR_CHANNELS;
-  const int fpga_idx = blockIdx.y;
-
-  constexpr size_t ELEMS_PER_FPGA = NR_RECEIVERS_PER_PACKET * NR_POLARIZATIONS;
-  if (threadIdx.x >= ELEMS_PER_FPGA) {
-    return;
-  }
-
-  const bool arrived =
-      d_arrivals[(static_cast<size_t>(channel_idx) * NR_PACKETS_PLUS2 +
-                  packet_idx) *
-                     NR_FPGAS +
-                 fpga_idx];
-  if (arrived) {
-    return;
-  }
-
-  const int pol_idx = threadIdx.x % NR_POLARIZATIONS;
-  const int recv_in_pkt = threadIdx.x / NR_POLARIZATIONS;
-  constexpr size_t NR_RECEIVERS = NR_FPGAS * NR_RECEIVERS_PER_PACKET;
-  const int receiver_idx = fpga_idx * NR_RECEIVERS_PER_PACKET + recv_in_pkt;
-
-  const size_t scale_ptr =
-      (static_cast<size_t>(channel_idx) * NR_PACKETS_PLUS2 + packet_idx) *
-          NR_RECEIVERS * NR_POLARIZATIONS +
-      static_cast<size_t>(receiver_idx) * NR_POLARIZATIONS + pol_idx;
-  d_scales[scale_ptr] = 0;
-}
-
-template <size_t NR_CHANNELS, size_t NR_PACKETS_PLUS2, size_t NR_FPGAS,
-          size_t NR_RECEIVERS_PER_PACKET, size_t NR_POLARIZATIONS>
-void zero_missing_scales(int16_t *d_scales, const bool *d_arrivals,
-                         cudaStream_t stream) {
-  constexpr size_t ELEMS_PER_FPGA = NR_RECEIVERS_PER_PACKET * NR_POLARIZATIONS;
-  const dim3 grid(static_cast<unsigned int>(NR_CHANNELS * NR_PACKETS_PLUS2),
-                  static_cast<unsigned int>(NR_FPGAS));
-  zero_missing_scales_kernel<NR_CHANNELS, NR_PACKETS_PLUS2, NR_FPGAS,
-                             NR_RECEIVERS_PER_PACKET, NR_POLARIZATIONS>
-      <<<grid, static_cast<int>(ELEMS_PER_FPGA), 0, stream>>>(d_scales,
-                                                              d_arrivals);
-}
-
 // ---- Fine-channel phase delay correction kernels -------------------------
 //
 // Three-pass pipeline applied after apply_delays and before
@@ -1308,8 +1204,6 @@ void reorder_streams_launch(const __half *src, __half *dst,
       <<<BLOCKS, THREADS, 0, stream>>>(src, dst, d_recv_perm, d_pol_perm);
 }
 
-template <int N> constexpr bool dependent_false = false;
-
 template <size_t NR_CHANNELS, size_t NR_POLARIZATIONS, size_t NR_RECEIVERS,
           size_t NR_RECEIVERS_PER_PACKET, size_t NR_TIME_STEPS_PER_PACKET,
           size_t NR_PACKETS>
@@ -1333,7 +1227,6 @@ __global__ void unpack_triangular_baseline_batch_kernel(
     const T *__restrict__ packedData, // Input: [Batch, N*(N+1)/2]
     T *__restrict__ denseData,        // Output: [Batch, N, N]
     const int N, const int batchSize) {
-  // from Gemini with alterations
   const int tid = blockIdx.x * blockDim.x + threadIdx.x;
   const int stride = blockDim.x * gridDim.x;
 
@@ -1408,8 +1301,7 @@ __global__ void detect_and_downsample_multi_channel_fft(
     const int NR_RECEIVERS, const int DOWNSAMPLE_FACTOR) {
   const int num_output_freqs = NR_FREQS / DOWNSAMPLE_FACTOR;
 
-  // Flattened 3D Grid: x = output frequencies, y = receivers, z = channels *
-  // pols
+  // Flattened 3D grid: x = output frequencies, y = beams, z = channels * pols.
   const int out_freq_idx = blockIdx.x * blockDim.x + threadIdx.x;
   const int rx_idx = blockIdx.y;
   const int chan_pol_idx = blockIdx.z;
@@ -1457,8 +1349,7 @@ __global__ void detect_and_downsample_fft(
     const int NR_BEAMS, const int DOWNSAMPLE_FACTOR) {
   const int num_output_freqs = NR_FREQS / DOWNSAMPLE_FACTOR;
 
-  // Flattened 3D Grid: x = output frequencies, y = receivers, z = channels *
-  // pols
+  // Flattened 3D grid: x = output frequencies, y = beams, z = channels * pols.
   const int out_freq_idx = blockIdx.x * blockDim.x + threadIdx.x;
   const int beam_idx = blockIdx.y;
   const int chan_pol_idx = blockIdx.z;
@@ -1816,25 +1707,6 @@ void unwhitenEigenvectors(float2 *V, const float *d_sqrt_diag, int N,
                                stream>>>(V, d_sqrt_diag, N, batches);
 }
 
-__global__ void weightsDebugKernel(const __half2 *d_in, int N) {
-  int idx = blockIdx.x * blockDim.x + threadIdx.x;
-
-  if (idx < N) {
-    __half2 val = d_in[idx];
-    printf("Idx %i: %f + %f i\n", idx, __half2float(val.x),
-           __half2float(val.y));
-  }
-}
-
-void weightsDebugLaunch(const __half2 *d_in, int N, cudaStream_t stream) {
-
-  int threadsPerBlock = 256;
-
-  int blocksPerGrid = (N + threadsPerBlock - 1) / threadsPerBlock;
-
-  weightsDebugKernel<<<blocksPerGrid, threadsPerBlock, 0, stream>>>(d_in, N);
-}
-
 __global__ void conjugateMatrixKernel(__half2 *d_in, const int N) {
   int idx = blockIdx.x * blockDim.x + threadIdx.x;
 
@@ -1942,18 +1814,14 @@ void incoherent_sum_launch(const float2 *d_input, float *d_output,
 // fold_and_accumulate_kernel
 //
 // Input  (incoherent_sum): [nr_channels][nr_fine_channels][nr_polarizations]
-//                          [nr_time_bins]   (row-major, power floats)
-// Output (fold_accumulator): [nr_channels][nr_fine_channels][nr_polarizations]
-//                            [n_bins]      (row-major, atomically accumulated)
-// dm_delays: [nr_channels * nr_fine_channels]  (int32 sample offsets,
+//                          [nr_time_bins] (row-major power floats)
+// Output (fold_accumulator): [n_bins] (atomically accumulated across channels
+//                            and polarizations)
+// dm_delays: [nr_channels * nr_fine_channels] (int32 sample offsets;
 //            positive = channel arrives late relative to reference frequency)
 //
-// Each thread handles one (channel, fine_channel, polarization, time_bin) cell.
-// The absolute sample index for that time bin is:
-//   abs_sample = total_samples_elapsed + local_time_bin
-// After subtracting the DM delay, phase is mapped to a bin with fmod and
-// an atomicAdd accumulates the power.  Negative phase (delayed channel at
-// the start of an observation) wraps via the +1 trick rather than a branch.
+// Each thread folds one (channel, fine_channel, polarization, time_bin) cell
+// into phase bin `floor(phase * n_bins)` after subtracting its DM delay.
 __global__ void fold_and_accumulate_kernel(
     const float *__restrict__ incoherent_sum,
     float *__restrict__ fold_accumulator, uint32_t *__restrict__ hit_counts,
@@ -1992,7 +1860,6 @@ __global__ void fold_and_accumulate_kernel(
           nr_time_bins +
       t_idx;
 
-  // Output index: [c][f][pol][bin]
   const int out_idx = bin;
 
   float sum = incoherent_sum[in_idx];
@@ -2031,11 +1898,8 @@ inline void fold_and_accumulate_launch(
       nr_fine_channels, nr_polarizations, nr_time_bins);
 }
 
-// normalise_fold_kernel
-//
-// Divides each element of fold_accumulator by its hit count in-place.
-// Bins with zero hits (possible at the very start of an observation when DM
-// delays push some channels before sample 0) are left as zero.
+// Divides each element of fold_accumulator by its hit count into fold_output.
+// Bins with zero hits are set to zero.
 __global__ void normalise_fold_kernel(
     const float *__restrict__ fold_accumulator, float *__restrict__ fold_output,
     const uint32_t *__restrict__ hit_counts, int total_elements) {
@@ -2220,9 +2084,11 @@ inline void sum_fft_over_packets_launch(const float2 *d_input, float *d_output,
                                         const size_t nr_polarizations,
                                         const size_t nr_fft_freqs,
                                         const size_t nr_packets_to_sum,
-                                        cudaStream_t stream
-
-) {
+                                        cudaStream_t stream) {
+  if (nr_fft_freqs == 0 || nr_fft_freqs > 128) {
+    throw std::invalid_argument(
+        "sum_fft_over_packets_launch requires 1 <= nr_fft_freqs <= 128");
+  }
   const size_t packets_per_block = 1024 / nr_fft_freqs;
   const size_t number_blocks_required =
       (nr_packets_to_sum + packets_per_block - 1) / packets_per_block;

@@ -2,7 +2,9 @@
 #include "spatial/stream_antenna_map.hpp"
 #include <arpa/inet.h> // for htons, htonl
 #include <cstring>     // for memcpy, memset
+#include <filesystem>
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 constexpr size_t HEADER_SIZE = sizeof(EthernetHeader) + sizeof(IPHeader) +
                                sizeof(UDPHeader) + sizeof(CustomHeader);
@@ -77,7 +79,7 @@ create_valid_test_packet(const int sample_count, const int fpga_id,
     }
   }
 
-  // Fill complex data with real = row, imag = col
+  // Fill complex data with real = time step t, imag = receiver r
   for (int t = 0; t < T::NR_TIME_STEPS_PER_PACKET; ++t) {
     for (int r = 0; r < T::NR_RECEIVERS; ++r) {
       for (int j = 0; j < T::NR_POLARIZATIONS; ++j) {
@@ -337,8 +339,13 @@ TEST(StreamAntennaMapTest, CanonicalAntennaMappingMatchesSortedOrder) {
 }
 
 TEST(StreamAntennaMapTest, LoadFromJson) {
-  // Write a minimal JSON to a temp file and round-trip through load().
-  const std::string path = "/tmp/test_stream_antenna_map.json";
+  // Write a minimal JSON to a unique temp file and round-trip through load().
+  std::string path =
+      (std::filesystem::temp_directory_path() / "test_stream_map_XXXXXX.json")
+          .string();
+  const int fd = mkstemps(path.data(), 5);
+  ASSERT_GE(fd, 0);
+  close(fd);
   {
     std::ofstream f(path);
     f << R"({
@@ -352,6 +359,7 @@ TEST(StreamAntennaMapTest, LoadFromJson) {
     })";
   }
   StreamAntennaMap m = StreamAntennaMap::load(path);
+  std::filesystem::remove(path);
   ASSERT_TRUE(m.entries.count(0));
   EXPECT_EQ(m.entries.at(0).at(0).antenna_id, 5);
   EXPECT_EQ(m.entries.at(0).at(0).polarization, 0);

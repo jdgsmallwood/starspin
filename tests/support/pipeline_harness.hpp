@@ -56,13 +56,8 @@ typename Config::AntennaGains make_unity_antenna_gains() {
   return gains;
 }
 
-// Per-variant pipeline construction. The 7 `Lambda*Pipeline` classes take
-// genuinely different constructor arguments (e.g. LambdaGPUPipeline(int,
-// BeamWeightsT<T>*) vs LambdaAntennaSpectraPipeline(int) vs
-// LambdaProjectionPipeline<T, NR_EIG, NR_RUNS>(int)), so a single generic
-// factory isn't realistic -- these small per-variant helpers are it. Only the
-// one needed by this phase's self-test is implemented; the rest are added
-// incrementally as later phases need them.
+// Per-variant pipeline constructors for tests, matching each pipeline's
+// required constructor arguments.
 namespace pipeline_factories {
 
 template <typename Config>

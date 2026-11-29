@@ -49,8 +49,8 @@ private:
       NR_CORRELATOR_RECEIVERS * (NR_CORRELATOR_RECEIVERS + 1) / 2;
   static constexpr int NR_UNPADDED_BASELINES =
       T::NR_RECEIVERS * (T::NR_RECEIVERS + 1) / 2;
-  // cuSOLVER batch size: one (NR_RECEIVERS × NR_RECEIVERS) matrix per
-  // channel × pol × pol, matching LambdaGPUPipeline exactly.
+  // cuSOLVER batch size: one (NR_RECEIVERS x NR_RECEIVERS) matrix per
+  // (channel, polarization).
   static constexpr int CUSOLVER_BATCH_SIZE =
       DECOMPOSITION_CHANNELS * T::NR_POLARIZATIONS;
   static constexpr int NR_FINE_CHANNELS_TO_REMOVE_EACH_SIDE = 5;
@@ -74,8 +74,8 @@ private:
       std::complex<float>[DECOMPOSITION_CHANNELS][NR_UNPADDED_BASELINES]
                          [T::NR_POLARIZATIONS];
 
-  // Full NR_RECEIVERS × NR_RECEIVERS matrices (one per channel × pol × pol),
-  // laid out as a flat batch for cuSOLVER / cuBLAS.
+  // Full NR_RECEIVERS x NR_RECEIVERS matrices (one per channel and
+  // polarization), laid out as a flat batch for cuSOLVER and cuBLAS.
   // Shape: [CUSOLVER_BATCH_SIZE][NR_RECEIVERS][NR_RECEIVERS]
   using DecompositionVisibilities =
       std::complex<float>[DECOMPOSITION_CHANNELS][T::NR_POLARIZATIONS]
@@ -140,7 +140,7 @@ private:
   struct PipelineResources {
     cudaStream_t stream;
     cudaStream_t host_stream;
-    ManagedCufftPlan fft_plan, fft_plan_fine_channel;
+    ManagedCufftPlan fft_plan;
 
     DevicePtr<typename T::InputPacketSamplesType> samples_entry;
     DevicePtr<typename T::PacketScalesType> scales;
@@ -500,18 +500,14 @@ private:
   std::atomic<int> last_frame_processed;
 
   BeamWeights *h_weights;
-  // See the comment on this member in LambdaGPUPipeline (pipeline.hpp above)
-  // -- same helper, same inert-when-unsteered contract.
+  // Periodically refreshes b.weights for tracked beam targets (no-op when
+  // steering is disabled).
   BeamSteering<T> beam_steering_;
-  int *d_subpacket_delays;
-  typename T::AntennaGains *d_gains;
+  int *d_subpacket_delays = nullptr;
+  typename T::AntennaGains *d_gains = nullptr;
   int *d_stream_perm_recv = nullptr;
   int *d_stream_perm_pol = nullptr;
   std::unique_ptr<FineChannelizer<T>> channelizer_;
-
-  static constexpr int fft_total_packets_per_block =
-      T::NR_CHANNELS * T::NR_PACKETS_FOR_CORRELATION * T::NR_FPGA_SOURCES;
-  int fft_missing_packets;
 
   bool cuda_graphs_enabled() const {
     return FUSED_INPUT &&
@@ -652,6 +648,10 @@ public:
     for (auto graph : compute_graphs_)
       if (graph)
         cudaGraphExecDestroy(graph);
+    if (d_subpacket_delays)
+      cudaFree(d_subpacket_delays);
+    if (d_gains)
+      cudaFree(d_gains);
     if (d_stream_perm_recv)
       cudaFree(d_stream_perm_recv);
     if (d_stream_perm_pol)
@@ -676,13 +676,9 @@ public:
                         const bool dummy_run = false) override {
 
     auto &b = buffers[current_buffer];
-    // Re-steer tracked beams if due -- inert no-op when steering is disabled
-    // (no --targets-filename). A due refresh enqueues the new weights onto
-    // *every* buffer's stream in this one call, so all buffers always run
-    // with identical weights. Must run here, before anything below reads
-    // b.weights, and only from this single-threaded pipeline_feeder context
-    // -- see the BeamSteering<T> comment block (pipeline.hpp above) for why
-    // that ordering is what makes this safe without extra synchronization.
+    // Refresh steered weights on every buffer stream when due (no-op when
+    // beam steering is disabled). Runs on the single feeder thread before any
+    // work below reads b.weights.
     if (beam_steering_.maybe_refresh_for_block(packet_data->start_seq_id,
                                                dummy_run) &&
         track_solar_protection_)
@@ -922,8 +918,6 @@ public:
             const cuComplex gemm_beta{0.0f, 0.0f};
             auto *V_base =
                 reinterpret_cast<cuComplex *>(b.decomp_visibilities.get());
-            auto *P_base =
-                reinterpret_cast<cuComplex *>(b.float_projection_matrix.get());
             int32_t *counts_ptr = b.d_fixed_detected_counts.get();
             if (detect_signal_eigenmodes_) {
               detectSignalEigenmodeCounts(
@@ -992,11 +986,6 @@ public:
             }
           }
         }
-
-        // conjugateMatrix((__half2 *)b.projection_matrix.get(),
-        //                 T::NR_RECEIVERS * T::NR_RECEIVERS * T::NR_CHANNELS *
-        //                     T::NR_POLARIZATIONS,
-        //                 b.stream);
       }
 
       if constexpr (Mode != BeamformingMode::WeightsOnly) {
@@ -1011,15 +1000,8 @@ public:
         }
       }
 
-      // Slot 0 of weights_rfi_mitigated holds the original (un-projected) beam
-      // weights. It was initialised once in the constructor, but
-      // beam_steering_.maybe_refresh() above may have just written new steered
-      // weights into b.weights -- leaving slot 0 frozen at the
-      // construction-time (un-steered) direction. After steering fires, beam[0]
-      // points at the initial uniform direction while beam[1] points at the
-      // steered+projected target, making the RFI-mitigated beam appear to have
-      // MORE power than the "original" beam. Update slot 0 from b.weights every
-      // frame so both beams always use the same current steering.
+      // Refresh slot 0 (unmitigated beam weights) from b.weights so both
+      // beams always share the current steering weights.
       tensor_16.runPermutation(
           "weightsToBeamMajor", alpha, (__half *)b.weights.get(),
           (__half *)b.weights_rfi_mitigated.get(), b.stream);
@@ -1051,8 +1033,9 @@ public:
 
       void *dest_ptr =
           (char *)b.weights_rfi_mitigated.get() + sizeof(BeamWeights);
-      cudaMemcpyAsync(dest_ptr, b.weights_permuted.get(), sizeof(BeamWeights),
-                      cudaMemcpyDefault, b.stream);
+      CUDA_CHECK(cudaMemcpyAsync(dest_ptr, b.weights_permuted.get(),
+                                 sizeof(BeamWeights), cudaMemcpyDefault,
+                                 b.stream));
 
       tensor_16.runPermutation("weights2xBeamMajorToCCGLIB", alpha,
                                (__half *)b.weights_rfi_mitigated.get(),
@@ -1079,9 +1062,8 @@ public:
                             (__half *)b.beam_output.get(),
                             sizeof(BeamOutput) / sizeof(__half), b.stream);
 
-      // gpu-filter has already done the frequency decomposition once
-      // channelized -- the whole-band post-beam FFT/edge-trim/downsample
-      // becomes redundant, same as LambdaGPUPipeline.
+      // Compute post-beamform FFT spectra only when pre-beamform fine
+      // channelization is disabled.
       if constexpr (T::NR_FINE_CHANNELS == 1) {
         tensor_32.runPermutation(
             "beamToCUFFTInput", alpha_32, (float *)b.beamformer_output.get(),
@@ -1103,22 +1085,22 @@ public:
         dest_ptr = (char *)b.samples_fine_channel_removed.get() +
                    sizeof(FineChannelCopyType);
 
-        cudaMemcpyAsync(dest_ptr, src_ptr, src_size, cudaMemcpyDefault,
-                        b.stream);
+        CUDA_CHECK(cudaMemcpyAsync(dest_ptr, src_ptr, src_size,
+                                   cudaMemcpyDefault, b.stream));
 
         src_ptr = (char *)b.samples_cufft_output_fine_channel.get() +
                   sizeof(FineChannelSeekType);
         dest_ptr = (char *)b.samples_fine_channel_removed.get();
-        cudaMemcpyAsync(dest_ptr, src_ptr, src_size, cudaMemcpyDefault,
-                        b.stream);
+        CUDA_CHECK(cudaMemcpyAsync(dest_ptr, src_ptr, src_size,
+                                   cudaMemcpyDefault, b.stream));
 
         tensor_32.runPermutation(
             "fineChannelRemovedToBeamFFTDownsample", alpha_32,
             (float *)b.samples_fine_channel_removed.get(),
             (float *)b.cufft_downsampled_input.get(), b.stream);
 
-        cudaMemsetAsync((float *)b.cufft_downsampled_output.get(), 0,
-                        sizeof(FFTOutputType), b.stream);
+        CUDA_CHECK(cudaMemsetAsync((float *)b.cufft_downsampled_output.get(), 0,
+                                   sizeof(FFTOutputType), b.stream));
 
         sum_fft_over_packets_launch(
             (float2 *)b.cufft_downsampled_input.get(),
@@ -1174,8 +1156,6 @@ public:
             b.stream, output_visibilities_transfer_complete_host_func,
             context));
       }
-      // -1, -1 is required but not used. Interface allows for single channel /
-      // pol to be passed but this implementation does not use it.
 
       if (beam_block_num != std::numeric_limits<size_t>::max()) {
         submit_beam_output(output_, beam_block_num, b.beam_output.get(),
@@ -1289,7 +1269,7 @@ public:
 
     std::cout << "Eigenmode nulling stats over last " << sample_count
               << " samples" << std::endl;
-    for (int channel = 0; channel < T::NR_CHANNELS; ++channel) {
+    for (size_t channel = 0; channel < DECOMPOSITION_CHANNELS; ++channel) {
       for (int pol = 0; pol < T::NR_POLARIZATIONS; ++pol) {
         const size_t flat = channel * T::NR_POLARIZATIONS + pol;
         std::vector<int32_t> series;
@@ -1345,7 +1325,7 @@ public:
         eigenmode_stats_interval_seconds_(eigenmode_stats_interval_seconds) {
     solver_failures_ = make_device_ptr<unsigned>();
     CUDA_CHECK(cudaMemset(solver_failures_.get(), 0, sizeof(unsigned)));
-    std::cout << "Beamformed Spectra instantiated with NR_CHANNELS: "
+    std::cout << "AdaptiveBeamPipeline instantiated with NR_CHANNELS: "
               << T::NR_CHANNELS << ", NR_RECEIVERS: " << T::NR_RECEIVERS
               << ", NR_POLARIZATIONS: " << T::NR_POLARIZATIONS
               << ", NR_SAMPLES_PER_CHANNEL: "
@@ -1495,44 +1475,42 @@ public:
         CUFFT_CHECK(cufftSetWorkArea(b.fft_plan, b.cufft_work_area.get()));
       }
 
-      cudaMemcpyAsync(b.weights.get(), h_weights, sizeof(BeamWeights),
-                      cudaMemcpyDefault, b.stream);
+      CUDA_CHECK(cudaMemcpyAsync(b.weights.get(), h_weights,
+                                 sizeof(BeamWeights), cudaMemcpyDefault,
+                                 b.stream));
       tensor_16.runPermutation("weightsToBeamMajor", alpha,
                                (__half *)b.weights.get(),
                                (__half *)b.weights_permuted.get(), b.stream);
-      cudaMemcpyAsync(b.weights_rfi_mitigated.get(), b.weights_permuted.get(),
-                      sizeof(BeamWeights), cudaMemcpyDefault, b.stream);
+      CUDA_CHECK(cudaMemcpyAsync(b.weights_rfi_mitigated.get(),
+                                 b.weights_permuted.get(), sizeof(BeamWeights),
+                                 cudaMemcpyDefault, b.stream));
       CUDA_CHECK(cudaMemcpyAsync(b.d_fixed_detected_counts.get(),
                                  fixed_detected_counts.data(),
                                  sizeof(int32_t) * CUSOLVER_BATCH_SIZE,
                                  cudaMemcpyHostToDevice, b.stream));
-      // Registered before the warmup run below, so the first (always-overdue)
-      // maybe_refresh() steers every buffer in one shot.
+      // Register before warmup so the first refresh steers every buffer.
       beam_steering_.register_buffer(b.weights.get(), b.stream);
     }
     last_frame_processed = 0;
     current_buffer = 0;
-    cudaDeviceSynchronize();
-    // warm up the pipeline.
-    // This will JIT the template kernels to avoid having a long startup time
-    // Because everything is zeroed it should have negligible effect on output.
+    CUDA_CHECK(cudaDeviceSynchronize());
+    // Warm up the pipeline to JIT-compile kernels before live packets arrive.
     typename T::PacketFinalDataType warmup_packet;
     std::memset(warmup_packet.samples, 0,
                 warmup_packet.get_samples_elements_size());
     std::memset(warmup_packet.scales, 0,
                 warmup_packet.get_scales_element_size());
     std::memset(warmup_packet.arrivals, 0, warmup_packet.get_arrivals_size());
-    // Each buffer has its own GEMM handle and stream. Exercise them all before
-    // the first real packet can attempt CUDA stream capture.
+    // Each buffer has its own GEMM handle and stream; warm them all before
+    // any CUDA stream capture.
     for (int i = 0; i < num_buffers; ++i) {
       current_buffer = i;
       execute_pipeline(&warmup_packet, true);
     }
     current_buffer = 0;
-    cudaDeviceSynchronize();
+    CUDA_CHECK(cudaDeviceSynchronize());
     if constexpr (Mode == BeamformingMode::WeightsOnly && FUSED_INPUT) {
-      // Build the fixed per-buffer graphs after JIT/library warmup, before
-      // ingest begins. Capture and instantiation must not delay a live packet.
+      // Build the fixed per-buffer graphs after warmup, before ingest begins.
       if (std::getenv("SPATIAL_DISABLE_CUDA_GRAPH") == nullptr) {
         capture_compute_during_warmup_ = true;
         for (int i = 0; i < num_buffers; ++i) {
@@ -1541,23 +1519,24 @@ public:
         }
         current_buffer = 0;
         capture_compute_during_warmup_ = false;
-        cudaDeviceSynchronize();
+        CUDA_CHECK(cudaDeviceSynchronize());
       }
     }
-  };
+  }
 
   void dump_visibilities(const uint64_t end_seq_num = 0) override {
     // nothing to do.
   }
 
-  virtual void set_subpacket_delays(int *delays_subpacket) {
+  void set_subpacket_delays(int *delays_subpacket) override {
     subpacket_delays_ = delays_subpacket;
     CUDA_CHECK(cudaMemcpy(d_subpacket_delays, subpacket_delays_,
                           sizeof(int) * T::NR_FPGA_SOURCES, cudaMemcpyDefault));
   }
 };
 
-// Preserve the existing application and test interface.
+// Alias for fine-channelized adaptive beamforming with the legacy voltage
+// filter.
 template <typename T>
 using LambdaAdaptiveBeamformedSpectraPipeline =
     AdaptiveBeamPipeline<T, BeamformingMode::Fine, true>;

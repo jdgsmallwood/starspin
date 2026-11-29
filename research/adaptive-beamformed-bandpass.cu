@@ -10,8 +10,7 @@
 #endif
 
 int main(int argc, char *argv[]) {
-  std::cout << "Starting....\n";
-  argparse::ArgumentParser program("pipeline");
+  argparse::ArgumentParser program("adaptive_beamformed_bandpass");
 
   CommonArgs args = parse_common_args(program, argc, argv);
 
@@ -50,16 +49,12 @@ int main(int argc, char *argv[]) {
       true, fft_downsample_factor, num_lambda_fine_channels,
       num_lambda_fine_channel_edge_trim>;
 
-  // 2x as there will be original & RFI mitigated beams. Only meaningful when
-  // NR_FINE_CHANNELS == 1 -- the whole-band FFT is deleted once channelized
-  // (see LambdaAdaptiveBeamformedSpectraPipeline::execute_pipeline).
+  // 2x beams (unfiltered and filtered); used only when NR_FINE_CHANNELS == 1.
   using FFTOutputType =
       float[Config::NR_CHANNELS][nr_lambda_polarizations][2 * nr_lambda_beams]
            [nr_lambda_time_steps_per_packet - 10];
 
-  // Trailing axis matches the pipeline's own (private) BeamOutput type --
-  // Config::NR_TIME_STEPS_PER_FINE_CHANNEL, not the raw packets*time-per-packet
-  // product.
+  // Matches AdaptiveBeamPipeline's internal BeamOutput layout.
   using BeamOutputType =
       std::complex<__half>[Config::NR_CHANNELS][nr_lambda_polarizations]
                           [2 * nr_lambda_beams]
@@ -77,33 +72,25 @@ int main(int argc, char *argv[]) {
             args.min_freq_channel, fpga_delays, args.fpga_ids,
             args.packet_format);
 
-  std::cout << "Creating FFT Writer" << std::endl;
-  std::string filename = make_default_filename(
-      "beam_fft", args.min_freq_channel, num_lambda_channels, args.fpga_id_vec);
-
-  HighFive::File fft_beam_file(filename, HighFive::File::Truncate);
-  // The whole-band FFT is deleted once channelized -- gpu-filter's fine
-  // channels are the spectrum instead (see
-  // LambdaAdaptiveBeamformedSpectraPipeline::execute_pipeline). Skip
-  // constructing a writer that would otherwise never receive data.
+  std::unique_ptr<HighFive::File> fft_beam_file;
   std::unique_ptr<FFTWriter<FFTOutputType>> fft_writer;
   if constexpr (Config::NR_FINE_CHANNELS == 1) {
+    std::cout << "Creating FFT Writer" << std::endl;
+    std::string filename =
+        make_default_filename("beam_fft", args.min_freq_channel,
+                              num_lambda_channels, args.fpga_id_vec);
+    fft_beam_file =
+        std::make_unique<HighFive::File>(filename, HighFive::File::Truncate);
     fft_writer = std::make_unique<HDF5BeamFFTWriter<FFTOutputType>>(
-        fft_beam_file, args.min_freq_channel,
+        *fft_beam_file, args.min_freq_channel,
         args.min_freq_channel + Config::NR_CHANNELS - 1);
   } else {
-    std::cout << "Skipping FFT writer: whole-band FFT/bandpass output is "
-                 "unavailable with fine channelization enabled "
+    std::cout << "Skipping FFT writer: post-beamform FFT output is disabled "
+                 "when fine channelization is active "
                  "(NR_OBSERVING_FINE_CHANNELS > 1)"
               << std::endl;
   }
 
-  std::cout << "Creating Eigen Writer\n";
-  std::string eigen_filename =
-      make_default_filename("eigendata", args.min_freq_channel,
-                            num_lambda_channels, args.fpga_id_vec);
-
-  HighFive::File eigendata_file(eigen_filename, HighFive::File::Truncate);
   using Eigenvalues =
       float[Config::NR_CHANNELS][Config::NR_POLARIZATIONS][nr_lambda_receivers];
   using Eigenvectors =

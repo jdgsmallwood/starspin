@@ -7,8 +7,7 @@ private:
   std::vector<cudaStream_t> streams;
 
   typename T::AntennaGains *d_gains = nullptr;
-  // We are converting it to fp16 so this should not be changable anymore.
-  static constexpr int NR_TIMES_PER_BLOCK = 128 / 16; // NR_BITS;
+  static constexpr int NR_TIMES_PER_BLOCK = 128 / 16; // fp16 pipeline
 
   static constexpr int NR_BLOCKS_FOR_CORRELATION =
       T::NR_PACKETS_FOR_CORRELATION * T::NR_TIME_STEPS_PER_PACKET /
@@ -19,52 +18,25 @@ private:
 
   inline static const __half alpha = __float2half(1.0f);
 
-  // a = unpadded baselines
-  // b = block
-  // c = channel (always NR_FPGA_CHANNELS here -- this pipeline has no
-  // post-channelization
-  //     cuTensor-permuted tensor, so unlike LambdaGPUPipeline there's no need
-  //     for a separate widened-'c'/coarse-'C' split)
-  // d = padded receivers
-  // f = fpga
-  // g = packets for correlation + 2 (pre-alignment padding, dropped by
-  // apply_delays_launch) l = baseline m = beam n = receivers per packet o =
-  // packets for correlation p = polarization q = second polarization r =
-  // receiver s = time consolidated <block x time> t = times per block u = time
-  // steps per packet z = complex
-
+  // Mode axes:
+  // c = FPGA coarse channels, f = fpga, g = packets for correlation + 2,
+  // n = receivers per packet, o = packets for correlation,
+  // p = polarization, u = time steps per packet, z = complex.
   inline static const std::vector<int> modePacket{'c', 'g', 'f', 'u',
                                                   'n', 'p', 'z'};
-  // Only actually invoked when T::NR_FINE_CHANNELS > 1 -- bridges
-  // d_samples_half into the [f,g,u,c,n,p,z] layout
-  // apply_delays_launch/reorder_streams_launch/reorder_to_filter_input expect
-  // (same "packetToPreAlign" pattern LambdaGPUPipeline uses ahead of
-  // channelization; see that file's modePacket/modePacketPreAlign comment for
-  // why this reordering step is required rather than feeding raw packet layout
-  // straight into reorder_to_filter_input).
   inline static const std::vector<int> modePacketPreAlign{'f', 'g', 'u', 'c',
                                                           'n', 'p', 'z'};
-  // o and u need to end up together and will be interpreted as b x t in the
-  // next transformation. Similarly f x n = r in next transformation.
   inline static const std::vector<int> modeCUFFTInput{'c', 'p', 'f', 'n',
                                                       'o', 'u', 'z'};
   inline static const std::unordered_map<int, int64_t> extent = {
-
-      {'b', NR_BLOCKS_FOR_CORRELATION},
       {'c', T::NR_FPGA_CHANNELS},
       {'f', T::NR_FPGA_SOURCES},
       {'g', T::NR_PACKETS_FOR_CORRELATION + 2},
-      {'m', T::NR_BEAMS},
       {'n', T::NR_RECEIVERS_PER_PACKET},
       {'o', T::NR_PACKETS_FOR_CORRELATION},
       {'p', T::NR_POLARIZATIONS},
-      {'q', T::NR_POLARIZATIONS}, // 2nd polarization for baselines
-      {'r', T::NR_RECEIVERS},
-      {'s', NR_BLOCKS_FOR_CORRELATION *NR_TIMES_PER_BLOCK},
-      {'t', NR_TIMES_PER_BLOCK},
       {'u', T::NR_TIME_STEPS_PER_PACKET},
-      {'z', 2}, // real, imaginary
-
+      {'z', 2},
   };
 
   CutensorSetup tensor_16;
@@ -73,8 +45,7 @@ private:
   std::atomic<int> last_frame_processed;
 
   std::vector<typename T::InputPacketSamplesType *> d_samples_entry;
-  std::vector<typename T::HalfPacketSamplesType *> d_samples_half,
-      d_samples_padding;
+  std::vector<typename T::HalfPacketSamplesType *> d_samples_half;
   std::vector<typename T::FFTCUFFTPreprocessingType *>
       d_samples_cufft_preprocessing;
   std::vector<typename T::MultiChannelFFTCUFFTInputType *>
@@ -85,8 +56,7 @@ private:
       d_cufft_downsampled_output;
   std::vector<typename T::PacketScalesType *> d_scales;
 
-  // Fine-channelization path (only populated/used when T::NR_FINE_CHANNELS >
-  // 1).
+  // Fine-channelization buffers (allocated only when T::NR_FINE_CHANNELS > 1).
   std::vector<typename T::HalfPacketSamplesType *> d_samples_pre_align;
   std::vector<typename T::HalfPacketAlignedSamplesType *> d_samples_aligned,
       d_samples_reordered;
@@ -95,18 +65,10 @@ private:
   std::vector<typename FineChannelizer<T>::FilterOutputType *>
       d_channelizer_output;
   std::unique_ptr<FineChannelizer<T>> channelizer_;
-  // [NR_FPGA_SOURCES], zeroed -- this pipeline never supported delay
-  // correction; these tables exist only so
-  // apply_delays_launch/reorder_streams_launch can bridge samples_pre_align
-  // into reorder_to_filter_input's expected samples_reordered layout as a true
-  // no-op reshape.
+  // Zeroed delays and identity permutations used to reshape into filter input.
   int *d_subpacket_delays = nullptr;
-  int *d_stream_perm_recv = nullptr,
-      *d_stream_perm_pol = nullptr; // identity by default
+  int *d_stream_perm_recv = nullptr, *d_stream_perm_pol = nullptr;
 
-  static constexpr int fft_total_packets_per_block =
-      T::NR_CHANNELS * T::NR_PACKETS_FOR_CORRELATION * T::NR_FPGA_SOURCES;
-  int fft_missing_packets;
   std::vector<cufftHandle> fft_plan;
   std::vector<void *> d_cufft_work_area;
 
@@ -201,8 +163,6 @@ public:
     }
     // Output handling
     if (output_ != nullptr && !dummy_run) {
-      // -1, -1 is required but not used. Interface allows for single channel /
-      // pol to be passed but this implementation does not use it.
       size_t fft_block_num =
           output_->register_fft_block(start_seq_num, end_seq_num);
       submit_fft_output(output_, fft_block_num,
@@ -235,10 +195,7 @@ public:
     d_samples_entry.resize(num_buffers);
     d_scales.resize(num_buffers);
     d_samples_half.resize(num_buffers);
-    d_samples_cufft_input.resize(num_buffers);
-    d_samples_cufft_preprocessing.resize(num_buffers);
     d_cufft_downsampled_output.resize(num_buffers);
-    d_samples_cufft_output.resize(num_buffers);
 
     if constexpr (T::NR_FINE_CHANNELS > 1) {
       d_samples_pre_align.resize(num_buffers);
@@ -247,6 +204,9 @@ public:
       d_channelizer_input.resize(num_buffers);
       d_channelizer_output.resize(num_buffers);
     } else {
+      d_samples_cufft_preprocessing.resize(num_buffers);
+      d_samples_cufft_input.resize(num_buffers);
+      d_samples_cufft_output.resize(num_buffers);
       fft_plan.resize(num_buffers);
       d_cufft_work_area.resize(num_buffers);
     }
@@ -259,13 +219,6 @@ public:
                             sizeof(typename T::InputPacketSamplesType)));
       CUDA_CHECK(cudaMalloc((void **)&d_samples_half[i],
                             sizeof(typename T::HalfPacketSamplesType)));
-      CUDA_CHECK(cudaMalloc((void **)&d_samples_cufft_preprocessing[i],
-                            sizeof(typename T::FFTCUFFTPreprocessingType)));
-      CUDA_CHECK(cudaMalloc((void **)&d_samples_cufft_input[i],
-                            sizeof(typename T::MultiChannelFFTCUFFTInputType)));
-      CUDA_CHECK(
-          cudaMalloc((void **)&d_samples_cufft_output[i],
-                     sizeof(typename T::MultiChannelFFTCUFFTOutputType)));
       CUDA_CHECK(
           cudaMalloc((void **)&d_cufft_downsampled_output[i],
                      sizeof(typename T::MultiChannelAntennaFFTOutputType)));
@@ -287,13 +240,19 @@ public:
         CUDA_CHECK(
             cudaMalloc((void **)&d_channelizer_output[i],
                        sizeof(typename FineChannelizer<T>::FilterOutputType)));
+      } else {
+        CUDA_CHECK(cudaMalloc((void **)&d_samples_cufft_preprocessing[i],
+                              sizeof(typename T::FFTCUFFTPreprocessingType)));
+        CUDA_CHECK(
+            cudaMalloc((void **)&d_samples_cufft_input[i],
+                       sizeof(typename T::MultiChannelFFTCUFFTInputType)));
+        CUDA_CHECK(
+            cudaMalloc((void **)&d_samples_cufft_output[i],
+                       sizeof(typename T::MultiChannelFFTCUFFTOutputType)));
       }
     }
 
-    // Default (unity) calibration gains, per T::NR_FPGA_CHANNELS -- matches
-    // every other pipeline's constructor; previously never
-    // allocated/initialized here (a latent bug: an uninitialized d_gains was
-    // passed straight into ingest_and_scale's gain-scaling kernel).
+    // Default unity antenna calibration gains (per coarse FPGA channel).
     CUDA_CHECK(cudaMalloc((void **)&d_gains, sizeof(typename T::AntennaGains)));
     auto default_gains = get_default_gains<T::NR_FPGA_CHANNELS, T::NR_RECEIVERS,
                                            T::NR_POLARIZATIONS>();
@@ -384,13 +343,17 @@ public:
                 warmup_packet.get_scales_element_size());
     std::memset(warmup_packet.arrivals, 0, warmup_packet.get_arrivals_size());
     execute_pipeline(&warmup_packet, true);
-    cudaDeviceSynchronize();
-  };
-  ~LambdaAntennaSpectraPipeline() {
-    // If there are visibilities in the accumulator on the GPU - dump them
-    // out to disk. These will get tagged with a -1 end_seq_id currently
-    // which is not fully ideal.
+    CUDA_CHECK(cudaDeviceSynchronize());
+  }
 
+  ~LambdaAntennaSpectraPipeline() {
+    for (auto plan : fft_plan) {
+      cufftDestroy(plan);
+    }
+    for (auto work : d_cufft_work_area) {
+      if (work)
+        cudaFree(work);
+    }
     for (auto stream : streams) {
       cudaStreamDestroy(stream);
     }
@@ -443,7 +406,7 @@ public:
       cudaFree(d_stream_perm_recv);
     if (d_stream_perm_pol)
       cudaFree(d_stream_perm_pol);
-  };
+  }
 
   void dump_visibilities(const uint64_t end_seq_num = 0) override {
     // nothing to do.

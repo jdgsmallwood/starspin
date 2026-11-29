@@ -10,8 +10,7 @@
 #endif
 
 int main(int argc, char *argv[]) {
-  std::cout << "Starting....\n";
-  argparse::ArgumentParser program("pipeline");
+  argparse::ArgumentParser program("fft_antenna_spectra");
   CommonArgs args = parse_common_args(program, argc, argv);
   std::signal(SIGINT, signal_handler);
   auto logger = setup_logger(args.debug_logging);
@@ -51,10 +50,7 @@ int main(int argc, char *argv[]) {
                              "number of FPGA sources.");
   }
 
-  std::array<int64_t, nr_fpga_sources> fpga_delays;
-  for (auto i = 0; i < nr_fpga_sources; ++i) {
-    fpga_delays[i] = 0;
-  }
+  auto fpga_delays = build_fpga_delay_array<nr_fpga_sources>(args);
   ProcessorState<Config, num_packet_buffers, DEFAULT_PACKET_RING_BUFFER_SIZE>
       state(nr_lambda_packets_for_correlation, nr_lambda_time_steps_per_packet,
             args.min_freq_channel, fpga_delays, args.fpga_ids,
@@ -66,8 +62,6 @@ int main(int argc, char *argv[]) {
                               num_lambda_channels, args.fpga_id_vec);
   }
   HighFive::File output_file(args.output_filename, HighFive::File::Truncate);
-
-  std::string vis_file = "";
 
   auto fft_writer =
       std::make_unique<HDF5FFTWriter<Config::MultiChannelAntennaFFTOutputType>>(
@@ -91,7 +85,7 @@ int main(int argc, char *argv[]) {
   auto capture = make_packet_captures(args);
   ObservingRun run(state, pipeline, output, capture, args);
   INFO_LOG("Ring buffer size: {} packets\n", DEFAULT_PACKET_RING_BUFFER_SIZE);
-  INFO_LOG("Starting threads....");
+  INFO_LOG("Starting threads...");
   run.start();
 
   std::cout << "Setup completed. Ready to receive!" << std::endl;

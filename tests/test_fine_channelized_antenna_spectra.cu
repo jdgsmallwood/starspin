@@ -1,10 +1,6 @@
-// Exercises pre-correlation fine channelization wired into
-// LambdaAntennaSpectraPipeline -- the pipeline that previously computed
-// per-antenna spectra via a whole-band cuFFT after channelization landed for
-// LambdaGPUPipeline (see test_fine_channelizer.cu); that whole-band
-// FFT/detect/downsample triad is now deleted for NR_FINE_CHANNELS > 1 in favour
-// of channelizer_output_to_antenna_power (spatial.cuh), since gpu-filter's fine
-// channels are themselves the frequency decomposition.
+// Tests LambdaAntennaSpectraPipeline across both fine-channelized
+// (channelizer_output_to_antenna_power) and non-channelized (whole-band cuFFT)
+// configurations.
 #include "spatial/output.hpp"
 #include "spatial/packet_formats.hpp"
 #include "spatial/pipeline.hpp"
@@ -184,9 +180,7 @@ TEST_F(FineChannelizedAntennaSpectraTest, ResolvesTaggedTones) {
   run_and_check_tagged_tones<Config>();
 }
 
-// Regression guard: the original whole-band-FFT path (NR_FINE_CHANNELS == 1,
-// the historical default before channelization existed) must keep working
-// unmodified alongside the new channelizer wiring added in the same pipeline.
+// Verify the non-channelized whole-band-FFT path (NR_FINE_CHANNELS == 1).
 TEST_F(FineChannelizedAntennaSpectraTest, DisabledConfigResolvesTaggedTones) {
   using UnchannelizedConfig = test_support::SmallAntennaSpectraConfig;
   static_assert(UnchannelizedConfig::NR_FINE_CHANNELS == 1);
