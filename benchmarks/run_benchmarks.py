@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark sweep for the cuda-spatial-filtering pipeline.
+"""Benchmark sweep for the starspin pipeline.
 
 Runs the per-component throughput microbenchmarks built in `apps/`:
 

@@ -41,4 +41,4 @@ Initial development milestone of the LAMBDA GPU signal-processing pipeline.
 - Asynchronous HDF5, PSRDADA, and Redis output writers.
 - Shared pipeline test harness (`tests/support/`) and C++/CUDA GTest suites.
 
-[Unreleased]: https://github.com/jdgsmallwood/cuda-spatial-filtering/commits/main
+[Unreleased]: https://github.com/jdgsmallwood/starspin/commits/main

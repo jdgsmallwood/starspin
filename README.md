@@ -1,6 +1,6 @@
 # starspin
 
-[![Checks](https://github.com/jdgsmallwood/cuda-spatial-filtering/actions/workflows/checks.yml/badge.svg)](https://github.com/jdgsmallwood/cuda-spatial-filtering/actions/workflows/checks.yml)
+[![Checks](https://github.com/jdgsmallwood/starspin/actions/workflows/checks.yml/badge.svg)](https://github.com/jdgsmallwood/starspin/actions/workflows/checks.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE.md)
 
 starspin is a CUDA signal-processing package used to commission the **LAMBDA

@@ -8,8 +8,8 @@ independent NumPy reference checks every complex visibility.
 ## Source and environment
 
 ```bash
-git clone https://github.com/jdgsmallwood/cuda-spatial-filtering.git
-cd cuda-spatial-filtering
+git clone https://github.com/jdgsmallwood/starspin.git
+cd starspin
 git submodule update --init --recursive
 ```
 
