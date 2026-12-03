@@ -1,6 +1,6 @@
 // Correlation-only visibility application: ingest, delay alignment, stream
-// reordering, optional fine channelization, TCC correlation, and HDF5 output.
-// See LambdaStarspinPipeline
+// reordering, optional fine channelization, TCC correlation, and visibility
+// output. See LambdaStarspinPipeline
 // (include/spatial/pipeline/lambda_starspin_pipeline.hpp).
 #ifdef SPATIAL_STARSPIN_WORKER_THREADS
 #undef NR_OBSERVING_PACKET_WORKER_THREADS
@@ -17,6 +17,7 @@
 #include "spatial/common.hpp"
 #include "spatial/observing_run.hpp"
 #include "spatial/starspin_monitor.hpp"
+#include "spatial/starspin_dada_output.hpp"
 
 #ifndef NR_OBSERVING_FINE_CHANNELS
 #define NR_OBSERVING_FINE_CHANNELS 1
@@ -65,6 +66,10 @@ public:
 
 int main(int argc, char *argv[]) {
   argparse::ArgumentParser program("starspin");
+  std::string vis_dada_key;
+  program.add_argument("--vis-dada-key")
+      .help("Publish visibilities to this hexadecimal PSRDADA key")
+      .store_into(vis_dada_key);
   bool monitoring = false;
   std::string monitor_host = "127.0.0.1", monitor_baselines = "sampled";
   std::string monitor_provenance, monitor_waterfall = "rx0_p0";
@@ -189,149 +194,188 @@ int main(int argc, char *argv[]) {
             args.min_freq_channel, fpga_delays, args.fpga_ids,
             args.packet_format);
 
-  if (!program.is_used("-v")) {
-    args.output_filename =
-        make_default_filename("visibilities", args.min_freq_channel,
-                              num_lambda_channels, args.fpga_id_vec);
-  }
-  write_stream_mapping_csv(args, audit_sidecar_filename(args.output_filename),
-                           nr_lambda_receivers_per_packet,
-                           nr_lambda_polarizations);
-  HighFive::File vis_file(args.output_filename, HighFive::File::Truncate);
-  vis_file.createAttribute<int>("correlation_blocks_per_integration",
-                                nr_correlation_blocks_to_integrate);
-  vis_file.createAttribute<int>("fine_channels_per_coarse",
-                                Config::NR_EFFECTIVE_FINE_CHANNELS);
-  vis_file.createAttribute<int>("first_raw_fine_bin",
-                                Config::NR_FINE_CHANNEL_EDGE_TRIM +
-                                    Config::NR_FINE_CHANNEL_LOWER_EXTRA_TRIM);
-  vis_file.createAttribute<int>("fine_fft_channels", Config::NR_FINE_CHANNELS);
-  write_hdf5_run_audit(vis_file, args, argc, argv,
-                       nr_lambda_receivers_per_packet, nr_lambda_polarizations);
-
   std::unique_ptr<spatial_monitor::StarspinMonitor> monitor;
-  if (monitoring) {
-    try {
-      using spatial_monitor::Spectrum;
-      constexpr size_t baselines =
-          std::extent<Config::VisibilitiesOutputType, 1>::value;
-      const size_t receivers =
-          static_cast<size_t>((std::sqrt(1 + 8 * baselines) - 1) / 2);
-      std::vector<Spectrum> spectra;
-      json mapping = json::array();
-      auto valid = [&](size_t receiver) {
-        auto found = active_mapping.find(static_cast<int>(receiver));
-        return !use_canonical ||
-               (found != active_mapping.end() && found->second >= 0);
-      };
-      for (size_t receiver = 0; receiver < receivers; ++receiver) {
-        auto found = active_mapping.find(static_cast<int>(receiver));
-        mapping.push_back(
-            {{"receiver", receiver},
-             {"antenna", found == active_mapping.end() ? -1 : found->second},
-             {"valid", valid(receiver)}});
-        for (int pol = 0; pol < 2; ++pol)
-          spectra.push_back(
-              {receiver * (receiver + 1) / 2 + receiver, pol,
-               "rx" + std::to_string(receiver) + "_p" + std::to_string(pol),
-               valid(receiver), true});
-      }
-      std::vector<size_t> connected_receivers;
-      for (size_t receiver = 0; receiver < receivers; ++receiver)
-        if (valid(receiver))
-          connected_receivers.push_back(receiver);
-      const auto pairs =
-          monitor_baselines == "sampled"
-              ? spatial_monitor::sampled_monitor_baselines(connected_receivers)
-              : spatial_monitor::monitor_baseline_pairs(receivers,
-                                                        monitor_baselines);
-      for (const auto &[first, second] : pairs) {
-        for (int pol = 0; pol < 2; ++pol)
-          spectra.push_back({size_t(second * (second + 1) / 2 + first), pol,
-                             "rx" + std::to_string(first) + "_rx" +
-                                 std::to_string(second) + "_p" +
-                                 std::to_string(pol),
-                             valid(first) && valid(second), false});
-      }
-      if (std::none_of(spectra.begin(), spectra.end(),
-                       [&](const Spectrum &spectrum) {
-                         return spectrum.autocorrelation &&
-                                spectrum.name == monitor_waterfall;
-                       }))
-        throw std::invalid_argument("unknown monitor waterfall input");
-      std::vector<double> frequencies;
-      if (!(args.frequency_plan.channel_bandwidth_hz > 0))
-        throw std::invalid_argument("monitor spectra require a positive "
-                                    "frequency_plan.channel_bandwidth_hz");
-      for (size_t channel = 0;
-           channel < std::extent<Config::VisibilitiesOutputType, 0>::value;
-           ++channel)
-        frequencies.push_back(processing_channel_to_frequency_hz(
-            channel, args.min_freq_channel, args.frequency_plan,
-            Config::NR_FINE_CHANNELS, Config::NR_FINE_CHANNEL_EDGE_TRIM, 27.0,
-            Config::NR_FINE_CHANNEL_LOWER_EXTRA_TRIM));
-      json provenance = {{"boot_verification", "unverified"},
-                         {"delay_closure", "unverified"}};
-      if (!monitor_provenance.empty()) {
-        const auto supplied =
-            json::parse(spatial_monitor::read_text(monitor_provenance));
-        if (!supplied.is_object())
-          throw std::invalid_argument(
-              "monitor provenance must be a JSON object");
-        provenance.update(supplied);
-      }
-      json metadata = {
-          {"observation", provenance},
-          {"mapping", mapping},
-          {"delay_file", args.fpga_delay_file},
-          {"delay_samples", args.fpga_delays},
-          {"output_file", args.output_filename},
-          {"min_coarse_channel", args.min_freq_channel},
-          {"max_coarse_channel",
-           args.min_freq_channel + Config::NR_FPGA_CHANNELS - 1},
-          {"integration_blocks", nr_correlation_blocks_to_integrate},
-          {"waterfall_input", monitor_waterfall},
-          {"power_units", "raw accumulated correlation; band mean, not Jy"},
-          {"mode", args.pcap_filename.empty() ? "live" : "replay"}};
-      monitor = std::make_unique<spatial_monitor::StarspinMonitor>(
-          monitor_host, monitor_port, monitor_interval, std::move(frequencies),
-          std::move(spectra), metadata);
-      vis_file
-          .createDataSet<std::string>(
-              "audit/monitor_provenance_json",
-              HighFive::DataSpace::From(metadata.dump()))
-          .write(metadata.dump());
-    } catch (const std::exception &e) {
-      std::cerr << "Monitoring disabled (correlator continues): " << e.what()
-                << '\n';
-      monitor.reset();
+  std::unique_ptr<HighFive::File> hdf5;
+  std::shared_ptr<BufferedOutput<Config>> output;
+  std::shared_ptr<StarspinDadaOutput<Config>> dada;
+  if (program.is_used("--vis-dada-key")) {
+    if (program.is_used("-v") || monitoring)
+      throw std::invalid_argument(
+          "--vis-dada-key is incompatible with HDF5 -v and --monitor");
+    const key_t key = parse_vis_dada_key(vis_dada_key);
+    json antennas = json::array();
+    for (int r = 0; r < Config::NR_ACTIVE_RECEIVERS; ++r) {
+      const auto it = active_mapping.find(r);
+      antennas.push_back(it == active_mapping.end() ? -1 : it->second);
     }
-  }
+    json metadata = {
+        {"format", "starspin-vis-v1"},
+        {"shape", get_array_dims<Config::VisibilitiesOutputType>()},
+        {"min_coarse_channel", args.min_freq_channel},
+        {"base_frequency_hz", args.frequency_plan.base_frequency_hz},
+        {"coarse_bandwidth_hz", args.frequency_plan.channel_bandwidth_hz},
+        {"fine_fft_channels", Config::NR_FINE_CHANNELS},
+        {"fine_channels_per_coarse", Config::NR_EFFECTIVE_FINE_CHANNELS},
+        {"first_raw_fine_bin", Config::NR_FINE_CHANNEL_EDGE_TRIM +
+                                   Config::NR_FINE_CHANNEL_LOWER_EXTRA_TRIM},
+        {"receiver_antenna_ids", antennas},
+        {"fpga_ids", args.fpga_id_vec},
+        {"canonical_recv_perm", args.canonical_recv_perm},
+        {"canonical_pol_perm", args.canonical_pol_perm},
+        {"gains_applied", args.apply_gains},
+        {"gains_file", args.apply_gains ? args.gains_filename : ""},
+        {"delay_file", args.fpga_delay_file},
+        {"packet_delays", args.fpga_delays},
+        {"correlation_blocks_per_integration",
+         nr_correlation_blocks_to_integrate},
+        {"packets_per_correlation_block", nr_lambda_packets_for_correlation}};
+    dada = std::make_shared<StarspinDadaOutput<Config>>(key, metadata.dump());
+    output = dada;
+  } else {
+    if (!program.is_used("-v")) {
+      args.output_filename =
+          make_default_filename("visibilities", args.min_freq_channel,
+                                num_lambda_channels, args.fpga_id_vec);
+    }
+    write_stream_mapping_csv(args, audit_sidecar_filename(args.output_filename),
+                             nr_lambda_receivers_per_packet,
+                             nr_lambda_polarizations);
+    hdf5 = std::make_unique<HighFive::File>(args.output_filename,
+                                            HighFive::File::Truncate);
+    auto &vis_file = *hdf5;
+    vis_file.createAttribute<int>("correlation_blocks_per_integration",
+                                  nr_correlation_blocks_to_integrate);
+    vis_file.createAttribute<int>("fine_channels_per_coarse",
+                                  Config::NR_EFFECTIVE_FINE_CHANNELS);
+    vis_file.createAttribute<int>("first_raw_fine_bin",
+                                  Config::NR_FINE_CHANNEL_EDGE_TRIM +
+                                      Config::NR_FINE_CHANNEL_LOWER_EXTRA_TRIM);
+    vis_file.createAttribute<int>("fine_fft_channels",
+                                  Config::NR_FINE_CHANNELS);
+    write_hdf5_run_audit(vis_file, args, argc, argv,
+                         nr_lambda_receivers_per_packet,
+                         nr_lambda_polarizations);
 
-  auto vis_writer =
-      std::make_unique<HDF5VisibilitiesWriter<Config::VisibilitiesOutputType>>(
-          vis_file, args.min_freq_channel,
-          // HDF5 min/max describe FPGA coarse channels; the visibility
-          // dataset's channel axis contains fine bins only when channelization
-          // is enabled.
-          args.min_freq_channel + Config::NR_FPGA_CHANNELS - 1, &active_mapping,
-          100, 0, use_canonical);
-  if (monitor) {
-    vis_writer->monitor_block = [&](const auto &block) {
-      monitor->observe(block);
-    };
-    vis_writer->monitor_written = [&](size_t count) {
-      monitor->written(count);
-    };
+    if (monitoring) {
+      try {
+        using spatial_monitor::Spectrum;
+        constexpr size_t baselines =
+            std::extent<Config::VisibilitiesOutputType, 1>::value;
+        const size_t receivers =
+            static_cast<size_t>((std::sqrt(1 + 8 * baselines) - 1) / 2);
+        std::vector<Spectrum> spectra;
+        json mapping = json::array();
+        auto valid = [&](size_t receiver) {
+          auto found = active_mapping.find(static_cast<int>(receiver));
+          return !use_canonical ||
+                 (found != active_mapping.end() && found->second >= 0);
+        };
+        for (size_t receiver = 0; receiver < receivers; ++receiver) {
+          auto found = active_mapping.find(static_cast<int>(receiver));
+          mapping.push_back(
+              {{"receiver", receiver},
+               {"antenna", found == active_mapping.end() ? -1 : found->second},
+               {"valid", valid(receiver)}});
+          for (int pol = 0; pol < 2; ++pol)
+            spectra.push_back(
+                {receiver * (receiver + 1) / 2 + receiver, pol,
+                 "rx" + std::to_string(receiver) + "_p" + std::to_string(pol),
+                 valid(receiver), true});
+        }
+        std::vector<size_t> connected_receivers;
+        for (size_t receiver = 0; receiver < receivers; ++receiver)
+          if (valid(receiver))
+            connected_receivers.push_back(receiver);
+        const auto pairs = monitor_baselines == "sampled"
+                               ? spatial_monitor::sampled_monitor_baselines(
+                                     connected_receivers)
+                               : spatial_monitor::monitor_baseline_pairs(
+                                     receivers, monitor_baselines);
+        for (const auto &[first, second] : pairs) {
+          for (int pol = 0; pol < 2; ++pol)
+            spectra.push_back({size_t(second * (second + 1) / 2 + first), pol,
+                               "rx" + std::to_string(first) + "_rx" +
+                                   std::to_string(second) + "_p" +
+                                   std::to_string(pol),
+                               valid(first) && valid(second), false});
+        }
+        if (std::none_of(spectra.begin(), spectra.end(),
+                         [&](const Spectrum &spectrum) {
+                           return spectrum.autocorrelation &&
+                                  spectrum.name == monitor_waterfall;
+                         }))
+          throw std::invalid_argument("unknown monitor waterfall input");
+        std::vector<double> frequencies;
+        if (!(args.frequency_plan.channel_bandwidth_hz > 0))
+          throw std::invalid_argument("monitor spectra require a positive "
+                                      "frequency_plan.channel_bandwidth_hz");
+        for (size_t channel = 0;
+             channel < std::extent<Config::VisibilitiesOutputType, 0>::value;
+             ++channel)
+          frequencies.push_back(processing_channel_to_frequency_hz(
+              channel, args.min_freq_channel, args.frequency_plan,
+              Config::NR_FINE_CHANNELS, Config::NR_FINE_CHANNEL_EDGE_TRIM, 27.0,
+              Config::NR_FINE_CHANNEL_LOWER_EXTRA_TRIM));
+        json provenance = {{"boot_verification", "unverified"},
+                           {"delay_closure", "unverified"}};
+        if (!monitor_provenance.empty()) {
+          const auto supplied =
+              json::parse(spatial_monitor::read_text(monitor_provenance));
+          if (!supplied.is_object())
+            throw std::invalid_argument(
+                "monitor provenance must be a JSON object");
+          provenance.update(supplied);
+        }
+        json metadata = {
+            {"observation", provenance},
+            {"mapping", mapping},
+            {"delay_file", args.fpga_delay_file},
+            {"delay_samples", args.fpga_delays},
+            {"output_file", args.output_filename},
+            {"min_coarse_channel", args.min_freq_channel},
+            {"max_coarse_channel",
+             args.min_freq_channel + Config::NR_FPGA_CHANNELS - 1},
+            {"integration_blocks", nr_correlation_blocks_to_integrate},
+            {"waterfall_input", monitor_waterfall},
+            {"power_units", "raw accumulated correlation; band mean, not Jy"},
+            {"mode", args.pcap_filename.empty() ? "live" : "replay"}};
+        monitor = std::make_unique<spatial_monitor::StarspinMonitor>(
+            monitor_host, monitor_port, monitor_interval,
+            std::move(frequencies), std::move(spectra), metadata);
+        vis_file
+            .createDataSet<std::string>(
+                "audit/monitor_provenance_json",
+                HighFive::DataSpace::From(metadata.dump()))
+            .write(metadata.dump());
+      } catch (const std::exception &e) {
+        std::cerr << "Monitoring disabled (correlator continues): " << e.what()
+                  << '\n';
+        monitor.reset();
+      }
+    }
+
+    auto vis_writer = std::make_unique<
+        HDF5VisibilitiesWriter<Config::VisibilitiesOutputType>>(
+        vis_file, args.min_freq_channel,
+        // HDF5 min/max describe FPGA coarse channels; the visibility
+        // dataset's channel axis contains fine bins only when channelization
+        // is enabled.
+        args.min_freq_channel + Config::NR_FPGA_CHANNELS - 1, &active_mapping,
+        100, 0, use_canonical);
+    if (monitor) {
+      vis_writer->monitor_block = [&](const auto &block) {
+        monitor->observe(block);
+      };
+      vis_writer->monitor_written = [&](size_t count) {
+        monitor->written(count);
+      };
+    }
+    output = std::make_shared<BufferedOutput<Config>>(
+        nullptr, std::move(vis_writer), nullptr, nullptr);
   }
 #ifdef SPATIAL_PER_NIC_RING
   state.use_worker_mailboxes = true;
 #endif
-
-  // No beam/eigen/FFT output -- BufferedOutput tolerates null writers for the
-  // slots this pipeline never registers blocks against.
-  auto output = std::make_shared<BufferedOutput<Config>>(
-      nullptr, std::move(vis_writer), nullptr, nullptr);
 
   std::cout << "Initializing pipeline...\n";
 #ifdef SPATIAL_CAPTURE_ONLY
@@ -384,6 +428,8 @@ int main(int argc, char *argv[]) {
   INFO_LOG("\nShutting down...\n");
   std::cout << "Shutting down...\n";
   run.finish();
+  if (dada)
+    dada->finish();
 #ifdef SPATIAL_CAPTURE_ONLY
   std::cout << "Capture-only completed host buffers: "
             << pipeline.completed.load(std::memory_order_relaxed) << std::endl;

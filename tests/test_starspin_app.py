@@ -48,3 +48,36 @@ def test_correlation_starts_without_gains_or_eigenvalue_files(tmp_path):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert output.exists()
+
+
+@pytest.mark.skipif(
+    not os.environ.get("STARSPIN_BINARY"), reason="GPU app not selected"
+)
+@pytest.mark.parametrize("key", ["0", "0x", "invalid", "100000000"])
+def test_bad_visibility_ring_key_creates_no_output(tmp_path, key):
+    binary = Path(os.environ["STARSPIN_BINARY"]).resolve()
+    capture = Path(__file__).parent / "fixtures" / "codif_synthetic.pcap"
+    (tmp_path / "config.json").write_text("{}")
+    (tmp_path / "delays.json").write_text('{"0": 0}')
+    result = subprocess.run(
+        [
+            str(binary),
+            "-i",
+            "lo",
+            "-p",
+            str(capture.resolve()),
+            "-c",
+            "config.json",
+            "--delay-file",
+            "delays.json",
+            "--vis-dada-key",
+            key,
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode != 0
+    assert "nonzero 32-bit hexadecimal key" in result.stderr
+    assert not list(tmp_path.glob("*.hdf5"))

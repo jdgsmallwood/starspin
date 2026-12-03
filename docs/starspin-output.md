@@ -44,9 +44,64 @@ by the numerical reference. Receiver pruning depends on the target: four-FPGA
 targets with at least 40 coarse channels require a canonical stream map and
 correlate 36 connected receivers (666 baselines).
 
-The shared CLI parser accepts options used by companion applications (beamforming,
+With the default HDF5 output, the shared CLI parser accepts options used by companion applications (beamforming,
 eigendecomposition, and pulsar folding); `starspin` itself writes visibilities
 and audit metadata only.
+
+## PSRDADA visibility output
+
+Pass `--vis-dada-key KEY` to send integrations to an existing PSRDADA ring.
+Keys are hexadecimal, with an optional `0x` prefix. HDF5 is the default output.
+The ring mode uses the same correlator and accepts live or PCAP input.
+The HDF5 filename option (`-v`) and the Redis monitor (`--monitor`) select
+features of the HDF5 writer and cannot be combined with ring output.
+
+For the default `starspin_4_8` build, create the ring in a separate terminal:
+
+```sh
+dada_db -w -g 0 -k face -n 8 -b 5667872
+```
+
+Keep that process running for the lifetime of the GPU allocation. Start the
+reader in the same IPC namespace with access to the same GPU. Add
+`--vis-dada-key face --accumulation-length 1` to the normal Starspin observing
+or replay command. At the default 256 packets per correlation block this
+produces one integration per 16,384 input samples (about 17.7 ms). A full ring
+applies backpressure to capture. The reader must drain it through end-of-data,
+including while it saves event clips. Stop the persistent allocator after
+both applications have disconnected.
+
+### Reader format (starspin-vis-v1)
+
+The HDU header contains one NUL-terminated UTF-8 JSON object padded with zero
+bytes. Check `format` before decoding. The header supplies the visibility
+`shape`, coarse frequency plan, fine FFT and retained bins, receiver antenna
+IDs, FPGA input order, stream permutations, applied-gain flag and file, packet
+delay solution and integration settings. Set the station configuration's
+`frequency_plan` for physical frequencies. A zero `coarse_bandwidth_hz` means
+the frequency spacing was unspecified. For a fine bin, add
+`(raw_bin - fine_fft_channels / 2) * coarse_bandwidth_hz / 27` to the coarse
+centre `base_frequency_hz + coarse_index * coarse_bandwidth_hz`. Empty
+permutations indicate hardware order. Otherwise index the permutations by
+`2 * output_receiver + output_pol` to find the input receiver and polarization.
+Use the packed baseline order and visibility convention above.
+
+Each full data block holds one integration in little-endian order on x86-64:
+
+| Byte offset | Type | Contents |
+| --- | --- | --- |
+| 0 | uint64 | First packet sample counter |
+| 8 | uint64 | Sample counter at the start of the last packet |
+| 16 | uint64 | Missing packet count |
+| 24 | uint64 | Total expected packet count |
+| 32 | float32 array | Visibility payload in HDF5 axis order, excluding the integration axis |
+
+Set `dada_db -b` to exactly `32 + 4 * product(shape)` bytes. For four FPGAs
+and eight coarse channels the default shape is `[216, 820, 2, 2, 2]` (40
+receiver slots). For one FPGA it is `[216, 55, 2, 2, 2]` (380,192 bytes
+including the prefix). Starspin checks the size before publishing the header.
+The final integration can cover fewer correlation blocks and still has the
+same shape. Treat a zero-byte end-of-data marker as the end of the stream.
 
 ## Eight-channel antenna voltage recorder
 

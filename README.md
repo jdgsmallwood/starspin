@@ -5,6 +5,7 @@
 
 starspin is a CUDA signal-processing package used to commission the **LAMBDA
 telescope**. Its correlator produces integrated full-polarization visibilities.
+The correlator can also stream integrations to a [GPU PSRDADA visibility ring](docs/starspin-output.md#psrdada-visibility-output).
 Its adaptive beamformer uses short-term correlation matrices to suppress
 interference before forming beams. The pulsar application supplies beam voltages
 or detected intensity to a PSRDADA ring for downstream folding.
