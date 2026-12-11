@@ -613,6 +613,79 @@ TEST(ChannelizerOutputToColMajConsTest, DropsEdgeChannelsAndPacksSurvivors) {
   }
 }
 
+TEST(ChannelizerOutputToColMajConsTest,
+     DropsExtraLowerEdgeBinAndShiftsDerippleIndex) {
+  constexpr size_t NR_FPGA_CHANNELS = 2, NR_FINE_CHANNELS = 6, NR_EDGE_TRIM = 1,
+                   NR_LOWER_EXTRA_TRIM = 1, NR_POLARIZATIONS = 1,
+                   NR_RECEIVERS = 2, NR_RECEIVERS_PER_PACKET = 2,
+                   NR_SAMPLES_PER_FINE_CHANNEL = 1,
+                   NR_TIMES_PER_OUTPUT_BLOCK = 1;
+  constexpr size_t NR_EFFECTIVE_FINE_CHANNELS =
+      NR_FINE_CHANNELS - 2 * NR_EDGE_TRIM -
+      NR_LOWER_EXTRA_TRIM; // 3 (bins 2..4)
+  constexpr size_t NR_C = NR_FPGA_CHANNELS * NR_EFFECTIVE_FINE_CHANNELS;
+
+  std::vector<__half2> h_input(NR_FPGA_CHANNELS * NR_FINE_CHANNELS *
+                               NR_RECEIVERS);
+  for (size_t coarse = 0; coarse < NR_FPGA_CHANNELS; ++coarse) {
+    for (size_t fine = 0; fine < NR_FINE_CHANNELS; ++fine) {
+      const float value = static_cast<float>(coarse * 100 + fine + 1);
+      for (size_t r = 0; r < NR_RECEIVERS; ++r) {
+        h_input[(coarse * NR_FINE_CHANNELS + fine) * NR_RECEIVERS + r] =
+            __floats2half2_rn(value, -value);
+      }
+    }
+  }
+  const float h_deripple[NR_FINE_CHANNELS - 2 * NR_EDGE_TRIM] = {1.5f, 2.0f,
+                                                                 2.5f, 3.0f};
+
+  __half2 *d_input = nullptr;
+  __half *d_output = nullptr;
+  float *d_deripple = nullptr;
+  constexpr size_t output_elems =
+      NR_C * NR_POLARIZATIONS * 2 * NR_SAMPLES_PER_FINE_CHANNEL * NR_RECEIVERS;
+  ASSERT_EQ(cudaMalloc(&d_input, h_input.size() * sizeof(__half2)),
+            cudaSuccess);
+  ASSERT_EQ(cudaMalloc(&d_output, output_elems * sizeof(__half)), cudaSuccess);
+  ASSERT_EQ(cudaMalloc(&d_deripple, sizeof(h_deripple)), cudaSuccess);
+  ASSERT_EQ(cudaMemcpy(d_input, h_input.data(),
+                       h_input.size() * sizeof(__half2),
+                       cudaMemcpyHostToDevice),
+            cudaSuccess);
+  ASSERT_EQ(cudaMemcpy(d_deripple, h_deripple, sizeof(h_deripple),
+                       cudaMemcpyHostToDevice),
+            cudaSuccess);
+
+  channelizer_output_to_col_maj_cons<
+      NR_FPGA_CHANNELS, NR_FINE_CHANNELS, NR_EDGE_TRIM, NR_POLARIZATIONS,
+      NR_RECEIVERS, NR_RECEIVERS_PER_PACKET, NR_SAMPLES_PER_FINE_CHANNEL,
+      NR_TIMES_PER_OUTPUT_BLOCK, NR_LOWER_EXTRA_TRIM>(d_input, d_output, 0,
+                                                      d_deripple);
+  ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+
+  std::vector<__half> h_output(output_elems);
+  ASSERT_EQ(cudaMemcpy(h_output.data(), d_output, output_elems * sizeof(__half),
+                       cudaMemcpyDeviceToHost),
+            cudaSuccess);
+  cudaFree(d_deripple);
+  cudaFree(d_input);
+  cudaFree(d_output);
+
+  for (size_t coarse = 0; coarse < NR_FPGA_CHANNELS; ++coarse) {
+    for (size_t effective_fine = 0; effective_fine < NR_EFFECTIVE_FINE_CHANNELS;
+         ++effective_fine) {
+      const size_t fine = effective_fine + NR_EDGE_TRIM + NR_LOWER_EXTRA_TRIM;
+      const float expected = static_cast<float>(coarse * 100 + fine + 1) *
+                             h_deripple[effective_fine + NR_LOWER_EXTRA_TRIM];
+      const size_t c = coarse * NR_EFFECTIVE_FINE_CHANNELS + effective_fine;
+      for (size_t r = 0; r < NR_RECEIVERS_PER_PACKET; ++r) {
+        EXPECT_NEAR(__half2float(h_output[c * 4 + r]), expected, 0.25f);
+        EXPECT_NEAR(__half2float(h_output[c * 4 + 2 + r]), -expected, 0.25f);
+      }
+    }
+  }
+}
+
 // set_fine_delays() is unsupported when fine channelization is enabled and must
 // throw std::runtime_error instead of silently ignoring fine delays.
 TEST_F(FineChannelizerPipelineTest, SetFineDelaysThrows) {

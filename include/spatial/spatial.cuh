@@ -546,12 +546,12 @@ void channelizer_output_to_antenna_power(
 template <size_t NR_FPGA_CHANNELS, size_t NR_FINE_CHANNELS, size_t NR_EDGE_TRIM,
           size_t NR_POLARIZATIONS, size_t NR_RECEIVERS,
           size_t NR_RECEIVERS_PER_PACKET, size_t NR_SAMPLES_PER_FINE_CHANNEL,
-          size_t NR_TIMES_PER_OUTPUT_BLOCK>
+          size_t NR_TIMES_PER_OUTPUT_BLOCK, size_t NR_LOWER_EXTRA_TRIM = 0>
 __global__ void channelizer_output_to_col_maj_cons_kernel(
     const __half2 *__restrict__ filter_output, __half *__restrict__ output,
     const float *deripple_gains = nullptr) {
   constexpr size_t NR_EFFECTIVE_FINE_CHANNELS =
-      NR_FINE_CHANNELS - 2 * NR_EDGE_TRIM;
+      NR_FINE_CHANNELS - 2 * NR_EDGE_TRIM - NR_LOWER_EXTRA_TRIM;
   constexpr size_t NR_FPGA_SOURCES = NR_RECEIVERS / NR_RECEIVERS_PER_PACKET;
   constexpr size_t COMPLEX = 2;
   constexpr size_t NR_BLOCKS_PER_FINE_CHANNEL =
@@ -578,7 +578,7 @@ __global__ void channelizer_output_to_col_maj_cons_kernel(
     const size_t effective_fine = rem % NR_EFFECTIVE_FINE_CHANNELS;
     const size_t coarse = rem / NR_EFFECTIVE_FINE_CHANNELS;
 
-    const size_t fine = effective_fine + NR_EDGE_TRIM;
+    const size_t fine = effective_fine + NR_EDGE_TRIM + NR_LOWER_EXTRA_TRIM;
     const size_t receiver = fpga * NR_RECEIVERS_PER_PACKET + receiver_in_packet;
     const size_t block = sample / NR_TIMES_PER_OUTPUT_BLOCK;
     const size_t time_in_block = sample % NR_TIMES_PER_OUTPUT_BLOCK;
@@ -597,7 +597,8 @@ __global__ void channelizer_output_to_col_maj_cons_kernel(
     const __half value = (z == 0) ? sample_value.x : sample_value.y;
     output[idx] =
         deripple_gains
-            ? __float2half(__half2float(value) * deripple_gains[effective_fine])
+            ? __float2half(__half2float(value) *
+                           deripple_gains[effective_fine + NR_LOWER_EXTRA_TRIM])
             : value;
     idx += stride;
   }
@@ -606,12 +607,12 @@ __global__ void channelizer_output_to_col_maj_cons_kernel(
 template <size_t NR_FPGA_CHANNELS, size_t NR_FINE_CHANNELS, size_t NR_EDGE_TRIM,
           size_t NR_POLARIZATIONS, size_t NR_RECEIVERS,
           size_t NR_RECEIVERS_PER_PACKET, size_t NR_SAMPLES_PER_FINE_CHANNEL,
-          size_t NR_TIMES_PER_OUTPUT_BLOCK>
+          size_t NR_TIMES_PER_OUTPUT_BLOCK, size_t NR_LOWER_EXTRA_TRIM = 0>
 void channelizer_output_to_col_maj_cons(const __half2 *filter_output,
                                         __half *output, cudaStream_t stream,
                                         const float *deripple_gains = nullptr) {
   constexpr size_t NR_EFFECTIVE_FINE_CHANNELS =
-      NR_FINE_CHANNELS - 2 * NR_EDGE_TRIM;
+      NR_FINE_CHANNELS - 2 * NR_EDGE_TRIM - NR_LOWER_EXTRA_TRIM;
   constexpr size_t NR_FPGA_SOURCES = NR_RECEIVERS / NR_RECEIVERS_PER_PACKET;
   constexpr size_t COMPLEX = 2;
   constexpr size_t total = NR_FPGA_CHANNELS * NR_EFFECTIVE_FINE_CHANNELS *
@@ -623,7 +624,7 @@ void channelizer_output_to_col_maj_cons(const __half2 *filter_output,
   channelizer_output_to_col_maj_cons_kernel<
       NR_FPGA_CHANNELS, NR_FINE_CHANNELS, NR_EDGE_TRIM, NR_POLARIZATIONS,
       NR_RECEIVERS, NR_RECEIVERS_PER_PACKET, NR_SAMPLES_PER_FINE_CHANNEL,
-      NR_TIMES_PER_OUTPUT_BLOCK>
+      NR_TIMES_PER_OUTPUT_BLOCK, NR_LOWER_EXTRA_TRIM>
       <<<blocks, threads, 0, stream>>>(filter_output, output, deripple_gains);
 }
 

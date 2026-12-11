@@ -44,7 +44,9 @@ int run_beam(CommonArgs args, const std::string &calibration, bool protect_sun,
   constexpr int fft_downsample_factor = 64;
   constexpr int num_lambda_fine_channels = NR_OBSERVING_FINE_CHANNELS;
   constexpr int num_lambda_fine_channel_edge_trim =
-      NR_OBSERVING_FINE_CHANNEL_EDGE_TRIM;
+      num_lambda_fine_channels > 1 ? NR_OBSERVING_FINE_CHANNEL_EDGE_TRIM : 0;
+  constexpr int num_lambda_fine_channel_lower_extra_trim =
+      num_lambda_fine_channels > 1 ? 1 : 0;
   using Config = LambdaConfig<
       num_lambda_channels, nr_fpga_sources, nr_lambda_time_steps_per_packet,
       nr_lambda_receivers, nr_lambda_polarizations,
@@ -52,7 +54,12 @@ int run_beam(CommonArgs args, const std::string &calibration, bool protect_sun,
       nr_lambda_beams, nr_lambda_padded_receivers,
       nr_lambda_padded_receivers_per_block, nr_correlation_blocks_to_integrate,
       true, fft_downsample_factor, num_lambda_fine_channels,
-      num_lambda_fine_channel_edge_trim>;
+      num_lambda_fine_channel_edge_trim, nr_lambda_receivers,
+      num_lambda_fine_channel_lower_extra_trim>;
+  static_assert(Config::NR_FINE_CHANNELS == 1 ||
+                    Config::NR_EFFECTIVE_FINE_CHANNELS == 27,
+                "Channelized adaptive_beam must keep unique raw fine bins "
+                "3..29");
 
   // 2x beams (unfiltered and filtered); used only when NR_FINE_CHANNELS == 1.
   using FFTOutputType =
@@ -142,7 +149,8 @@ int run_beam(CommonArgs args, const std::string &calibration, bool protect_sun,
   beam_file.createAttribute<std::string>("beam_order", "unfiltered,filtered");
   beam_file.createAttribute<int>("fine_fft_channels", Config::NR_FINE_CHANNELS);
   beam_file.createAttribute<int>("first_raw_fine_bin",
-                                 Config::NR_FINE_CHANNEL_EDGE_TRIM);
+                                 Config::NR_FINE_CHANNEL_EDGE_TRIM +
+                                     Config::NR_FINE_CHANNEL_LOWER_EXTRA_TRIM);
   beam_file.createAttribute<int>("fine_channels_per_coarse",
                                  Config::NR_EFFECTIVE_FINE_CHANNELS);
   // Match production's scaling before the PFB narrows its output to fp16.

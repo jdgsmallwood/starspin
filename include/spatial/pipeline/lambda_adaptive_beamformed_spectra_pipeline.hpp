@@ -14,9 +14,6 @@ class AdaptiveBeamPipeline : public GPUPipeline {
                 "NR_PACKETS_FOR_CORRELATION * NR_TIME_STEPS_PER_PACKET must "
                 "divide evenly "
                 "by NR_FINE_CHANNELS");
-  static_assert(
-      T::NR_FINE_CHANNEL_LOWER_EXTRA_TRIM == 0,
-      "Adaptive pipelines support symmetric fine-channel trimming only");
 
 private:
   static constexpr bool ESTIMATES_FILTER = Mode != BeamformingMode::WeightsOnly;
@@ -771,7 +768,8 @@ public:
               T::NR_FPGA_CHANNELS, T::NR_FINE_CHANNELS,
               T::NR_FINE_CHANNEL_EDGE_TRIM, T::NR_POLARIZATIONS,
               T::NR_RECEIVERS, NR_CORRELATOR_RECEIVERS,
-              NR_BLOCKS_FOR_CORRELATION, NR_TIMES_PER_BLOCK>(
+              NR_BLOCKS_FOR_CORRELATION, NR_TIMES_PER_BLOCK,
+              T::NR_FINE_CHANNEL_LOWER_EXTRA_TRIM>(
               (const __half2 *)b.channelizer_output.get(),
               (__half *)b.correlator_input.get(), b.stream,
               channelizer_->deripple_gains());
@@ -780,7 +778,8 @@ public:
               T::NR_FPGA_CHANNELS, T::NR_FINE_CHANNELS,
               T::NR_FINE_CHANNEL_EDGE_TRIM, T::NR_POLARIZATIONS,
               T::NR_RECEIVERS, T::NR_RECEIVERS_PER_PACKET,
-              NR_TIME_STEPS_PER_FINE_CHANNEL, 8>(
+              NR_TIME_STEPS_PER_FINE_CHANNEL, 8,
+              T::NR_FINE_CHANNEL_LOWER_EXTRA_TRIM>(
               (const __half2 *)b.channelizer_output.get(),
               (__half *)b.samples_consolidated_col_maj.get(), b.stream,
               channelizer_->deripple_gains());

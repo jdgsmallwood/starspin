@@ -61,7 +61,7 @@ def test_replay_writes_paired_complex_voltages(tmp_path, mode, protection, calib
                     }
                     for pol in ("XX", "YY")
                 }
-                for c in range(110, 334)
+                for c in range(110, 326)
             },
         }
         (tmp_path / "gains.json").write_text(json.dumps(gains))
@@ -116,14 +116,18 @@ def test_replay_writes_paired_complex_voltages(tmp_path, mode, protection, calib
         assert output.attrs["calibration_mode"] == calibration
         if calibration == "gains":
             exclusions = json.loads(output.attrs["calibration_exclusions_json"])
-            assert len(exclusions) == (28 if mode == "coarse" else 1)
+            assert len(exclusions) == (27 if mode == "coarse" else 1)
             assert all(
                 e["receiver"] == 1 and e["polarization"] == "XX" for e in exclusions
             )
         assert output.attrs["sun_protection"] == protection
+        assert output.attrs["fine_fft_channels"] == 32
+        assert output.attrs["first_raw_fine_bin"] == 3
+        assert output.attrs["fine_channels_per_coarse"] == 27
         # The writer stores IEEE half-precision bit patterns as uint16.
         beam = output["beam_data"][:2].view(np.float16)
         assert beam.shape[0] > 0, result.stdout + result.stderr
+        assert beam.shape[1] == 8 * 27
         assert np.isfinite(beam).all()
         assert np.any(beam != 0)
         if mode == "weights-only":

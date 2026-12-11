@@ -155,7 +155,7 @@ includes the OS page cache, not an fsync guarantee. Replay loss and discarded
 packets are reported; these results are not live network capacity measurements.
 
 The `bench_adaptive_beam_4_40` target exercises 40 receivers, 40 coarse channels
-and 1,120 retained fine channels, using one GPU buffer to fit within 8 GiB of
+and 1,080 retained fine channels, using one GPU buffer to fit within 8 GiB of
 VRAM. Fine-channel operation omits post-beam FFT buffer allocation.
 Weights-only operation omits eigensolver workspace; protected operation releases
 the full-space workspace before allocating its reduced-space workspace.

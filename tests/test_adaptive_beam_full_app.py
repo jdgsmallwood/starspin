@@ -106,8 +106,11 @@ def test_full_array_replay_fits_and_writes_finite_voltages(
         assert output.attrs["gpu_buffers"] == buffers
         if os.environ.get("SPATIAL_REQUIRE_CUDA_GRAPH") is not None:
             assert output.attrs["captured_cuda_graphs"] == buffers
+        assert output.attrs["fine_fft_channels"] == 32
+        assert output.attrs["first_raw_fine_bin"] == 3
+        assert output.attrs["fine_channels_per_coarse"] == 27
         beam = output["beam_data"][:1].view(np.float16)
-        assert beam.shape == (1, 1120, 2, 2, 512, 2)
+        assert beam.shape == (1, 1080, 2, 2, 512, 2)
         assert np.isfinite(beam).all()
         assert np.any(beam != 0)
         assert output.attrs["successful_input_payload_bytes"] > 0

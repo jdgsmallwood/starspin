@@ -16,7 +16,7 @@
 #include <vector>
 
 #ifndef NR_OBSERVING_FINE_CHANNEL_LOWER_EXTRA_TRIM
-#define NR_OBSERVING_FINE_CHANNEL_LOWER_EXTRA_TRIM 0
+#define NR_OBSERVING_FINE_CHANNEL_LOWER_EXTRA_TRIM 1
 #endif
 using Config = LambdaConfig<NR_OBSERVING_CHANNELS, 4, 64, 40, 2, 10, 256, 1, 40,
                             32, 56, true, 256, 32, 2, 40,

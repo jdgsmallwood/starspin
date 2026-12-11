@@ -590,3 +590,76 @@ TEST_F(FineChannelizedAdaptiveTest,
   EXPECT_NE(stats.find("ch=0 pol=0"), std::string::npos);
   EXPECT_EQ(stats.find("ch=1 pol=0"), std::string::npos);
 }
+
+TEST_F(FineChannelizedAdaptiveTest,
+       ExtraLowerTrimDropsLowerBoundaryBinAcrossModes) {
+  using UniqueConfig =
+      LambdaConfig<1, 1, 128, 4, 2, 4, 1, 1, 32, 32, 1, false, 128, 8, 1, 4, 1>;
+  static_assert(UniqueConfig::NR_EFFECTIVE_FINE_CHANNELS ==
+                Config::NR_EFFECTIVE_FINE_CHANNELS - 1);
+
+  auto sample = [](size_t, size_t, int packet, int time, int receiver,
+                   int pol) {
+    const int n = packet * 128 + time;
+    const double re =
+        6.0 * std::cos(2.0 * M_PI * (n + receiver) / 8.0) + (receiver - 1.5);
+    const double im =
+        6.0 * std::sin(2.0 * M_PI * (n + pol) / 8.0) - (pol ? 1.0 : -1.0);
+    return std::complex<int8_t>(static_cast<int8_t>(std::lround(re)),
+                                static_cast<int8_t>(std::lround(im)));
+  };
+
+  auto check_mode = [&](auto mode_tag) {
+    constexpr auto mode = decltype(mode_tag)::value;
+    auto run_for = [&](auto config_tag) {
+      using Cfg = typename decltype(config_tag)::type;
+      auto output = std::make_shared<AdaptiveFineChannelTestOutput<Cfg>>();
+      auto weights = test_support::make_unity_beam_weights<Cfg>();
+      BeamSteering<Cfg> steering({}, {}, {}, FrequencyPlan{}, 0,
+                                 ArrayLocation{}, 1, 1);
+      constexpr size_t decomp_ch = mode == BeamformingMode::Coarse
+                                       ? Cfg::NR_FPGA_CHANNELS
+                                       : Cfg::NR_CHANNELS;
+      std::unordered_map<int, int> ranks;
+      for (size_t c = 0; c < decomp_ch; ++c)
+        ranks[c] = mode == BeamformingMode::WeightsOnly ? 0 : 1;
+      AdaptiveBeamPipeline<Cfg, mode> pipeline(1, &weights, ranks, 0,
+                                               std::move(steering));
+      test_support::SyntheticPipelineRun<Cfg> driver(pipeline, output);
+      driver.run(sample, constant_scale);
+      EXPECT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+      EXPECT_EQ(pipeline.eigensolver_failures(), 0u);
+      return output;
+    };
+
+    auto sym = run_for(std::enable_if<true, Config>{});
+    auto unique = run_for(std::enable_if<true, UniqueConfig>{});
+    bool any_nonzero = false;
+    for (size_t c = 0; c < UniqueConfig::NR_CHANNELS; ++c)
+      for (size_t p = 0; p < 2; ++p)
+        for (size_t b = 0; b < 2; ++b)
+          for (size_t t = 0; t < UniqueConfig::NR_TIME_STEPS_PER_FINE_CHANNEL;
+               ++t) {
+            const auto expected = (*sym->beam_data)[c + 1][p][b][t];
+            const auto actual = (*unique->beam_data)[c][p][b][t];
+            const float exp_re = __half2float(expected.real());
+            const float exp_im = __half2float(expected.imag());
+            const float act_re = __half2float(actual.real());
+            const float act_im = __half2float(actual.imag());
+            ASSERT_TRUE(std::isfinite(act_re) && std::isfinite(act_im));
+            if (act_re != 0.0f || act_im != 0.0f)
+              any_nonzero = true;
+            EXPECT_NEAR(act_re, exp_re, 0.02f + 1e-3f * std::abs(exp_re))
+                << "c=" << c << " p=" << p << " b=" << b << " t=" << t;
+            EXPECT_NEAR(act_im, exp_im, 0.02f + 1e-3f * std::abs(exp_im))
+                << "c=" << c << " p=" << p << " b=" << b << " t=" << t;
+          }
+    EXPECT_TRUE(any_nonzero);
+  };
+
+  check_mode(
+      std::integral_constant<BeamformingMode, BeamformingMode::WeightsOnly>{});
+  check_mode(
+      std::integral_constant<BeamformingMode, BeamformingMode::Coarse>{});
+  check_mode(std::integral_constant<BeamformingMode, BeamformingMode::Fine>{});
+}
