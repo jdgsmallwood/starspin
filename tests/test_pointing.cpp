@@ -1,9 +1,7 @@
-// Tests for the pure, GPU-free coordinate-transform helpers in
-// spatial/pointing.hpp. Built as its own plain-C++ executable (PointingTests
-// in tests/CMakeLists.txt) rather than folded into the nvcc-compiled
-// PipelineTests, since topocentric_direction()'s casacore-calling
-// implementation must be compiled by the system C++ compiler -- see the
-// comment blocks in pointing.hpp and src/CMakeLists.txt.
+// Tests for the GPU-free coordinate-transform helpers in spatial/pointing.hpp.
+// Built as a plain-C++ executable (PointingTests) because
+// topocentric_direction() calls casacore and is compiled with the host C++
+// compiler.
 
 #include "spatial/pointing.hpp"
 
@@ -27,6 +25,21 @@ TEST(PointingTest, ZenithDirectionIsStraightUp) {
   EXPECT_DOUBLE_EQ(dc.n, 1.0);
 }
 
+TEST(PointingTest, SolarDirectionMatchesIndependentAstropyReference) {
+  std::tm utc{};
+  utc.tm_year = 2026 - 1900;
+  utc.tm_mon = 9;
+  utc.tm_mday = 29;
+  utc.tm_hour = 2;
+  const auto time = std::chrono::system_clock::from_time_t(timegm(&utc));
+  const auto direction = solar_direction(time, -30.31, 149.55, 240);
+  // Astropy get_sun -> vacuum AltAz; tolerance allows Earth-orientation table
+  // age.
+  EXPECT_NEAR(direction.l, -0.0613283348, 1e-4);
+  EXPECT_NEAR(direction.m, 0.2897618432, 1e-4);
+  EXPECT_NEAR(direction.n, 0.9551318807, 1e-4);
+}
+
 TEST(PointingTest, ChannelToFrequencyHzIsLinearInChannelIndex) {
   FrequencyPlan plan{/*base_frequency_hz=*/1.0e9,
                      /*channel_bandwidth_hz=*/1.0e5};
@@ -35,14 +48,36 @@ TEST(PointingTest, ChannelToFrequencyHzIsLinearInChannelIndex) {
   EXPECT_DOUBLE_EQ(channel_to_frequency_hz(-3, plan), 1.0e9 - 3 * 1.0e5);
 }
 
+TEST(PointingTest, FixedRaDecTracksInGeodeticEnuAtTwoEpochs) {
+  std::tm utc{};
+  utc.tm_year = 2026 - 1900;
+  utc.tm_mon = 9;
+  utc.tm_mday = 29;
+  utc.tm_hour = 2;
+  const auto start = std::chrono::system_clock::from_time_t(timegm(&utc));
+  // Astropy 6.1.7: FK5(equinox=J2000) -> vacuum AltAz at this WGS84 site.
+  // Allow table-age differences, but not geocentric/geodetic up confusion.
+  const DirectionCosines expected[] = {
+      {-0.6786956092, 0.0052087770, -0.7344012110},
+      {-0.4915918694, -0.0727635012, -0.8677804485}};
+  for (int hour = 0; hour < 2; ++hour) {
+    const auto actual = topocentric_direction(
+        83.633, 22.014, start + std::chrono::hours(hour), -30.31, 149.55, 240);
+    EXPECT_NEAR(actual.l, expected[hour].l, 1e-4);
+    EXPECT_NEAR(actual.m, expected[hour].m, 1e-4);
+    EXPECT_NEAR(actual.n, expected[hour].n, 1e-4);
+  }
+}
+
 TEST(PointingTest, ProcessingFrequencyWithoutFineChannelsMatchesCoarseGrid) {
   FrequencyPlan plan{/*base_frequency_hz=*/15.234375e6,
                      /*channel_bandwidth_hz=*/781250.0};
   for (size_t chan = 0; chan < 40; ++chan) {
-    EXPECT_DOUBLE_EQ(processing_channel_to_frequency_hz(
-                         chan, 176, plan, /*nr_fine_channels=*/1,
-                         /*fine_channel_edge_trim=*/0),
-                     channel_to_frequency_hz(176 + static_cast<int>(chan), plan));
+    EXPECT_DOUBLE_EQ(
+        processing_channel_to_frequency_hz(chan, 176, plan,
+                                           /*nr_fine_channels=*/1,
+                                           /*fine_channel_edge_trim=*/0),
+        channel_to_frequency_hz(176 + static_cast<int>(chan), plan));
   }
 }
 
@@ -55,29 +90,28 @@ TEST(PointingTest, FineProcessingGridUses32Over27OversamplingConvention) {
   constexpr size_t kept = fine - 2 * trim;
   const double coarse_center = channel_to_frequency_hz(min_coarse, plan);
 
-  EXPECT_DOUBLE_EQ(processing_channel_to_frequency_hz(
-                       0, min_coarse, plan, fine, trim),
-                   coarse_center - 14.0 * plan.channel_bandwidth_hz / 27.0);
-  EXPECT_DOUBLE_EQ(processing_channel_to_frequency_hz(
-                       kept - 1, min_coarse, plan, fine, trim),
+  EXPECT_DOUBLE_EQ(
+      processing_channel_to_frequency_hz(0, min_coarse, plan, fine, trim),
+      coarse_center - 14.0 * plan.channel_bandwidth_hz / 27.0);
+  EXPECT_DOUBLE_EQ(processing_channel_to_frequency_hz(kept - 1, min_coarse,
+                                                      plan, fine, trim),
                    coarse_center + 13.0 * plan.channel_bandwidth_hz / 27.0);
   // The GPU tone test puts a +8 fine-bin tone at original bin 24, which is
   // processing bin 22 after the 2+2 internal trim.
-  EXPECT_DOUBLE_EQ(processing_channel_to_frequency_hz(
-                       22, min_coarse, plan, fine, trim),
-                   coarse_center + 8.0 * plan.channel_bandwidth_hz / 27.0);
-  EXPECT_NEAR(processing_channel_to_frequency_hz(
-                  1, min_coarse, plan, fine, trim) -
-                  processing_channel_to_frequency_hz(
-                      0, min_coarse, plan, fine, trim),
-              plan.channel_bandwidth_hz / 27.0, 1e-6);
+  EXPECT_DOUBLE_EQ(
+      processing_channel_to_frequency_hz(22, min_coarse, plan, fine, trim),
+      coarse_center + 8.0 * plan.channel_bandwidth_hz / 27.0);
+  EXPECT_NEAR(
+      processing_channel_to_frequency_hz(1, min_coarse, plan, fine, trim) -
+          processing_channel_to_frequency_hz(0, min_coarse, plan, fine, trim),
+      plan.channel_bandwidth_hz / 27.0, 1e-6);
 
   // The last retained bin of coarse N and the first retained bin of N+1 are
   // the same physical boundary frequency.
-  EXPECT_DOUBLE_EQ(processing_channel_to_frequency_hz(
-                       kept - 1, min_coarse, plan, fine, trim),
-                   processing_channel_to_frequency_hz(
-                       kept, min_coarse, plan, fine, trim));
+  EXPECT_DOUBLE_EQ(
+      processing_channel_to_frequency_hz(kept - 1, min_coarse, plan, fine,
+                                         trim),
+      processing_channel_to_frequency_hz(kept, min_coarse, plan, fine, trim));
 }
 
 TEST(PointingTest, ExtraLowerTrimKeepsUniqueFineFrequencies) {
@@ -86,20 +120,20 @@ TEST(PointingTest, ExtraLowerTrimKeepsUniqueFineFrequencies) {
   constexpr size_t retained = 27;
   const double first_coarse = channel_to_frequency_hz(64, plan);
   const double next_coarse = channel_to_frequency_hz(65, plan);
-  EXPECT_DOUBLE_EQ(processing_channel_to_frequency_hz(
-                       0, 64, plan, 32, 2, 27.0, 1),
-                   first_coarse - 13.0 * plan.channel_bandwidth_hz / 27.0);
-  EXPECT_DOUBLE_EQ(processing_channel_to_frequency_hz(
-                       retained - 1, 64, plan, 32, 2, 27.0, 1),
+  EXPECT_DOUBLE_EQ(
+      processing_channel_to_frequency_hz(0, 64, plan, 32, 2, 27.0, 1),
+      first_coarse - 13.0 * plan.channel_bandwidth_hz / 27.0);
+  EXPECT_DOUBLE_EQ(processing_channel_to_frequency_hz(retained - 1, 64, plan,
+                                                      32, 2, 27.0, 1),
                    first_coarse + 13.0 * plan.channel_bandwidth_hz / 27.0);
-  EXPECT_DOUBLE_EQ(processing_channel_to_frequency_hz(
-                       retained, 64, plan, 32, 2, 27.0, 1),
-                   next_coarse - 13.0 * plan.channel_bandwidth_hz / 27.0);
-  EXPECT_NEAR(processing_channel_to_frequency_hz(
-                  retained, 64, plan, 32, 2, 27.0, 1) -
-                  processing_channel_to_frequency_hz(
-                      retained - 1, 64, plan, 32, 2, 27.0, 1),
-              plan.channel_bandwidth_hz / 27.0, 1e-6);
+  EXPECT_DOUBLE_EQ(
+      processing_channel_to_frequency_hz(retained, 64, plan, 32, 2, 27.0, 1),
+      next_coarse - 13.0 * plan.channel_bandwidth_hz / 27.0);
+  EXPECT_NEAR(
+      processing_channel_to_frequency_hz(retained, 64, plan, 32, 2, 27.0, 1) -
+          processing_channel_to_frequency_hz(retained - 1, 64, plan, 32, 2,
+                                             27.0, 1),
+      plan.channel_bandwidth_hz / 27.0, 1e-6);
 }
 
 TEST(PointingTest, ToMjdUtcUnixEpochIs40587) {

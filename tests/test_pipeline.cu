@@ -26,13 +26,13 @@ struct FakeProcessorState : public ProcessorStateBase {
   void *get_next_write_pointer() override { return nullptr; };
   void *get_current_write_pointer() override { return nullptr; };
   void add_received_packet_metadata(const int length,
-                                    const sockaddr_in &client_addr) override {};
+                                    const sockaddr_in &client_addr) override{};
   int reserve_write_batch(int, void **, int *) override { return 0; }
   void commit_write_batch(int, const int *, const int *,
                           const sockaddr_in *) override {}
-  void set_pipeline(GPUPipeline *pipeline) override {};
-  void process_all_available_packets() override {};
-  void handle_buffer_completion(bool force_flush = false) override {};
+  void set_pipeline(GPUPipeline *pipeline) override{};
+  void process_all_available_packets() override{};
+  void handle_buffer_completion(bool force_flush = false) override{};
 };
 
 // A fake FinalPacketData for tests, minimal stub
@@ -66,7 +66,7 @@ template <typename T> struct DummyFinalPacketData : public FinalPacketData {
     return sizeof(typename T::ArrivalsOutputType);
   }
 
-  void zero_missing_packets() override {};
+  void zero_missing_packets() override{};
   int get_num_missing_packets() override { return -1; };
 };
 
@@ -276,12 +276,11 @@ TEST_F(CudaIsolatedTest, PolarizationBlankTest) {
               << ", p=" << p
               << " → actual=" << output->visibilities[0][i][q][j][p][0]
               << ", expected=" << expected_vis;
-          ;
         }
       }
     }
   }
-};
+}
 
 TEST_F(CudaIsolatedTest, PolarizationBlankTest2) {
   // Ensure that polarization is respected. Make the samples in one
@@ -387,12 +386,11 @@ TEST_F(CudaIsolatedTest, PolarizationBlankTest2) {
               << ", p=" << p
               << " → actual=" << output->visibilities[0][i][q][j][p][0]
               << ", expected=" << expected_vis;
-          ;
         }
       }
     }
   }
-};
+}
 
 TEST_F(CudaIsolatedTest, BeamBlankTest) {
   // Ensure that beam weights are respected. Make the weights in one
@@ -425,7 +423,7 @@ TEST_F(CudaIsolatedTest, BeamBlankTest) {
   for (auto i = 0; i < NR_CHANNELS; ++i) {
     for (auto j = 0; j < NR_RECEIVERS; ++j) {
       for (auto k = 0; k < NR_POLARIZATIONS; ++k) {
-        for (auto l = 0; l < NR_BEAMS; ++l) {
+        for (auto l = 0; l < Config::NR_BEAMS; ++l) {
           if (l == 0) {
             h_weights.weights[i][k][l][j] =
                 std::complex<__half>(__float2half(1.0f), 0);
@@ -459,7 +457,7 @@ TEST_F(CudaIsolatedTest, BeamBlankTest) {
 
   for (auto i = 0; i < NR_CHANNELS; ++i) {
     for (auto j = 0; j < NR_POLARIZATIONS; ++j) {
-      for (auto k = 0; k < NR_BEAMS; ++k) {
+      for (auto k = 0; k < Config::NR_BEAMS; ++k) {
         for (auto l = 0;
              l < NR_PACKETS_FOR_CORRELATION * NR_TIME_STEPS_PER_PACKET; ++l) {
           for (auto m = 0; m < 2; ++m) {
@@ -480,7 +478,7 @@ TEST_F(CudaIsolatedTest, BeamBlankTest) {
       }
     }
   }
-};
+}
 TEST_F(CudaIsolatedTest, ChannelWeightBlankTest) {
   // Ensure that channel weights are respected. Make the weights in one
   // channel zero and then check that means everything in that channel output
@@ -493,7 +491,7 @@ TEST_F(CudaIsolatedTest, ChannelWeightBlankTest) {
   FakeProcessorState state;
 
   DummyFinalPacketData<Config> packet_data;
-  for (auto i = 0; i < NR_CHANNELS; ++i) {
+  for (auto i = 0; i < Config::NR_CHANNELS; ++i) {
     for (auto j = -1; j < static_cast<int>(NR_PACKETS) + 1; ++j) {
       for (auto k = 0; k < NR_TIME_STEPS_PER_PACKET; ++k) {
         for (auto l = 0; l < NR_RECEIVERS; ++l) {
@@ -508,7 +506,7 @@ TEST_F(CudaIsolatedTest, ChannelWeightBlankTest) {
   }
 
   BeamWeightsT<Config> h_weights;
-  for (auto i = 0; i < NR_CHANNELS; ++i) {
+  for (auto i = 0; i < Config::NR_CHANNELS; ++i) {
     for (auto j = 0; j < NR_RECEIVERS; ++j) {
       for (auto k = 0; k < NR_POLARIZATIONS; ++k) {
         for (auto l = 0; l < NR_BEAMS; ++l) {
@@ -543,7 +541,7 @@ TEST_F(CudaIsolatedTest, ChannelWeightBlankTest) {
   pipeline.execute_pipeline(&packet_data);
   cudaDeviceSynchronize();
 
-  for (auto i = 0; i < NR_CHANNELS; ++i) {
+  for (auto i = 0; i < Config::NR_CHANNELS; ++i) {
     for (auto j = 0; j < NR_POLARIZATIONS; ++j) {
       for (auto k = 0; k < NR_BEAMS; ++k) {
         for (auto l = 0;
@@ -566,7 +564,7 @@ TEST_F(CudaIsolatedTest, ChannelWeightBlankTest) {
       }
     }
   }
-};
+}
 TEST_F(CudaIsolatedTest, ChannelSamplesBlankTest) {
   // Ensure that channel samples are respected. Make the samples in one
   // channel zero and then check that means everything in that channel output
@@ -579,7 +577,7 @@ TEST_F(CudaIsolatedTest, ChannelSamplesBlankTest) {
   FakeProcessorState state;
 
   DummyFinalPacketData<Config> packet_data;
-  for (auto i = 0; i < NR_CHANNELS; ++i) {
+  for (auto i = 0; i < Config::NR_CHANNELS; ++i) {
     for (auto j = -1; j < static_cast<int>(NR_PACKETS) + 1; ++j) {
       for (auto k = 0; k < NR_TIME_STEPS_PER_PACKET; ++k) {
         for (auto l = 0; l < NR_RECEIVERS; ++l) {
@@ -601,7 +599,7 @@ TEST_F(CudaIsolatedTest, ChannelSamplesBlankTest) {
   }
 
   BeamWeightsT<Config> h_weights;
-  for (auto i = 0; i < NR_CHANNELS; ++i) {
+  for (auto i = 0; i < Config::NR_CHANNELS; ++i) {
     for (auto j = 0; j < NR_RECEIVERS; ++j) {
       for (auto k = 0; k < NR_POLARIZATIONS; ++k) {
         for (auto l = 0; l < NR_BEAMS; ++l) {
@@ -632,7 +630,7 @@ TEST_F(CudaIsolatedTest, ChannelSamplesBlankTest) {
   pipeline.execute_pipeline(&packet_data);
   cudaDeviceSynchronize();
 
-  for (auto i = 0; i < NR_CHANNELS; ++i) {
+  for (auto i = 0; i < Config::NR_CHANNELS; ++i) {
     for (auto j = 0; j < NR_POLARIZATIONS; ++j) {
       for (auto k = 0; k < NR_BEAMS; ++k) {
         for (auto l = 0;
@@ -655,14 +653,14 @@ TEST_F(CudaIsolatedTest, ChannelSamplesBlankTest) {
       }
     }
   }
-};
+}
 
 TEST_F(CudaIsolatedTest, ScalesTest) {
   FakeProcessorState state;
 
   DummyFinalPacketData<Config> packet_data;
   for (auto i = 0; i < NR_CHANNELS; ++i) {
-    for (auto j = -1; j < static_cast<int>(NR_PACKETS); ++j) {
+    for (auto j = -1; j < static_cast<int>(NR_PACKETS) + 1; ++j) {
       for (auto k = 0; k < NR_TIME_STEPS_PER_PACKET; ++k) {
         for (auto l = 0; l < NR_RECEIVERS; ++l) {
           for (auto m = 0; m < NR_POLARIZATIONS; ++m) {
@@ -740,12 +738,11 @@ TEST_F(CudaIsolatedTest, ScalesTest) {
               << ", p=" << p
               << " → actual=" << output->visibilities[0][i][q][j][p][0]
               << ", expected=" << expected_vis;
-          ;
         }
       }
     }
   }
-};
+}
 TEST_F(CudaIsolatedTest, ScalesMultiplePacketsTest) {
   FakeProcessorState state;
 
@@ -839,12 +836,11 @@ TEST_F(CudaIsolatedTest, ScalesMultiplePacketsTest) {
               << ", p=" << p
               << " → actual=" << output->visibilities[0][i][q][j][p][0]
               << ", expected=" << expected_vis;
-          ;
         }
       }
     }
   }
-};
+}
 
 TEST_F(CudaIsolatedTest, ScalesPerReceiverTest) {
   FakeProcessorState state;
@@ -1004,57 +1000,64 @@ TEST_F(CudaIsolatedTest, EigenvalueBasic) {
   pipeline.dump_visibilities();
   cudaDeviceSynchronize();
 
+  // The 4x4 covariance matrix R has every entry equal to 64.0, so its
+  // eigenvalues are [0, 0, 0, 256] and the principal eigenvector is collinear
+  // with (1, 1, 1, 1) / 2. Verify eigenvalues, orthonormality (V^H V = I),
+  // the eigen-equation (R v_n = lambda_n v_n), and the principal direction
+  // without assuming a particular nullspace basis.
   for (auto i = 0; i < NR_CHANNELS; ++i) {
     for (auto j = 0; j < NR_POLARIZATIONS; ++j) {
       for (auto k = 0; k < NR_POLARIZATIONS; ++k) {
         for (auto n = 0; n < NR_RECEIVERS; ++n) {
-          float expected_val = 0.0f;
-          if (n == NR_RECEIVERS - 1) {
-            expected_val = 256.0f;
-          }
+          const float expected_val = (n == NR_RECEIVERS - 1) ? 256.0f : 0.0f;
           EXPECT_NEAR(output->eigenvalues[0][i][j][k][n], expected_val, 1e-4f);
 
+          std::complex<float> sum_v(0.0f, 0.0f);
           for (auto l = 0; l < NR_RECEIVERS; ++l) {
-            // The eigenvector is extracted by keeping n constant and moving
-            // along l.
-            float expected_vec = 0.0f;
-            if (n == NR_RECEIVERS - 1) {
-              // principal eigenvector.
-              expected_vec = 0.5f;
-            } else if (n == 0 && (l == 1 || l == 0)) {
-              expected_vec = -0.0599f;
-            } else if (n == 1 && (l == 0 || l == 1)) {
-              expected_vec = -0.4964f;
-            } else if (n == 2 && (l == 0)) {
-              expected_vec = 0.7071f;
-            } else if (n == 2 && l == 1) {
-              expected_vec = -0.7071f;
-            } else if (n == 0 && l == 2) {
-              expected_vec = -0.6421f;
-            } else if (n == 0 && l == 3) {
-              expected_vec = 0.7619f;
-            } else if (n == 1 && l == 2) {
-              expected_vec = 0.5811f;
-            } else if (n == 1 && l == 3) {
-              expected_vec = 0.4116f;
+            sum_v += output->eigenvectors[0][i][j][k][n][l];
+          }
+          const std::complex<float> rv_entry = 64.0f * sum_v;
+          for (auto r = 0; r < NR_RECEIVERS; ++r) {
+            const std::complex<float> lam_v =
+                expected_val * output->eigenvectors[0][i][j][k][n][r];
+            EXPECT_NEAR(rv_entry.real(), lam_v.real(), 1e-2f)
+                << "i=" << i << ", j=" << j << ", k=" << k << ", n=" << n
+                << ", r=" << r;
+            EXPECT_NEAR(rv_entry.imag(), lam_v.imag(), 1e-2f)
+                << "i=" << i << ", j=" << j << ", k=" << k << ", n=" << n
+                << ", r=" << r;
+          }
+
+          for (auto n2 = 0; n2 < NR_RECEIVERS; ++n2) {
+            std::complex<float> inner(0.0f, 0.0f);
+            for (auto l = 0; l < NR_RECEIVERS; ++l) {
+              inner += std::conj(output->eigenvectors[0][i][j][k][n][l]) *
+                       output->eigenvectors[0][i][j][k][n2][l];
             }
-            EXPECT_NEAR(output->eigenvectors[0][i][j][k][n][l].real(),
-                        expected_vec, 1e-4f)
-                << "i: " << i << ", j: " << j << ", k:" << k << ", l: " << l
-                << ", n:" << n;
-            EXPECT_NEAR(output->eigenvectors[0][i][j][k][n][l].imag(), 0.0f,
-                        1e-4f);
+            EXPECT_NEAR(inner.real(), (n == n2) ? 1.0f : 0.0f, 1e-4f)
+                << "i=" << i << ", j=" << j << ", k=" << k << ", n=" << n
+                << ", n2=" << n2;
+            EXPECT_NEAR(inner.imag(), 0.0f, 1e-4f)
+                << "i=" << i << ", j=" << j << ", k=" << k << ", n=" << n
+                << ", n2=" << n2;
           }
         }
+
+        std::complex<float> principal_overlap(0.0f, 0.0f);
+        for (auto l = 0; l < NR_RECEIVERS; ++l) {
+          principal_overlap +=
+              std::conj(output->eigenvectors[0][i][j][k][NR_RECEIVERS - 1][l]) *
+              0.5f;
+        }
+        EXPECT_NEAR(std::abs(principal_overlap), 1.0f, 1e-4f)
+            << "i=" << i << ", j=" << j << ", k=" << k;
       }
     }
   }
-};
+}
 
 TEST_F(CudaIsolatedTest, DelayBeamTest) {
-  // Ensure that beam weights are respected. Make the weights in one
-  // beam zero and then check that means everything in that beam
-  // is zero too.
+  // Verify that per-FPGA subpacket delays align samples across FPGAs.
   using Config = MultiFPGAConfig;
   FakeProcessorState state;
 
@@ -1155,9 +1158,8 @@ TEST_F(CudaIsolatedTest, DelayBeamTest) {
 };
 
 TEST_F(CudaIsolatedTest, GainsTest) {
-  // Ensure that beam weights are respected. Make the weights in one
-  // beam zero and then check that means everything in that beam
-  // is zero too.
+  // Verify that per-receiver complex antenna gains are applied before
+  // beamforming.
   using Config = MultiFPGAConfig;
   FakeProcessorState state;
 
@@ -1206,8 +1208,8 @@ TEST_F(CudaIsolatedTest, GainsTest) {
   // AntennaGains is [channel][polarization][receiver].
   for (auto pol = 0; pol < Config::NR_POLARIZATIONS; ++pol) {
     for (auto receiver = 0; receiver < Config::NR_RECEIVERS; ++receiver) {
-      const auto value = static_cast<float>(
-          receiver * Config::NR_POLARIZATIONS + pol);
+      const auto value =
+          static_cast<float>(receiver * Config::NR_POLARIZATIONS + pol);
       gains[pol * Config::NR_RECEIVERS + receiver] = {value, value};
     }
   }
@@ -1256,9 +1258,8 @@ TEST_F(CudaIsolatedTest, GainsTest) {
 };
 
 TEST_F(CudaIsolatedTest, GainsOnlyOneFPGAPresentTest) {
-  // Ensure that beam weights are respected. Make the weights in one
-  // beam zero and then check that means everything in that beam
-  // is zero too.
+  // Verify per-receiver antenna gains when only one FPGA provides non-zero
+  // samples.
   using Config = MultiFPGAConfig;
   FakeProcessorState state;
 
@@ -1310,8 +1311,8 @@ TEST_F(CudaIsolatedTest, GainsOnlyOneFPGAPresentTest) {
   // AntennaGains is [channel][polarization][receiver].
   for (auto pol = 0; pol < Config::NR_POLARIZATIONS; ++pol) {
     for (auto receiver = 0; receiver < Config::NR_RECEIVERS; ++receiver) {
-      const auto value = static_cast<float>(
-          receiver * Config::NR_POLARIZATIONS + pol);
+      const auto value =
+          static_cast<float>(receiver * Config::NR_POLARIZATIONS + pol);
       gains[pol * Config::NR_RECEIVERS + receiver] = {value, value};
     }
   }
@@ -1434,9 +1435,9 @@ TEST_F(CudaIsolatedTest, ComputeSteeringWeightsMatchesGeometricPhaseFormula) {
 };
 
 TEST_F(CudaIsolatedTest, BeamCalibrationIsAppliedIndependentlyPerFineChannel) {
-  using FineConfig = LambdaConfig<
-      1, 1, 64, 4, 2, 4, 1, 1, 32, 32, 1, false, 4,
-      /*NR_FINE_CHANNELS=*/8, /*NR_FINE_CHANNEL_EDGE_TRIM=*/1>;
+  using FineConfig =
+      LambdaConfig<1, 1, 64, 4, 2, 4, 1, 1, 32, 32, 1, false, 4,
+                   /*NR_FINE_CHANNELS=*/8, /*NR_FINE_CHANNEL_EDGE_TRIM=*/1>;
   static_assert(FineConfig::NR_CHANNELS == 6);
 
   typename FineConfig::FineAntennaGains corrections{};
@@ -1572,6 +1573,40 @@ TEST_F(CudaIsolatedTest, BeamSteeringInactiveWithoutTargetsIsNoOp) {
 
   CUDA_CHECK(cudaStreamDestroy(stream));
 };
+
+TEST_F(CudaIsolatedTest,
+       FixedRaDecTrackingUpdatesDeviceWeightsWithObservationTime) {
+  const std::unordered_map<int, ENUPosition> positions{
+      {0, {0, 0, 0}}, {1, {25, -10, 1.5}}, {2, {0, 0, 0}}, {3, {0, 0, 0}}};
+  const std::unordered_map<int, int> mapping{{0, 0}, {1, 1}, {2, 2}, {3, 3}};
+  BeamSteering<Config> steering({{"radec", 83.633, 22.014}}, positions, mapping,
+                                {100e6, 781250}, 0, {-30.31, 149.55, 240}, 60.0,
+                                1, nullptr, "2026-10-29T02:00:00Z");
+  auto weights = make_device_ptr<BeamWeightsT<Config>>();
+  cudaStream_t stream;
+  CUDA_CHECK(cudaStreamCreate(&stream));
+  steering.register_buffer(weights.get(), stream);
+
+  // Independent Astropy FK5(J2000) -> vacuum AltAz, then
+  // exp(-i*2*pi*f*r.s/c)/4.
+  const std::complex<float> expected[] = {{0.24027332f, 0.06905602f},
+                                          {-0.06355993f, 0.24178531f}};
+  for (int hour = 0; hour < 2; ++hour) {
+    const uint64_t sequence = 1000 + uint64_t(hour) * 3333333333ULL;
+    ASSERT_TRUE(steering.maybe_refresh_for_block(sequence));
+    CUDA_CHECK(cudaStreamSynchronize(stream));
+    BeamWeightsT<Config> actual{};
+    CUDA_CHECK(
+        cudaMemcpy(&actual, weights.get(), sizeof(actual), cudaMemcpyDefault));
+    for (size_t pol = 0; pol < Config::NR_POLARIZATIONS; ++pol) {
+      const auto weight = actual.weights[0][pol][0][1];
+      EXPECT_NEAR(__half2float(weight.real()), expected[hour].real(), 0.002);
+      EXPECT_NEAR(__half2float(weight.imag()), expected[hour].imag(), 0.002);
+    }
+    EXPECT_FALSE(steering.maybe_refresh_for_block(sequence + 925926));
+  }
+  CUDA_CHECK(cudaStreamDestroy(stream));
+}
 
 TEST_F(CudaIsolatedTest, BeamSteeringRefreshesAllBuffersInOneCall) {
   // BeamSteering starts "always overdue", so the first maybe_refresh() call

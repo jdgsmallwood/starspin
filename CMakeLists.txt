@@ -1,14 +1,12 @@
 # FetchContent EXCLUDE_FROM_ALL requires CMake 3.28.
 cmake_minimum_required(VERSION 3.28...4.0)
 
-# Project name and a few useful settings. Other commands can pick up the results
 project(
   CUDASpatialFiltering
   VERSION 0.1
   DESCRIPTION "CUDA implementation of spatial filtering algorithms."
   LANGUAGES C CUDA CXX)
 
-# Only do these if this is the main project, and not if it is included through add_subdirectory
 execute_process(
   COMMAND git -c safe.directory=${CMAKE_SOURCE_DIR} rev-parse HEAD
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
@@ -40,7 +38,6 @@ if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
   # of installed binaries so they can find HDF5, CasaCore, etc. at runtime.
   set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
 
-  # Let's ensure -std=c++xx instead of -std=g++xx
   set(CMAKE_CXX_EXTENSIONS OFF)
   set(CMAKE_CXX_STANDARD 17)
   set(CMAKE_CUDA_STANDARD 17)
@@ -50,27 +47,19 @@ if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
     set(CMAKE_CUDA_ARCHITECTURES "native" CACHE STRING
         "CUDA architectures to compile for (e.g. 'native', '80', '89', '80;89')")
   endif()
-  # Let's nicely support folders in IDEs
   set_property(GLOBAL PROPERTY USE_FOLDERS ON)
   set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "-O3 -g -DNDEBUG -fno-omit-frame-pointer" CACHE STRING "Flags used by the C++ compiler during RelWithDebInfo builds." FORCE)
-  # Save user choice in another variable
   set(USER_BUILD_TESTING ${BUILD_TESTING})
   # Disable testing for dependencies forcibly
   set(BUILD_TESTING OFF CACHE BOOL "Disable tests for dependencies" FORCE)
   find_package(CUDAToolkit REQUIRED)
-  # Testing only available if this is the main app
-  # Note this needs to be done in the main CMakeLists
-  # since it calls enable_testing, which must be in the
-  # main CMakeLists.
+  # CTest must enable testing in the top-level directory.
   include(CTest)
   list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
   include(cmake/find_cutensor.cmake)
-  include(cmake/FindCFITSIO.cmake)
+  include(cmake/find_casacore.cmake)
 endif()
 message(STATUS "install prefix ${CMAKE_INSTALL_PREFIX}")
-message(STATUS "install include dir: ${CMAKE_INSTALL_INCLUDEDIR}$")
-# FetchContent added in CMake 3.11, downloads during the configure step
-# FetchContent_MakeAvailable was added in CMake 3.14; simpler usage
 include(FetchContent)
 # Build all FetchContent dependencies as static libs so installed binaries
 # don't depend on .so files from the build directory.
@@ -87,8 +76,6 @@ FetchContent_MakeAvailable(json)
 set(CMAKE_SKIP_INSTALL_RULES FALSE)
 add_subdirectory(src)
 set(CMAKE_SKIP_INSTALL_RULES TRUE)
-
-# The executable code is here
 
 message(STATUS "Including dependencies...")
 message(STATUS "cudawrappers...")
@@ -140,7 +127,6 @@ FetchContent_Declare(
   EXCLUDE_FROM_ALL
 )
 FetchContent_MakeAvailable(xtensor)
-message(STATUS "CMAKE_SOURCE: ${CMAKE_SOURCE_DIR}")
 
 FetchContent_Declare(
   tcc
@@ -161,16 +147,9 @@ FetchContent_MakeAvailable(ccglib)
 
 target_link_libraries(ccglib PRIVATE xtensor)
 
-# These three all avoid libpcap's own independent pkg_check_modules() probes for optional
-# Linux capture backends (dbus/bluetooth monitoring, netlink-genl "any"/802.15.4 support,
-# RDMA/libibverbs sniffing) pulling in conda's copies of dbus/libnl/libibverbs -- which are
-# ABI-incompatible with whatever *this* app links (e.g. conda's libnl-genl-3 pulled into
-# libpcap.so vs. system libnl-route-3 pulled in via IBVERBS_LIBRARY, causing undefined-symbol
-# link errors in every app that links both pcap and ibverbs). Set as CACHE entries (not plain
-# variables -- plain set() here does not reliably override libpcap's own option(...) reads,
-# just like the original DISABLE_RDMA comment below found) so libpcap's own
-# option(BUILD_WITH_LIBNL ... ON) / option(DISABLE_DBUS ... OFF) -- which only create a CACHE
-# entry if none already exists -- can't reintroduce their defaults.
+# Force-disable optional libpcap capture probes (D-Bus, libnl, RDMA) as cache
+# entries so libpcap's option() calls do not pull in conflicting system or
+# environment libraries during static linking.
 set(DISABLE_DBUS ON CACHE BOOL "Disable libpcap's D-Bus capture support" FORCE)
 set(BUILD_WITH_LIBNL OFF CACHE BOOL "Disable libpcap's libnl/nl80211 support" FORCE)
 set(DISABLE_RDMA ON CACHE BOOL "Disable libpcap's RDMA/libibverbs sniffing support" FORCE)
@@ -179,7 +158,11 @@ FetchContent_Declare(
   SOURCE_DIR ${PROJECT_SOURCE_DIR}/extern/libpcap
   EXCLUDE_FROM_ALL
 )
-FetchContent_MakeAvailable(pcap)
+block()
+  # An older libpcap policy lets option() override the static build setting.
+  set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
+  FetchContent_MakeAvailable(pcap)
+endblock()
 # With BUILD_SHARED_LIBS=OFF, libpcap only creates pcap_static, not pcap.
 # Alias it so our code can keep linking against the target named "pcap".
 if(NOT TARGET pcap)
@@ -196,28 +179,13 @@ target_include_directories(spdlog PRIVATE ${spdlog_SOURCE_DIR})
 
 find_package(ZLIB REQUIRED)
 find_package(HDF5 REQUIRED COMPONENTS C)
-find_package(CFITSIO REQUIRED)
-find_package(CasaCore REQUIRED)
 set(PSRDADA_ROOT $ENV{PSRHOME})
 find_library(PSRDADA_LIBRARY psrdada ${PSRDADA_ROOT}/lib)
 
-# --------------------------------------------
-# Optional: libibverbs (RDMA) for the ibverbs raw-packet capture backend.
-# Only enabled when both the library and headers are present, so builds on
-# machines without an RDMA stack are unaffected. When found, HAVE_IBVERBS is
-# defined globally (gating include/spatial/libibverbs.hpp) and IBVERBS_LIBRARY
-# is linked onto the app/test common targets below.
-#
-# Prefer the *system* libibverbs (/usr/lib/...) over conda's: conda's
-# libibverbs.so is linked against conda's own versioned libnl-3/libnl-route-3
-# (symbol-versioned, e.g. nl_send_simple@libnl_3), which is incompatible with
-# this container's system libnl-3 (built without symbol versioning) --
-# picking up conda's libibverbs alongside system libnl at link time produces
-# "undefined reference to nl_*@libnl_3" / missing-libnl-route-3 errors. Using
-# system libibverbs keeps the whole libibverbs+libnl-3+libnl-route-3 stack
-# self-consistent. Requires libibverbs-dev + libnl-route-3-dev installed
-# (see Dockerfile); falls back to an unrestricted search (which may find
-# conda's copy) if the system package isn't present.
+# Optional libibverbs (RDMA) raw-packet capture backend. When both headers and
+# library are present, HAVE_IBVERBS is defined globally. Prefer system
+# libibverbs first to avoid libnl symbol-version conflicts in mixed
+# environments, then fall back to the default search path.
 find_library(IBVERBS_LIBRARY ibverbs PATHS /usr/lib/x86_64-linux-gnu NO_DEFAULT_PATH)
 find_path(IBVERBS_INCLUDE_DIR infiniband/verbs.h PATHS /usr/include NO_DEFAULT_PATH)
 if(NOT IBVERBS_LIBRARY)
@@ -232,15 +200,6 @@ if(IBVERBS_LIBRARY AND IBVERBS_INCLUDE_DIR)
 else()
   message(STATUS "libibverbs not found -- ibverbs capture backend disabled (use --capture-backend kernel)")
 endif()
-
-message(STATUS "CASACORE_FOUND is ${CASACORE_FOUND}")
-message(STATUS "CASACORE_LIBRARIES are ${CASACORE_LIBRARIES}")
-
-message(STATUS "HDF5_FOUND is ${HDF5_FOUND}")
-message(STATUS "HDF5_ROOT is ${HDF5_ROOT}")
-message(STATUS "HDF5_INCLUDE_DIRS is ${HDF5_INCLUDE_DIRS}")
-message(STATUS "ZLIB_LIBRARIES: ${ZLIB_LIBRARIES}")
-message(STATUS "ZLIB_INCLUDE_DIRS: ${ZLIB_INCLUDE_DIRS}")
 
 # Use the installed hiredis library; a fetched build target cannot be imported
 # into redis-plus-plus's isolated CMake feature checks.
@@ -283,7 +242,7 @@ message(STATUS "Testing build is ${BUILD_TESTING}")
 
 set(NR_OBSERVING_BUFFERS "3" CACHE STRING "Number of buffers")
 set(NR_OBSERVING_FPGA_SOURCES "1" CACHE STRING "Number of FPGA sources")
-set(NR_OBSERVING_CHANNELS "8" CACHE STRING "Number of lambda channels")
+set(NR_OBSERVING_CHANNELS "8" CACHE STRING "Number of LAMBDA coarse channels")
 set(NR_OBSERVING_RECEIVERS_PER_PACKET "10" CACHE STRING "Number of receivers per packet")
 set(NR_OBSERVING_PADDED_RECEIVERS "32" CACHE STRING "Should be next multiple of 32 above total receivers (per packet receivers * nr_fpga_sources)")
 # Keep at 32 even when NR_OBSERVING_PADDED_RECEIVERS=64: going to 64/block collapses
@@ -294,7 +253,7 @@ set(NR_OBSERVING_FINE_CHANNELS "32" CACHE STRING "Fine channels per coarse/FPGA 
 set(NR_OBSERVING_FINE_CHANNEL_EDGE_TRIM "2" CACHE STRING "Fine channels dropped from each edge of every coarse channel's fine-channel breakdown before correlation, to discard the FPGA coarse channelizer's own 32/27-oversampling guard-band aliasing (ignored when NR_OBSERVING_FINE_CHANNELS=1).")
 set(NR_OBSERVING_CORRELATION_BLOCKS_TO_INTEGRATE "56" CACHE STRING "Number of visibility correlation blocks to integrate")
 set(NR_OBSERVING_PACKET_WORKER_THREADS "3" CACHE STRING "Number of CPU worker threads for packet processing")
-set(NR_OBSERVING_PACKET_BUFFERS "8" CACHE STRING "Number of host packet-assembly buffers used by Starspin")
+set(NR_OBSERVING_PACKET_BUFFERS "8" CACHE STRING "Number of host packet-assembly buffers used by starspin")
 
 add_compile_definitions(
     NR_OBSERVING_BUFFERS=${NR_OBSERVING_BUFFERS}
@@ -311,11 +270,8 @@ add_subdirectory(apps)
 
 # Silence warnings from external dependencies
 include_directories(SYSTEM ${CMAKE_SOURCE_DIR}/extern)
-# Testing only available if this is the main app
-# Emergency override MODERN_CMAKE_BUILD_TESTING provided as well
-if((CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME OR MODERN_CMAKE_BUILD_TESTING)
-   AND BUILD_TESTING)
-   enable_testing()
+if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME AND BUILD_TESTING)
+  enable_testing()
   add_subdirectory(tests)
   add_subdirectory(${PROJECT_SOURCE_DIR}/extern/googletest EXCLUDE_FROM_ALL)
 endif()

@@ -1,0 +1,376 @@
+"""Offline four-FPGA replay through the optional diagnostic binary."""
+
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import time
+
+import h5py
+import numpy as np
+import pytest
+
+from tools.generate_codif_fixture import fixture_bytes
+
+
+@pytest.fixture(scope="module")
+def recording(tmp_path_factory, request):
+    packet_format = request.param
+    tmp_path = tmp_path_factory.mktemp("voltage_" + packet_format)
+    binary = os.environ.get("STARSPIN_VOLTAGE_BINARY")
+    if not binary:
+        pytest.skip("set STARSPIN_VOLTAGE_BINARY to the eight-channel diagnostic")
+    binary = Path(binary).resolve(strict=True)
+    # Cross a CODIF period boundary and start a fractional sample away
+    # from the epoch grid. Exercise both the integer counter and the exact time.
+    first_frame, second, epoch = 390600, 1, 2
+    epoch_seconds = 366 * 86400  # 2001-01-01 relative to 2000-01-01
+    first_ns = (epoch_seconds + second) * 10**9 + first_frame * 64 * 1080
+    first_count = first_ns // 1080 if packet_format == "codif" else 987654336
+    fixture = fixture_bytes(frames=1, fpgas=4)
+    size = struct.unpack_from("<I", fixture, 24 + 8)[0]
+    templates = []
+    for index in range(32):
+        start = 24 + index * (16 + size) + 16
+        templates.append(bytearray(fixture[start : start + size]))
+    sample = np.arange(64)[:, None]
+    adc = np.arange(20)[None, :]
+
+    def iq(frame, ch, fpga):
+        real = (sample + adc + frame + 7 * ch + 11 * fpga) % 256 - 128
+        imag = (5 * sample - 3 * adc + 9 * frame + ch - fpga) % 256 - 128
+        if fpga == 0:
+            # One positive-frequency tone and one connected, silent input.
+            real[:, 0] = np.resize([120, 0, -120, 0], 64)
+            imag[:, 0] = np.resize([0, 120, 0, -120], 64)
+            real[:, 2] = imag[:, 2] = 0
+        return np.stack((real, imag), axis=-1).astype("i1")
+
+    with (tmp_path / "test.pcap").open("wb") as output:
+        output.write(fixture[:24])
+        for frame in range(520):
+            for i, packet in enumerate(templates):
+                ch, fpga = divmod(i, 4)
+                if (frame, ch, fpga) in ((67, 2, 1), (255, 5, 2)):
+                    continue
+                raw = iq(frame, ch, fpga).tobytes()
+                if packet_format == "codif":
+                    period, number = divmod(first_frame + frame, 390625)
+                    struct.pack_into("<II", packet, 42, number, second + period * 27)
+                    packet[50] = epoch
+                    # Independent high/low nibbles. Include exponents above
+                    # eight to exercise the CODIF decoder's upper limit.
+                    exponents = (np.arange(20) + frame + ch + fpga) % 11
+                    exponents[0] = 0
+                    packet[88:98] = (
+                        (exponents[::2] | (exponents[1::2] << 4)).astype("u1").tobytes()
+                    )
+                    payload = packet[:106] + raw
+                else:
+                    header = struct.pack(
+                        "<QIH8x",
+                        first_count + frame * 64 + (0, 128, -192, 64)[fpga],
+                        fpga,
+                        110 + ch,
+                    )
+                    gains = ((np.arange(20) + frame + ch + fpga) % 7) - 3
+                    gains[0] = 1
+                    gains[-1] = -32768 if frame % 2 else 32767
+                    scales = gains.astype("<i2").tobytes()
+                    payload = packet[:42] + header + scales + raw
+                    struct.pack_into("!H", payload, 16, len(payload) - 14)
+                    struct.pack_into("!H", payload, 38, len(payload) - 34)
+                output.write(struct.pack("<IIII", 0, 0, len(payload), len(payload)))
+                output.write(payload)
+
+    config = {"network_interfaces": {str(i): f"test{i}" for i in range(4)}}
+    for name, value in [
+        ("config", config),
+        ("gains", {}),
+        (
+            "delays",
+            dict(
+                enumerate([0, 133, -199, 63] if packet_format == "lambda" else [0] * 4)
+            ),
+        ),
+    ]:
+        (tmp_path / f"{name}.json").write_text(json.dumps(value))
+    args = [
+        str(binary),
+        "-p",
+        "test.pcap",
+        "-i",
+        "0,1,2,3",
+        "-f",
+        "110",
+        "-c",
+        "config.json",
+        "-y",
+        "delays.json",
+        "-g",
+        "gains.json",
+        "--packet-format",
+        packet_format,
+        "--obs-length",
+        "2",
+        "-v",
+        "out.h5",
+    ]
+    anchor = {"fpga_id": 0, "sample_count": first_count, "unix_ns": 1795730000000000000}
+    if packet_format == "lambda":
+        (tmp_path / "anchor.json").write_text(json.dumps(anchor))
+        args += ["--utc-anchor", "anchor.json"]
+    streams = np.arange(80)
+    if packet_format == "codif":
+        # Non-adjacent raw slots and both polarizations mixed across FPGAs.
+        streams = np.delete(streams, [1, 7, 22, 24, 43, 48, 66, 79])
+        entries = {str(i): {"streams": []} for i in range(4)}
+        for raw in range(80):
+            index = np.flatnonzero(streams == raw)
+            ant, pol = divmod(int(index[0]), 2) if len(index) else (-1, 0)
+            entries[str(raw // 20)]["streams"].append(
+                {"stream": raw % 20, "antenna_id": ant, "polarization": pol}
+            )
+        (tmp_path / "streams.json").write_text(json.dumps({"fpgas": entries}))
+        args += ["--stream-antenna-map", "streams.json"]
+    subprocess.run(args, cwd=tmp_path, check=True, timeout=120)
+    return tmp_path, args, packet_format, streams, first_count, first_ns, anchor
+
+
+@pytest.mark.parametrize("recording", ["codif", "lambda"], indirect=True)
+def test_voltage_recorder(recording):
+    tmp_path, _, packet_format, streams, first_count, first_ns, anchor = recording
+    with h5py.File(tmp_path / "out.h5") as f:
+        if packet_format == "lambda":
+            assert json.loads(f.attrs["utc_anchor_json"]) == anchor
+        offsets = [0, 128, -192, 64] if packet_format == "lambda" else [0] * 4
+        residual = [0, 5, -7, -1] if packet_format == "lambda" else [0] * 4
+        np.testing.assert_array_equal(f["packet_delay_samples"], offsets)
+        np.testing.assert_array_equal(f["residual_delay_samples"], residual)
+        assert f.attrs["finished"] == 1
+        assert f.attrs["writer_overflow"] == 0
+        assert f.attrs["blocks_written"] == 2
+        assert f.attrs["sample_interval_ns"] == 1080
+        np.testing.assert_array_equal(
+            f["first_sample"][:], [first_count, first_count + 256 * 64]
+        )
+        for b in range(2):
+            for ch in range(8):
+                arrived = f["arrived"][b, ch]
+                valid = np.ones_like(arrived)
+                if b == 0 and ch == 2:
+                    valid[67, 1] = 0
+                if b == 0 and ch == 5:
+                    valid[255, 2] = 0
+                np.testing.assert_array_equal(arrived, valid)
+                timing = f["packet_time"][b, ch]
+                for p in range(256):
+                    frame = b * 256 + p
+                    for fpga in range(4):
+                        if not valid[p, fpga]:
+                            assert np.all(timing[p, fpga] == np.iinfo("u8").max)
+                            continue
+                        assert (
+                            timing[p, fpga, 0]
+                            == first_count + frame * 64 + offsets[fpga]
+                        )
+                        ns = (
+                            first_ns + frame * 64 * 1080
+                            if packet_format == "codif"
+                            else np.iinfo("u8").max
+                        )
+                        assert int(timing[p, fpga, 1]) == ns
+
+        np.testing.assert_array_equal(f["raw_stream_index"], streams)
+        np.testing.assert_array_equal(f["raw_fine_bin"], np.arange(3, 30))
+        centres = 781250 * np.arange(110, 118)[:, None]
+        np.testing.assert_allclose(
+            f["frequency_hz"],
+            (centres + np.arange(-13, 14) * (781250 / 27)).ravel(),
+            rtol=0,
+            atol=1e-6,
+        )
+        assert f["iq"].dtype == np.dtype("i1")
+        assert f["scale"].dtype == np.dtype("float32")
+        assert f["iq"].shape == (2, 8, 512, len(streams), 27, 2)
+        assert f["scale"].shape == (2, 8, 32, len(streams))
+        assert f.attrs["fine_sample_interval_ns"] == 34560
+        assert f.attrs["fine_centre_offset_ns"] == -242460
+
+        # Compute the 16-tap PFB independently across the block boundary.
+        # These coefficients follow the gpu-filter prototype used in the
+        # correlator parity test. The FFT reference runs one stream at a time.
+        import sys
+
+        sys.path.insert(0, str(Path(__file__).parent / "tools"))
+        from check_codif_visibility_parity import pfb_coefficients
+
+        taps = pfb_coefficients()
+        for ch in range(8):
+            valid = f["fine_valid"][:, ch].reshape(1024, 4).astype(bool)
+            expected = np.ones((1024, 4), dtype=bool)
+            expected[:15] = False
+            if ch == 2:
+                expected[134:151, 1] = False
+            if ch == 5:
+                expected[510:527, 2] = False  # PFB history in the next block
+            np.testing.assert_array_equal(valid, expected)
+            quantized = f["iq"][:, ch].reshape(1024, len(streams), 27, 2)
+            scales = f["scale"][:, ch].reshape(64, len(streams))
+            for col, src in enumerate(streams):
+                fpga, adc_index = divmod(src, 20)
+                time = np.arange(32768)
+                pos, frame = time % 64, time // 64
+                real = (pos + adc_index + frame + 7 * ch + 11 * fpga) % 256 - 128
+                imag = (5 * pos - 3 * adc_index + 9 * frame + ch - fpga) % 256 - 128
+                if src == 0:
+                    real = np.array([120, 0, -120, 0])[time % 4]
+                    imag = np.array([0, 120, 0, -120])[time % 4]
+                if src == 2:
+                    real = imag = np.zeros_like(time)
+                code = adc_index + frame + ch + fpga
+                if packet_format == "codif":
+                    gain = 2 ** np.minimum(code % 11, 8)
+                else:
+                    gain = code % 7 - 3
+                    if adc_index == 19:
+                        gain = np.where(frame % 2, -32768, 32767)
+                raw = (real + 1j * imag) * (1 if adc_index == 0 else gain)
+                groups = np.pad(raw, (480, 0)).reshape(-1, 32)
+                filtered = sum(groups[i : i + 1024] * tap for i, tap in enumerate(taps))
+                fine = np.fft.fftshift(np.fft.fft(filtered, axis=1), axes=1)[:, 3:30]
+                fine[~valid[:, fpga]] = 0
+                values = np.stack((fine.real, fine.imag), axis=-1)
+                stored = quantized[:, col]
+                assert np.all(stored[~valid[:, fpga]] == 0)
+                if src == 0:
+                    # Input rotates +1/4 turn per coarse sample: shifted FFT
+                    # bin 24, or index 21 in the retained band.
+                    power = np.sum(stored.astype(float) ** 2, axis=-1)
+                    assert np.all(power[valid[:, fpga]].argmax(axis=-1) == 21)
+                step = scales[:, col]
+                assert np.isfinite(step).all() and np.all(step >= 0)
+                assert not np.any(stored == -128)
+                assert np.all(stored.reshape(64, 16, 27, 2)[step == 0] == 0)
+                np.testing.assert_allclose(
+                    step,
+                    np.max(np.abs(values.reshape(64, 16, 27, 2)), axis=(1, 2, 3)) / 127,
+                    rtol=1e-5,
+                    atol=1e-5,
+                )
+                if src == 2:
+                    assert (
+                        not step.any()
+                    ), "connected silent stream must have zero scale"
+                step = np.repeat(step, 16)[:, None, None]
+                codes = np.divide(
+                    values, step, out=np.zeros_like(values), where=step > 0
+                )
+                nearest = np.rint(codes)
+                # A float32 GPU FFT can land on either side of a float64
+                # reference half-step. Check exact bytes everywhere else.
+                unambiguous = np.abs(codes - nearest) < 0.498
+                np.testing.assert_array_equal(stored[unambiguous], nearest[unambiguous])
+                assert np.all(
+                    np.abs(quantized[:, col] * step - values) <= 0.501 * step + 1e-3
+                )
+
+
+@pytest.fixture(scope="module")
+def hdf5_fault_library(tmp_path_factory):
+    directory = tmp_path_factory.mktemp("hdf5_fault")
+    source = Path(__file__).parent / "support" / "voltage_write_fault.c"
+    library = directory / "fault.so"
+    cflags = subprocess.check_output(
+        ["pkg-config", "--cflags", "hdf5"], text=True
+    ).split()
+    subprocess.run(
+        ["cc", "-shared", "-fPIC", *cflags, str(source), "-ldl", "-o", str(library)],
+        check=True,
+    )
+    return library
+
+
+@pytest.mark.parametrize("recording", ["codif"], indirect=True)
+@pytest.mark.parametrize("fault", ["pause", "overflow", "error"])
+def test_disk_write_preserves_committed_data(recording, fault, hdf5_fault_library):
+    directory, args, _, _, first_count, first_ns, _ = recording
+    args = args.copy()
+    args[args.index("-v") + 1] = fault + ".h5"
+    if fault == "overflow":
+        args += ["--loop"]
+        args[args.index("--obs-length") + 1] = "0"
+
+    read_fd, write_fd = os.pipe()
+    env = dict(
+        os.environ,
+        LD_PRELOAD=str(hdf5_fault_library),
+        VOLTAGE_WRITE_FAULT=fault,
+        VOLTAGE_RELEASE_FD=str(read_fd),
+    )
+    log = directory / (fault + ".log")
+    try:
+        with (
+            log.open("w") as output,
+            subprocess.Popen(
+                args,
+                cwd=directory,
+                env=env,
+                pass_fds=(read_fd,),
+                stdout=output,
+                stderr=subprocess.STDOUT,
+            ) as proc,
+        ):
+            try:
+                if fault == "overflow":
+                    # Resume the write only once the recorder has actually
+                    # stopped intake. Independent of replay and disk speed.
+                    deadline = time.monotonic() + 90
+                    while "Voltage writer queue full" not in log.read_text():
+                        assert (
+                            proc.poll() is None and time.monotonic() < deadline
+                        ), log.read_text()
+                        time.sleep(0.05)
+                    os.write(write_fd, b"1")
+                rc = proc.wait(timeout=120)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+    finally:
+        os.close(read_fd)
+        os.close(write_fd)
+
+    assert rc == (0 if fault == "pause" else 1), log.read_text()
+    with (
+        h5py.File(directory / (fault + ".h5")) as out,
+        h5py.File(directory / "out.h5") as ref,
+    ):
+        assert out.attrs["finished"] == (fault == "pause")
+        assert out.attrs["writer_overflow"] == (fault == "overflow")
+        blocks = int(out.attrs["blocks_written"])
+        if fault == "error":
+            assert blocks == 1 and out["iq"].shape[0] == 2
+        elif fault == "overflow":
+            assert blocks >= 2
+        else:
+            assert blocks == ref.attrs["blocks_written"]
+        # Compare every committed block covered by the finite reference,
+        # including quantized bytes, float scales, masks and original times.
+        common = min(blocks, int(ref.attrs["blocks_written"]))
+        for name in [
+            "iq",
+            "scale",
+            "fine_valid",
+            "arrived",
+            "packet_time",
+            "first_sample",
+        ]:
+            np.testing.assert_array_equal(out[name][:common], ref[name][:common])
+        for b in range(blocks):
+            arrived = out["arrived"][b].astype(bool)
+            measured = out["packet_time"][b][arrived]
+            offsets = ((b * 256 + np.arange(256, dtype="u8")) * 64)[None, :, None]
+            offsets = np.broadcast_to(offsets, arrived.shape)[arrived]
+            np.testing.assert_array_equal(measured[:, 0], first_count + offsets)
+            np.testing.assert_array_equal(measured[:, 1], first_ns + 1080 * offsets)

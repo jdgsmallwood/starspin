@@ -31,8 +31,7 @@ namespace test_support {
 // Builds beam weights of unit magnitude / zero phase for every
 // channel/polarization/beam/receiver -- the "do nothing to the signal"
 // baseline used by test_pipeline.cu::Ex1 and friends.
-template <typename Config>
-BeamWeightsT<Config> make_unity_beam_weights() {
+template <typename Config> BeamWeightsT<Config> make_unity_beam_weights() {
   BeamWeightsT<Config> weights{};
   const std::complex<__half> unity(__float2half(1.0f), __float2half(0.0f));
   for (size_t c = 0; c < Config::NR_CHANNELS; ++c)
@@ -57,13 +56,8 @@ typename Config::AntennaGains make_unity_antenna_gains() {
   return gains;
 }
 
-// Per-variant pipeline construction. The 7 `Lambda*Pipeline` classes take
-// genuinely different constructor arguments (e.g. LambdaGPUPipeline(int,
-// BeamWeightsT<T>*) vs LambdaAntennaSpectraPipeline(int) vs
-// LambdaProjectionPipeline<T, NR_EIG, NR_RUNS>(int)), so a single generic
-// factory isn't realistic -- these small per-variant helpers are it. Only the
-// one needed by this phase's self-test is implemented; the rest are added
-// incrementally as later phases need them.
+// Per-variant pipeline constructors for tests, matching each pipeline's
+// required constructor arguments.
 namespace pipeline_factories {
 
 template <typename Config>
@@ -87,7 +81,7 @@ make_gpu_pipeline(int num_buffers, BeamWeightsT<Config> *weights,
 template <typename Config>
 std::unique_ptr<LambdaCorrBeamOnlyGPUPipeline<Config>>
 make_corr_beam_only_pipeline(int num_buffers, BeamWeightsT<Config> *weights,
-                              int min_freq_channel = 0) {
+                             int min_freq_channel = 0) {
   BeamSteering<Config> beam_steering(/*targets=*/{}, /*antenna_positions=*/{},
                                      /*antenna_mapping=*/{}, FrequencyPlan{},
                                      min_freq_channel, ArrayLocation{},
@@ -98,8 +92,8 @@ make_corr_beam_only_pipeline(int num_buffers, BeamWeightsT<Config> *weights,
 }
 
 // Constructs a LambdaStarspinPipeline (correlation-only, visibilities-only --
-// no beamforming, so unlike the factories above there's no BeamWeightsT/BeamSteering
-// to construct at all).
+// no beamforming, so unlike the factories above there's no
+// BeamWeightsT/BeamSteering to construct at all).
 template <typename Config>
 std::unique_ptr<LambdaStarspinPipeline<Config>>
 make_starspin_pipeline(int num_buffers) {
@@ -138,8 +132,8 @@ make_pulsar_fold_pipeline(BeamWeightsT<Config> *weights,
 template <typename Config>
 std::unique_ptr<LambdaPulsarFoldPipeline<Config, false>>
 make_tracked_pulsar_fold_pipeline(BeamWeightsT<Config> *weights,
-                                   std::vector<BeamTarget> targets,
-                                   int min_freq_channel = 0) {
+                                  std::vector<BeamTarget> targets,
+                                  int min_freq_channel = 0) {
   BeamSteering<Config> beam_steering(
       std::move(targets), /*antenna_positions=*/{}, /*antenna_mapping=*/{},
       FrequencyPlan{}, min_freq_channel, ArrayLocation{},
@@ -178,8 +172,8 @@ std::unique_ptr<LambdaAdaptiveBeamformedSpectraPipeline<Config>>
 make_adaptive_beamformed_spectra_pipeline(
     int num_buffers, BeamWeightsT<Config> *weights,
     std::unordered_map<int, int> nr_signal_eigenvectors = {},
-    bool shrink_eigenvalues = false,
-    int min_freq_channel = 0, bool detect_signal_eigenmodes = false,
+    bool shrink_eigenvalues = false, int min_freq_channel = 0,
+    bool detect_signal_eigenmodes = false,
     float detection_threshold_delta = 3.0f,
     double eigenmode_stats_interval_seconds = 10.0) {
   if (nr_signal_eigenvectors.empty())
@@ -195,16 +189,17 @@ make_adaptive_beamformed_spectra_pipeline(
       detection_threshold_delta, eigenmode_stats_interval_seconds);
 }
 
-// LambdaAntennaSpectraPipeline takes just a buffer count -- no beam weights/steering, since it
-// does no beamforming (or correlation).
+// LambdaAntennaSpectraPipeline takes just a buffer count -- no beam
+// weights/steering, since it does no beamforming (or correlation).
 template <typename Config>
 std::unique_ptr<LambdaAntennaSpectraPipeline<Config>>
 make_antenna_spectra_pipeline(int num_buffers) {
   return std::make_unique<LambdaAntennaSpectraPipeline<Config>>(num_buffers);
 }
 
-// Constructs a LambdaBeamformedSpectraPipeline with inert beam steering (empty targets => the
-// constructor's warmup maybe_refresh() is a permanent no-op after the initial weight upload).
+// Constructs a LambdaBeamformedSpectraPipeline with inert beam steering (empty
+// targets => the constructor's warmup maybe_refresh() is a permanent no-op
+// after the initial weight upload).
 template <typename Config>
 std::unique_ptr<LambdaBeamformedSpectraPipeline<Config>>
 make_beamformed_spectra_pipeline(int num_buffers, BeamWeightsT<Config> *weights,
@@ -218,22 +213,21 @@ make_beamformed_spectra_pipeline(int num_buffers, BeamWeightsT<Config> *weights,
       num_buffers, weights, std::move(beam_steering));
 }
 
-// LambdaProjectionPipeline takes just a buffer count -- no beam weights/steering, since it does
-// no beamforming.
+// LambdaProjectionPipeline takes just a buffer count -- no beam
+// weights/steering, since it does no beamforming.
 template <typename Config, int NR_SIGNAL_EIGENVECTORS, int NR_RUNS_TO_AVERAGE>
-std::unique_ptr<LambdaProjectionPipeline<Config, NR_SIGNAL_EIGENVECTORS, NR_RUNS_TO_AVERAGE>>
+std::unique_ptr<LambdaProjectionPipeline<Config, NR_SIGNAL_EIGENVECTORS,
+                                         NR_RUNS_TO_AVERAGE>>
 make_projection_pipeline(int num_buffers) {
-  return std::make_unique<
-      LambdaProjectionPipeline<Config, NR_SIGNAL_EIGENVECTORS, NR_RUNS_TO_AVERAGE>>(
-      num_buffers);
+  return std::make_unique<LambdaProjectionPipeline<
+      Config, NR_SIGNAL_EIGENVECTORS, NR_RUNS_TO_AVERAGE>>(num_buffers);
 }
 
 } // namespace pipeline_factories
 
 // Drives a complete synthetic correlation buffer through a real
 // ProcessorState -> GPUPipeline -> Output, synchronously.
-template <typename Config, size_t NR_BUFFERS = 3>
-class SyntheticPipelineRun {
+template <typename Config, size_t NR_BUFFERS = 3> class SyntheticPipelineRun {
 public:
   explicit SyntheticPipelineRun(
       GPUPipeline &pipeline, std::shared_ptr<Output> output,
@@ -266,7 +260,8 @@ public:
   //
   // `packet_index` ranges over [-1, NR_PACKETS_FOR_CORRELATION].
   template <typename SampleFn, typename ScaleFn>
-  void run(SampleFn &&sample_fn, ScaleFn &&scale_fn, uint64_t start_sample = 1000) {
+  void run(SampleFn &&sample_fn, ScaleFn &&scale_fn,
+           uint64_t start_sample = 1000) {
     const int nr_packets_for_correlation =
         static_cast<int>(Config::NR_PACKETS_FOR_CORRELATION);
 
@@ -292,8 +287,8 @@ public:
   template <typename SampleFn, typename ScaleFn>
   void run_uniform(SampleFn &&sample_fn, ScaleFn &&scale_fn,
                    uint64_t start_sample = 1000) {
-    run(
-        [&](size_t, size_t, int, int t, int r, int p) { return sample_fn(t, r, p); },
+    run([&](size_t, size_t, int, int t, int r,
+            int p) { return sample_fn(t, r, p); },
         [&](size_t, size_t, int, int r, int p) { return scale_fn(r, p); },
         start_sample);
   }
@@ -315,7 +310,9 @@ private:
     feed_lambda_packet<Config>(
         state_, sample_count, static_cast<uint32_t>(fpga),
         static_cast<uint16_t>(channel),
-        [&](int t, int r, int p) { return sample_fn(channel, fpga, pkt, t, r, p); },
+        [&](int t, int r, int p) {
+          return sample_fn(channel, fpga, pkt, t, r, p);
+        },
         [&](int r, int p) { return scale_fn(channel, fpga, pkt, r, p); });
   }
 

@@ -1,19 +1,21 @@
 #pragma once
 #include "spdlog/sinks/stdout_color_sinks.h"
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <spdlog/spdlog.h>
 #define INFO_LOG(...) spatial::Logger::get()->info(__VA_ARGS__)
 #define DEBUG_LOG(...) spatial::Logger::get()->debug(__VA_ARGS__)
 #define WARN_LOG(...) spatial::Logger::get()->warn(__VA_ARGS__)
 #define ERROR_LOG(...) spatial::Logger::get()->error(__VA_ARGS__)
-#define FLUSH_LOG() spatial::Logger::get()->flush();
+#define FLUSH_LOG() spatial::Logger::get()->flush()
 
 #define CUDA_CHECK(call)                                                       \
   do {                                                                         \
     cudaError_t err = (call);                                                  \
     if (err != cudaSuccess) {                                                  \
-      fprintf(stderr, "CUDA error in %s at %s:%d: %s\n", #call, __FILE__,      \
-              __LINE__, cudaGetErrorString(err));                              \
+      std::fprintf(stderr, "CUDA error in %s at %s:%d: %s\n", #call, __FILE__, \
+                   __LINE__, cudaGetErrorString(err));                         \
       std::exit(EXIT_FAILURE);                                                 \
     }                                                                          \
   } while (0)
@@ -22,22 +24,22 @@
   do {                                                                         \
     cusolverStatus_t err_ = (err);                                             \
     if (err_ != CUSOLVER_STATUS_SUCCESS) {                                     \
-      printf("cusolver error %d at %s:%d\n", err_, __FILE__, __LINE__);        \
+      std::fprintf(stderr, "cuSOLVER error %d at %s:%d\n", err_, __FILE__,     \
+                   __LINE__);                                                  \
+      std::exit(EXIT_FAILURE);                                                 \
     }                                                                          \
-  } while (0);
+  } while (0)
 
 #ifndef CUFFT_CHECK
 #define CUFFT_CHECK(call)                                                      \
   do {                                                                         \
     auto status = static_cast<cufftResult>(call);                              \
     if (status != CUFFT_SUCCESS) {                                             \
-      printf("ERROR: CUFFT call \"%s\" in line %d of file %s failed "          \
-             "with "                                                           \
-             "code (%d).\n",                                                   \
-             #call, __LINE__, __FILE__, status);                               \
+      std::fprintf(stderr, "cuFFT call \"%s\" failed at %s:%d (code %d)\n",    \
+                   #call, __FILE__, __LINE__, status);                         \
       std::exit(EXIT_FAILURE);                                                 \
     }                                                                          \
-  } while (0);
+  } while (0)
 #endif
 
 #ifndef CUBLAS_CHECK
@@ -45,11 +47,11 @@
   do {                                                                         \
     cublasStatus_t err = (call);                                               \
     if (err != CUBLAS_STATUS_SUCCESS) {                                        \
-      fprintf(stderr, "cuBLAS error in %s at %s:%d (code %d)\n", #call,        \
-              __FILE__, __LINE__, err);                                        \
+      std::fprintf(stderr, "cuBLAS error in %s at %s:%d (code %d)\n", #call,   \
+                   __FILE__, __LINE__, err);                                   \
       std::exit(EXIT_FAILURE);                                                 \
     }                                                                          \
-  } while (0);
+  } while (0)
 #endif
 
 namespace spatial {

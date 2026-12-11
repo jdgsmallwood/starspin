@@ -1,7 +1,8 @@
 #pragma once
+#include "spatial/logging.hpp"
 #include <cuda_runtime.h>
-#include <iostream>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace cuda_util {

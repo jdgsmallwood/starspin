@@ -23,7 +23,7 @@ class FourFpgaHandoffTest : public ::testing::TestWithParam<bool> {};
 TEST_P(FourFpgaHandoffTest, PreservesDataAcrossRingWrapAndDelayedCommits) {
   using Cfg = LambdaConfig<4, 4, 64, 40, 2, 10, 256, 1, 64, 32, 1>;
   ProcessorState<Cfg, 3, 256, 3> state(256, 64, 0, {},
-                                      {{0, 0}, {1, 1}, {2, 2}, {3, 3}});
+                                       {{0, 0}, {1, 1}, {2, 2}, {3, 3}});
   class Sink : public GPUPipeline {
     void execute_pipeline(FinalPacketData *, const bool = false) override {
       ADD_FAILURE() << "Incomplete test window was published";
@@ -42,7 +42,9 @@ TEST_P(FourFpgaHandoffTest, PreservesDataAcrossRingWrapAndDelayedCommits) {
     return test_support::build_lambda_wire_packet<Cfg>(
         static_cast<uint8_t *>(dst), start + pkt * 64, fp, ch,
         [&](int t, int r, int p) { return sample(fp, ch, pkt, t, r, p); },
-        [&](int r, int p) { return static_cast<int16_t>(1 + fp * 100 + ch * 20 + r * 2 + p); });
+        [&](int r, int p) {
+          return static_cast<int16_t>(1 + fp * 100 + ch * 20 + r * 2 + p);
+        });
   };
   sockaddr_in addr{};
   const int first_len = fill(state.get_current_write_pointer(), 0, 0, 0);
@@ -61,7 +63,8 @@ TEST_P(FourFpgaHandoffTest, PreservesDataAcrossRingWrapAndDelayedCommits) {
         int indices[31], lengths[31];
         sockaddr_in addrs[31]{};
         const int target = std::min(1 + flat % 31, 4 * 128 - flat);
-        const int n = state.reserve_write_batch_strided(fp, linear, target, ptrs, indices);
+        const int n = state.reserve_write_batch_strided(fp, linear, target,
+                                                        ptrs, indices);
         for (int i = 0; i < n; ++i)
           lengths[i] = fill(ptrs[i], fp, (flat + i) / 128, (flat + i) % 128);
         if (flat % 17 == 0)
@@ -71,11 +74,14 @@ TEST_P(FourFpgaHandoffTest, PreservesDataAcrossRingWrapAndDelayedCommits) {
       }
     });
   }
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-  while (state.packets_processed.load() < 2048 && std::chrono::steady_clock::now() < deadline)
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (state.packets_processed.load() < 2048 &&
+         std::chrono::steady_clock::now() < deadline)
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   state.shutdown();
-  for (auto &producer : producers) producer.join();
+  for (auto &producer : producers)
+    producer.join();
   processor.join();
   ASSERT_EQ(state.packets_processed.load(), 2048);
   EXPECT_EQ(state.packets_discarded.load(), 0);
@@ -96,12 +102,12 @@ TEST_P(FourFpgaHandoffTest, PreservesDataAcrossRingWrapAndDelayedCommits) {
 }
 
 INSTANTIATE_TEST_SUITE_P(LegacyAndMailboxes, FourFpgaHandoffTest,
-                        ::testing::Values(false, true));
+                         ::testing::Values(false, true));
 
 TEST(FourFpgaWorkerRangeTest, DefersBeyondHorizonWithoutAdvancingWatermarks) {
   using Cfg = LambdaConfig<4, 4, 64, 40, 2, 10, 256, 1, 64, 32, 1>;
   ProcessorState<Cfg, 3, 256, 3> state(256, 64, 0, {},
-                                      {{0, 0}, {1, 1}, {2, 2}, {3, 3}});
+                                       {{0, 0}, {1, 1}, {2, 2}, {3, 3}});
   auto add = [&](uint64_t seq, int fp) {
     const int length = test_support::build_constant_lambda_wire_packet<Cfg>(
         static_cast<uint8_t *>(state.get_current_write_pointer()), seq, fp, 0,
@@ -125,7 +131,7 @@ TEST(FourFpgaWorkerRangeTest, DefersBeyondHorizonWithoutAdvancingWatermarks) {
 TEST(FourFpgaWorkerRangeTest, DrainsEligibleFuturePacketWhileCaptureIsIdle) {
   using Cfg = LambdaConfig<4, 4, 64, 40, 2, 10, 256, 1, 64, 32, 1>;
   ProcessorState<Cfg, 3, 256, 3> state(256, 64, 0, {},
-                                      {{0, 0}, {1, 1}, {2, 2}, {3, 3}});
+                                       {{0, 0}, {1, 1}, {2, 2}, {3, 3}});
   class Sink : public GPUPipeline {
     void execute_pipeline(FinalPacketData *, const bool = false) override {}
     void dump_visibilities(const uint64_t = 0) override {}
@@ -153,8 +159,8 @@ TEST(FourFpgaWorkerRangeTest, DrainsEligibleFuturePacketWhileCaptureIsIdle) {
   state.release_buffer(0);
   state.nr_capture_threads = 4;
   std::thread processor([&] { state.process_packets(); });
-  const auto deadline = std::chrono::steady_clock::now() +
-                        std::chrono::seconds(2);
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(2);
   while (!state.d_packet_data[1]->processed.load() &&
          std::chrono::steady_clock::now() < deadline)
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -208,12 +214,12 @@ using TestMultipleFPGAWithOctetConfig =
     LambdaConfig<2,   // NR_CHANNELS
                  4,   // NR_FPGA_SOURCES
                  8,   // NR_TIME_STEPS_PER_PACKET
-                 20,  // NR_RECEIVERS
+                 40,  // NR_RECEIVERS
                  2,   // NR_POLARIZATIONS
                  10,  // NR_RECEIVERS_PER_PACKET
                  10,  // NR_PACKETS_FOR_CORRELATION
                  1,   // NR_BEAMS
-                 32,  // NR_PADDED_RECEIVERS
+                 64,  // NR_PADDED_RECEIVERS
                  32,  // NR_PADDED_RECEIVERS_PER_BLOCK
                  1,   // NR_CORRELATED_BLOCKS_TO_ACCUMULATE
                  true // OCTET override
@@ -262,14 +268,13 @@ public:
 
   void SetUp() override {
     std::array<int64_t, 1> delays = {0};
-        std::unordered_map<uint32_t, int> map;
-        map[0] = 0;
+    std::unordered_map<uint32_t, int> map;
+    map[0] = 0;
     processor_state = new ProcessorState<TestConfig, NR_BUFFERS>(
         10,                                   // nr_packets_for_correlation
         TestConfig::NR_TIME_STEPS_PER_PACKET, // nr_between_samples
         0,                                    // min_freq_channel
-        delays,
-        map);
+        delays, map);
 
     mock_pipeline = new SimpleMockPipeline();
     mock_pipeline->set_state(processor_state);
@@ -288,7 +293,6 @@ public:
   virtual void create_lambda_packet(uint64_t sample_count, uint32_t fpga_id,
                                     uint16_t freq_channel, int val,
                                     int /*desired_src_ip_third_octet*/ = 0) {
-    // Get the current write pointer
     void *write_ptr = processor_state->get_current_write_pointer();
     uint8_t *data_ptr = (uint8_t *)write_ptr;
 
@@ -341,7 +345,6 @@ public:
       }
     }
 
-    // Set packet metadata
     int total_length = sizeof(EthernetHeader) + sizeof(IPHeader) +
                        sizeof(UDPHeader) + sizeof(CustomHeader) +
                        sizeof(typename TestConfig::PacketPayloadType);
@@ -387,9 +390,9 @@ class ProcessorStateMultipleFPGATest : public ProcessorStateTest {
   void SetUp() override {
     std::array<int64_t, TestMultipleFPGAConfig::NR_FPGA_SOURCES> delays = {0,
                                                                            13};
-        std::unordered_map<uint32_t, int> map;
-        map[0] = 0;
-        map[1] = 1;
+    std::unordered_map<uint32_t, int> map;
+    map[0] = 0;
+    map[1] = 1;
     processor_state = new ProcessorState<TestMultipleFPGAConfig, NR_BUFFERS>(
         10, // nr_packets_for_correlation
         TestMultipleFPGAConfig::NR_TIME_STEPS_PER_PACKET, // nr_between_samples
@@ -406,7 +409,6 @@ public:
   void create_lambda_packet(uint64_t sample_count, uint32_t fpga_id,
                             uint16_t freq_channel, int val,
                             int /*desired_src_ip_third_octet*/ = 0) override {
-    // Get the current write pointer
     void *write_ptr = processor_state->get_current_write_pointer();
     uint8_t *data_ptr = (uint8_t *)write_ptr;
 
@@ -462,7 +464,6 @@ public:
       }
     }
 
-    // Set packet metadata
     int total_length =
         sizeof(EthernetHeader) + sizeof(IPHeader) + sizeof(UDPHeader) +
         sizeof(CustomHeader) +
@@ -492,20 +493,16 @@ class ProcessorStateMultipleFPGAWithOctetTest
 
   void SetUp() override {
     using MapType = std::unordered_map<uint32_t, int>;
- MapType fpga_ids{
-    {10, 0},
-    {11, 1},
-    {12, 2},
-    {13, 3}
-}; 
+    MapType fpga_ids{{10, 0}, {11, 1}, {12, 2}, {13, 3}};
 
     std::array<int64_t, TestMultipleFPGAWithOctetConfig::NR_FPGA_SOURCES>
         delays = {0, 13, 26, 4};
     processor_state = new ProcessorState<TestMultipleFPGAWithOctetConfig,
                                          NR_BUFFERS>(
         10, // nr_packets_for_correlation
-        TestMultipleFPGAConfig::NR_TIME_STEPS_PER_PACKET, // nr_between_samples
-        0,                                                // min_freq_channel
+        TestMultipleFPGAWithOctetConfig::
+            NR_TIME_STEPS_PER_PACKET, // nr_between_samples
+        0,                            // min_freq_channel
         delays, fpga_ids);
 
     mock_pipeline = new SimpleMockPipeline();
@@ -518,7 +515,6 @@ public:
   void create_lambda_packet(uint64_t sample_count, uint32_t fpga_id,
                             uint16_t freq_channel, int val,
                             int desired_src_ip_third_octet = 0) override {
-    // Get the current write pointer
     void *write_ptr = processor_state->get_current_write_pointer();
     uint8_t *data_ptr = (uint8_t *)write_ptr;
 
@@ -551,34 +547,37 @@ public:
     // PacketScaleStructure: int16_t[NR_RECEIVERS][NR_POLARIZATIONS]
     // PacketDataStructure:
     // complex<int8_t>[NR_TIME_STEPS][NR_RECEIVERS][NR_POLARIZATIONS]
-    auto *payload =
-        reinterpret_cast<typename TestMultipleFPGAConfig::PacketPayloadType *>(
-            data_ptr);
+    auto *payload = reinterpret_cast<
+        typename TestMultipleFPGAWithOctetConfig::PacketPayloadType *>(
+        data_ptr);
 
     // Fill scales with test data
-    for (int r = 0; r < TestMultipleFPGAConfig::NR_RECEIVERS_PER_PACKET; r++) {
-      for (int p = 0; p < TestMultipleFPGAConfig::NR_POLARIZATIONS; p++) {
+    for (int r = 0;
+         r < TestMultipleFPGAWithOctetConfig::NR_RECEIVERS_PER_PACKET; r++) {
+      for (int p = 0; p < TestMultipleFPGAWithOctetConfig::NR_POLARIZATIONS;
+           p++) {
         payload->scales[r][p] =
             static_cast<int16_t>(1 + r + fpga_id); // Non-zero scales
       }
     }
 
     // Fill data with test pattern
-    for (int t = 0; t < TestMultipleFPGAConfig::NR_TIME_STEPS_PER_PACKET; t++) {
-      for (int r = 0; r < TestMultipleFPGAConfig::NR_RECEIVERS_PER_PACKET;
-           r++) {
-        for (int p = 0; p < TestMultipleFPGAConfig::NR_POLARIZATIONS; p++) {
+    for (int t = 0;
+         t < TestMultipleFPGAWithOctetConfig::NR_TIME_STEPS_PER_PACKET; t++) {
+      for (int r = 0;
+           r < TestMultipleFPGAWithOctetConfig::NR_RECEIVERS_PER_PACKET; r++) {
+        for (int p = 0; p < TestMultipleFPGAWithOctetConfig::NR_POLARIZATIONS;
+             p++) {
           payload->data[t][r][p] = std::complex<int8_t>(
               static_cast<int8_t>(val), static_cast<int8_t>(val));
         }
       }
     }
 
-    // Set packet metadata
     int total_length =
         sizeof(EthernetHeader) + sizeof(IPHeader) + sizeof(UDPHeader) +
         sizeof(CustomHeader) +
-        sizeof(typename TestMultipleFPGAConfig::PacketPayloadType);
+        sizeof(typename TestMultipleFPGAWithOctetConfig::PacketPayloadType);
 
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
@@ -616,8 +615,8 @@ class ProcessorStateHugeDelayBootstrapTest
         delays = {8'800'000, 0, -80'800'000'000, -16'800'000};
     processor_state =
         new ProcessorState<TestMultipleFPGAWithOctetConfig, NR_BUFFERS>(
-            10, TestMultipleFPGAWithOctetConfig::NR_TIME_STEPS_PER_PACKET,
-            0, delays, fpga_ids);
+            10, TestMultipleFPGAWithOctetConfig::NR_TIME_STEPS_PER_PACKET, 0,
+            delays, fpga_ids);
 
     mock_pipeline = new SimpleMockPipeline();
     mock_pipeline->set_state(processor_state);
@@ -629,8 +628,8 @@ class ProcessorStateHugeDelayBootstrapTest
 TEST_F(ProcessorStateHugeDelayBootstrapTest,
        FirstPacketInitializesOnceAndLaterStreamsConverge) {
   constexpr uint64_t canonical_start = 100'000'000'000ULL;
-  constexpr std::array<int64_t, 4> delays = {
-      8'800'000, 0, -80'800'000'000, -16'800'000};
+  constexpr std::array<int64_t, 4> delays = {8'800'000, 0, -80'800'000'000,
+                                             -16'800'000};
   // Source 0 arrives first but is 24 samples later in canonical time than
   // source 2. It remains the one and only reference; the two packets more
   // than one overlap slot earlier may be discarded, but must not re-seed.
@@ -651,12 +650,13 @@ TEST_F(ProcessorStateHugeDelayBootstrapTest,
   EXPECT_EQ(processor_state->packets_discarded.load(), 2);
   EXPECT_EQ(processor_state->packets_stuck_unprocessed.load(), 0);
 
-  auto *state = static_cast<ProcessorState<
-      TestMultipleFPGAWithOctetConfig, NR_BUFFERS> *>(processor_state);
+  auto *state = static_cast<
+      ProcessorState<TestMultipleFPGAWithOctetConfig, NR_BUFFERS> *>(
+      processor_state);
   for (int source = 0; source < 4; ++source) {
     EXPECT_EQ(state->buffers[0].start_seq[source],
-              static_cast<uint64_t>(
-                  static_cast<int64_t>(canonical_start + 24) + delays[source]));
+              static_cast<uint64_t>(static_cast<int64_t>(canonical_start + 24) +
+                                    delays[source]));
   }
 
   // Once every source has advanced beyond the selected startup reference,
@@ -787,17 +787,12 @@ TEST_F(ProcessorStateTest, MissingPacketHandlingTest) {
   processor_state->process_all_available_packets();
   processor_state->handle_buffer_completion();
 
-  INFO_LOG("Finished initial.");
-  // add two packets that are way further along (beyond the buffer horizon),
-  // this will cause the pipeline to run w/ missing packets.  Beyond-horizon
-  // packets no longer advance the completion watermark at parse time (that
-  // raced concurrent capture -- see copy_data_to_input_buffer_if_able);
-  // recovery now runs through the drain stall safety net, which the tests
-  // trigger explicitly with a zero threshold instead of waiting out the
-  // production hysteresis (default 100 ms).
+  // Add two packets beyond the buffer horizon so the drain stall safety net
+  // forces buffer completion with missing packets. Setting the stall threshold
+  // to zero triggers recovery immediately instead of waiting for the 100 ms
+  // production hysteresis.
   add_packet(20000, 0, 0);
   add_packet(20000, 0, 1);
-  INFO_LOG("Packets added");
   processor_state->process_all_available_packets();
   auto *concrete_state =
       static_cast<ProcessorState<TestConfig, NR_BUFFERS> *>(processor_state);
@@ -807,7 +802,6 @@ TEST_F(ProcessorStateTest, MissingPacketHandlingTest) {
   concrete_state->drain_future_packets(gmax); // arms the stall timer
   concrete_state->drain_future_packets(gmax); // fires the safety net
   processor_state->handle_buffer_completion();
-  INFO_LOG("Firing again...");
   EXPECT_EQ(processor_state->packets_missing, 2 * 20);
 
   int16_t *scales_last_packet =
@@ -816,23 +810,15 @@ TEST_F(ProcessorStateTest, MissingPacketHandlingTest) {
       mock_pipeline->last_packet_data->get_scales_element_size() /
       sizeof(int16_t);
 
-  bool *arrivals_last_packet =
-      (bool *)mock_pipeline->last_packet_data->get_arrivals_ptr();
-  int arrivals_length =
-      mock_pipeline->last_packet_data->get_arrivals_size() / sizeof(bool);
   // If missing - all scales should be zero.
   for (int i = 0; i < scales_length; ++i) {
     EXPECT_EQ(scales_last_packet[i], 0);
   }
 }
 
-// Regression test for the completion-watermark race: a packet deferred to
-// future_packet_queue (beyond the buffer horizon) must NOT advance
-// latest_packet_received at parse time.  The old parse-time bump let a
-// buffer complete off a deferred packet's sample count while the buffer
-// still had holes that in-flight packets were about to fill -- under
-// concurrent capture threads (nr_capture_threads > 0) or bounded stream
-// skew this silently zero-filled real data as "missing".
+// A packet deferred to future_packet_queue (beyond the buffer horizon) must not
+// advance latest_packet_received at parse time, so in-flight packets can still
+// fill the open window without being zero-filled as missing.
 TEST_F(ProcessorStateTest, FuturePacketDoesNotPrematurelyCompleteBuffer) {
   const uint64_t start_sample = 1000;
   constexpr int NTS = TestConfig::NR_TIME_STEPS_PER_PACKET;
@@ -1010,9 +996,8 @@ TEST_F(ProcessorStateTest, SequenceNumbersAreSetFromFirstFPGA) {
   const uint64_t expected_start =
       start_sample; // buffer[0].start_seq[0] after initialize_buffers
   const uint64_t expected_end =
-      start_sample +
-      (TestConfig::NR_PACKETS_FOR_CORRELATION - 1) *
-          TestConfig::NR_TIME_STEPS_PER_PACKET; // 1072
+      start_sample + (TestConfig::NR_PACKETS_FOR_CORRELATION - 1) *
+                         TestConfig::NR_TIME_STEPS_PER_PACKET; // 1072
 
   for (int channel = 0; channel < TestConfig::NR_CHANNELS; channel++) {
     for (int fpga = 0; fpga < TestConfig::NR_FPGA_SOURCES; fpga++) {
@@ -1075,12 +1060,12 @@ static void add_packet_to_state(ProcessorStateBase *state,
   for (int t = 0; t < TestConfig::NR_TIME_STEPS_PER_PACKET; t++)
     for (int r = 0; r < TestConfig::NR_RECEIVERS_PER_PACKET; r++)
       for (int p = 0; p < TestConfig::NR_POLARIZATIONS; p++)
-        payload->data[t][r][p] =
-            std::complex<int8_t>(static_cast<int8_t>(val), static_cast<int8_t>(val));
+        payload->data[t][r][p] = std::complex<int8_t>(static_cast<int8_t>(val),
+                                                      static_cast<int8_t>(val));
 
-  const int total_length =
-      sizeof(EthernetHeader) + sizeof(IPHeader) + sizeof(UDPHeader) +
-      sizeof(CustomHeader) + sizeof(typename TestConfig::PacketPayloadType);
+  const int total_length = sizeof(EthernetHeader) + sizeof(IPHeader) +
+                           sizeof(UDPHeader) + sizeof(CustomHeader) +
+                           sizeof(typename TestConfig::PacketPayloadType);
 
   struct sockaddr_in addr;
   memset(&addr, 0, sizeof(addr));
@@ -1130,9 +1115,8 @@ TEST(ProcessorStateChannelFilterTest, PacketsOutsideFreqRangeAreDiscarded) {
 
 TEST_F(ProcessorStateMultipleFPGAWithOctetTest,
        MultipleFPGAPlacementWithDifferentIDTest) {
-  // This will give different values to different FPGAs.
-  // We'll use 1 and 2 so that the second batch of receivers should
-  // be double the first.
+  // Assign distinct sample values (fpga + 1) to each of the four FPGAs and
+  // verify placement and delay-shifted missing slots.
 
   int start_sample = 1000;
   for (int channel = 0; channel < TestMultipleFPGAWithOctetConfig::NR_CHANNELS;
@@ -1180,13 +1164,12 @@ TEST_F(ProcessorStateMultipleFPGAWithOctetTest,
 
               if ((fpga == 0 &&
                    (pkt == -1 ||
-                    pkt == static_cast<int>(TestMultipleFPGAConfig::
+                    pkt == static_cast<int>(TestMultipleFPGAWithOctetConfig::
                                                 NR_PACKETS_FOR_CORRELATION))) ||
                   (fpga == 1 &&
-                   pkt >=
-                       static_cast<int>(
-                           TestMultipleFPGAConfig::NR_PACKETS_FOR_CORRELATION) -
-                           2) ||
+                   pkt >= static_cast<int>(TestMultipleFPGAWithOctetConfig::
+                                               NR_PACKETS_FOR_CORRELATION) -
+                              2) ||
 
                   (fpga == 2 && pkt >= 7) ||
 

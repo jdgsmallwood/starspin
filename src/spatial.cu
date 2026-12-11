@@ -3,9 +3,7 @@
 #include <cuda_runtime.h>
 
 // Grid size for grid-stride elementwise kernels: enough blocks to cover n,
-// capped at 32 blocks/SM so huge n doesn't oversubscribe the scheduler.  The
-// previous fixed cap of 8-16 blocks left these bandwidth-bound kernels running
-// on a small fraction of the SMs for multi-megabyte arrays.
+// capped at 32 blocks per SM to avoid oversubscribing the scheduler.
 static int elementwise_grid_size(int n, int block_size = 1024) {
   static const int max_blocks = [] {
     int device = 0;
@@ -113,7 +111,7 @@ void update_weights(const __half *d_weights, __half *d_weights_output,
                     const float *d_eigenvalues, float *d_eigenvectors,
                     cudaStream_t &stream) {
 
-  // The kernel iterates over n * 2 elements (real+imag) internally.
+  // Complex weights store real and imaginary halves consecutively.
   const int n =
       num_beams * num_receivers * num_channels * num_polarizations * 2;
   const int num_blocks = elementwise_grid_size(n);
@@ -137,12 +135,14 @@ void accumulate_visibilities(const float *d_visibilities,
 // accumulate_visibilities into a single kernel.
 //
 // TCC output:  float[n_ch][n_bl][pol][pol][2]  (CorrelatorOutput)
-// Accumulator: float[n_ch][n_up][pol][pol][2]  (TrimmedVisibilities, n_up ≤ n_bl)
+// Accumulator: float[n_ch][n_up][pol][pol][2]  (TrimmedVisibilities, n_up ≤
+// n_bl)
 //
-// For baseline a < n_up: accum[c*n_up*S + a*S + inner] += corr[c*n_bl*S + a*S + inner]
-// where S = inner_stride = pol*pol*2.  The full four-step chain collapses to
-// this identity mapping because the net permutation of (visCorrToBaseline ∘
-// visBaselineTrimmedToTrimmed) is the identity for elements where a < n_up.
+// For baseline a < n_up: accum[c*n_up*S + a*S + inner] += corr[c*n_bl*S + a*S +
+// inner] where S = inner_stride = pol*pol*2.  The full four-step chain
+// collapses to this identity mapping because the net permutation of
+// (visCorrToBaseline ∘ visBaselineTrimmedToTrimmed) is the identity for
+// elements where a < n_up.
 __global__ void accumulate_visibilities_from_corr_kernel(
     const float *corr_out, float *accum, const int n_ch, const int n_bl,
     const int n_up, const int inner_stride) {
@@ -175,8 +175,7 @@ void accumulate_visibilities_from_corr(const float *corr_out, float *accum,
 // accumulator).  Writes trimmed[c][a][inner] = corr[c][a][inner] for a < n_up.
 __global__ void corr_to_trimmed_kernel(const float *corr_out, float *trimmed,
                                        const int n_ch, const int n_bl,
-                                       const int n_up,
-                                       const int inner_stride) {
+                                       const int n_up, const int inner_stride) {
   const int total = n_ch * n_up * inner_stride;
   int idx = blockIdx.x * blockDim.x + threadIdx.x;
   const int grid_stride = blockDim.x * gridDim.x;

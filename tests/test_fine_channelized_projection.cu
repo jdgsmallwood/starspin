@@ -1,8 +1,6 @@
-// Exercises pre-correlation fine channelization wired into LambdaProjectionPipeline --
-// correlate + eigendecompose + projection-accumulate, no beamforming, no FFT. Reuses
-// channelizer_output_to_corr_input directly (same as LambdaGPUPipeline) since this pipeline
-// correlates via TCC. Must land before LambdaAdaptiveBeamformedSpectraPipeline is channelized,
-// since that pipeline consumes this one's projection-matrix output.
+// Tests LambdaProjectionPipeline (correlate, eigendecompose, and accumulate
+// projection matrices) in fine-channelized, non-channelized, and unpadded
+// receiver configurations.
 #include "spatial/output.hpp"
 #include "spatial/packet_formats.hpp"
 #include "spatial/pipeline.hpp"
@@ -27,12 +25,14 @@ using Config = test_support::SmallFineChannelizedProjectionConfig;
 
 static_assert(Config::NR_FPGA_CHANNELS == 1, "test assumes 1 coarse channel");
 static_assert(Config::NR_FINE_CHANNELS == 8, "test assumes 8 fine channels");
-static_assert(Config::NR_FINE_CHANNEL_EDGE_TRIM == 1, "test assumes a 1-per-side edge trim");
+static_assert(Config::NR_FINE_CHANNEL_EDGE_TRIM == 1,
+              "test assumes a 1-per-side edge trim");
 static_assert(Config::NR_CHANNELS == 6,
-             "widened channel count should be coarse * (fine - 2*edge_trim)");
+              "widened channel count should be coarse * (fine - 2*edge_trim)");
 
-constexpr int kSignalEigenvectors = 2;
-constexpr int kRunsToAverage = 1; // dump after every run, so the test sees output immediately
+constexpr int kSignalEigenvectors = 1;
+constexpr int kRunsToAverage =
+    1; // dump after every run, so the test sees output immediately
 
 class FineChannelizedProjectionTest : public ::testing::Test {
 protected:
@@ -43,9 +43,9 @@ protected:
 };
 
 std::complex<int8_t> constant_sample(size_t /*channel*/, size_t /*fpga*/,
-                                     int /*packet*/, int /*time*/,
-                                     int /*receiver*/, int /*polarization*/) {
-  return std::complex<int8_t>(2, -2);
+                                     int /*packet*/, int /*time*/, int receiver,
+                                     int polarization) {
+  return std::complex<int8_t>((receiver + 1) * (polarization + 1), 0);
 }
 
 int16_t constant_scale(size_t /*channel*/, size_t /*fpga*/, int /*packet*/,
@@ -53,10 +53,11 @@ int16_t constant_scale(size_t /*channel*/, size_t /*fpga*/, int /*packet*/,
   return 1;
 }
 
-template <typename ConfigT> void run_and_check_physical_invariants() {
+template <typename ConfigT> void run_and_check_rank_one_projection() {
   auto output = std::make_shared<SingleHostMemoryOutput<ConfigT>>();
   auto pipeline = test_support::pipeline_factories::make_projection_pipeline<
-      ConfigT, kSignalEigenvectors, kRunsToAverage>(ConfigT::NR_PACKETS_FOR_CORRELATION);
+      ConfigT, kSignalEigenvectors, kRunsToAverage>(
+      ConfigT::NR_PACKETS_FOR_CORRELATION);
   test_support::SyntheticPipelineRun<ConfigT> driver(*pipeline, output);
 
   driver.run(constant_sample, constant_scale);
@@ -65,33 +66,66 @@ template <typename ConfigT> void run_and_check_physical_invariants() {
   test_support::assert_all_finite(*output->eigenvalues, "eigenvalues");
   test_support::assert_all_finite(*output->eigenvectors, "eigenvectors");
 
-  // Eigenvector matrices should be non-degenerate: each column (an eigenvector) should have
-  // nonzero norm -- a broken/misindexed correlator or channelizer feed would produce a matrix
-  // that's all-zero or has zero columns rather than a real Hermitian eigendecomposition.
-  bool any_nonzero = false;
-  using Element = std::remove_all_extents_t<typename SingleHostMemoryOutput<ConfigT>::Eigenvectors>;
-  constexpr size_t n =
-      sizeof(typename SingleHostMemoryOutput<ConfigT>::Eigenvectors) / sizeof(Element);
-  const Element *flat = reinterpret_cast<const Element *>(output->eigenvectors);
-  for (size_t i = 0; i < n; ++i) {
-    if (flat[i].real() != 0.0f || flat[i].imag() != 0.0f) {
-      any_nonzero = true;
-      break;
-    }
-  }
-  EXPECT_TRUE(any_nonzero) << "eigenvectors should be non-degenerate for a nonzero input";
+  const auto &values = *output->eigenvalues;
+  const auto &vectors = *output->eigenvectors;
+  constexpr size_t n = ConfigT::NR_RECEIVERS;
+  double norm2 = 0;
+  for (size_t i = 0; i < n; ++i)
+    norm2 += (i + 1) * (i + 1);
+  for (size_t c = 0; c < ConfigT::NR_CHANNELS; ++c)
+    for (size_t p = 0; p < ConfigT::NR_POLARIZATIONS; ++p)
+      for (size_t q = 0; q < ConfigT::NR_POLARIZATIONS; ++q) {
+        for (size_t k = 0; k < n; ++k) {
+          EXPECT_NEAR(values[c][p][q][k], k == n - 1 ? 1.0f : 0.0f, 2e-4f);
+          for (size_t l = 0; l < n; ++l) {
+            std::complex<float> inner = 0;
+            for (size_t i = 0; i < n; ++i)
+              inner +=
+                  std::conj(vectors[c][p][q][k][i]) * vectors[c][p][q][l][i];
+            EXPECT_NEAR(
+                std::abs(inner - std::complex<float>(k == l ? 1 : 0, 0)), 0,
+                2e-4f);
+          }
+        }
+        // DC is FFT-shifted and edge-trimmed in the channelized path.
+        constexpr size_t signal_channel =
+            ConfigT::NR_FINE_CHANNELS > 1
+                ? ConfigT::NR_FINE_CHANNELS / 2 -
+                      ConfigT::NR_FINE_CHANNEL_EDGE_TRIM
+                : 0;
+        if (c != signal_channel)
+          continue;
+        for (size_t i = 0; i < n; ++i)
+          for (size_t j = 0; j < n; ++j) {
+            std::complex<float> projection = 0;
+            for (size_t k = 0; k < n; ++k)
+              projection += values[c][p][q][k] * vectors[c][p][q][k][i] *
+                            std::conj(vectors[c][p][q][k][j]);
+            EXPECT_NEAR(projection.real(), (i + 1) * (j + 1) / norm2, 2e-4);
+            EXPECT_NEAR(projection.imag(), 0, 2e-4);
+          }
+      }
 }
 
 } // namespace
 
-TEST_F(FineChannelizedProjectionTest, SatisfiesPhysicalInvariants) {
-  run_and_check_physical_invariants<Config>();
+TEST_F(FineChannelizedProjectionTest, MatchesRankOneProjection) {
+  run_and_check_rank_one_projection<Config>();
 }
 
-// Regression guard: the original (non-channelized) correlate+eigen path must keep working
-// unmodified alongside the new channelizer wiring added in the same pipeline.
-TEST_F(FineChannelizedProjectionTest, DisabledConfigSatisfiesPhysicalInvariants) {
+// Verify the non-channelized correlate+eigendecompose path.
+TEST_F(FineChannelizedProjectionTest, DisabledConfigMatchesRankOneProjection) {
   using UnchannelizedConfig = test_support::SmallProjectionConfig;
   static_assert(UnchannelizedConfig::NR_FINE_CHANNELS == 1);
-  run_and_check_physical_invariants<UnchannelizedConfig>();
+  run_and_check_rank_one_projection<UnchannelizedConfig>();
+}
+
+TEST_F(FineChannelizedProjectionTest,
+       DisabledConfigWithUnpaddedReceiversMatchesRankOneProjection) {
+  using UnpaddedConfig =
+      LambdaConfig<1, 1, 8, 32, 2, 32, 4, 1, 32, 32, 1, false, 128, 1, 0>;
+  static_assert(UnpaddedConfig::NR_RECEIVERS ==
+                UnpaddedConfig::NR_PADDED_RECEIVERS);
+  static_assert(UnpaddedConfig::NR_FINE_CHANNELS == 1);
+  run_and_check_rank_one_projection<UnpaddedConfig>();
 }

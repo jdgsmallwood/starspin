@@ -1,4 +1,5 @@
 """Checks for the independent Python CODIF wire decoder."""
+
 from pathlib import Path
 import struct
 import sys
@@ -8,7 +9,7 @@ import unittest
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests/tools"))
 from check_codif_visibility_parity import read_pcap
 
 
@@ -24,6 +25,7 @@ class CodifVisibilityReferenceTests(unittest.TestCase):
 
     def test_fixture_is_generated_without_observing_data(self):
         from generate_codif_fixture import fixture_bytes
+
         self.assertEqual(self.fixture.read_bytes(), fixture_bytes())
 
     def test_supplied_capture_geometry_and_epoch(self):
@@ -49,13 +51,13 @@ class CodifVisibilityReferenceTests(unittest.TestCase):
         for offset in range(24, len(data), 16 + 2666):
             header = offset + 16 + 42
             struct.pack_into("<HH2s", data, header + 18, 2, 0, b"At")
-            struct.pack_into("<H", data, header + 44, 0x03bb)
+            struct.pack_into("<H", data, header + 44, 0x03BB)
         samples, metadata = self.decode(data)
         np.testing.assert_array_equal(samples, expected)
         self.assertEqual(metadata, expected_metadata)
 
     def test_unknown_metadata_and_out_of_range_thread_are_rejected(self):
-        for offset, value in ((44, 1), (44, 0xbb03), (16, 512), (16, 65535)):
+        for offset, value in ((44, 1), (44, 0xBB03), (16, 512), (16, 65535)):
             with self.subTest(offset=offset, value=value):
                 data = bytearray(self.fixture.read_bytes())
                 struct.pack_into("<H", data, 24 + 16 + 42 + offset, value)

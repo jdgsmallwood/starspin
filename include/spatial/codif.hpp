@@ -17,13 +17,19 @@ constexpr uint32_t period_seconds = 27;
 constexpr uint16_t metadata_id = 0x03bb;
 
 inline uint16_t u16(const uint8_t *p) {
-  uint16_t v; std::memcpy(&v, p, sizeof(v)); return le16toh(v);
+  uint16_t v;
+  std::memcpy(&v, p, sizeof(v));
+  return le16toh(v);
 }
 inline uint32_t u32(const uint8_t *p) {
-  uint32_t v; std::memcpy(&v, p, sizeof(v)); return le32toh(v);
+  uint32_t v;
+  std::memcpy(&v, p, sizeof(v));
+  return le32toh(v);
 }
 inline uint64_t u64(const uint8_t *p) {
-  uint64_t v; std::memcpy(&v, p, sizeof(v)); return le64toh(v);
+  uint64_t v;
+  std::memcpy(&v, p, sizeof(v));
+  return le64toh(v);
 }
 inline bool has_sync(const uint8_t *p, size_t size) {
   return size >= header_bytes && u32(p + 40) == 0xfeedcafe;
@@ -31,8 +37,8 @@ inline bool has_sync(const uint8_t *p, size_t size) {
 inline bool valid(const uint8_t *p, size_t size) {
   // LAMBDA specifies the FRAME count here; also accept the CODIF sample count.
   const auto periods = size >= header_bytes ? u64(p + 32) : 0;
-  return size >= header_bytes + data_bytes && has_sync(p, size) &&
-         p[9] == 8 && (p[10] & 0xf7) == 4 && u16(p + 14) == period_seconds &&
+  return size >= header_bytes + data_bytes && has_sync(p, size) && p[9] == 8 &&
+         (p[10] & 0xf7) == 4 && u16(p + 14) == period_seconds &&
          u16(p + 16) < 512 &&
          // Metadata ID zero is used by the original firmware simulation.
          (u16(p + 44) == metadata_id || u16(p + 44) == 0) &&
@@ -58,9 +64,11 @@ inline uint64_t sample_count(const uint8_t *p) {
 
 inline void advance(uint8_t *p, uint64_t samples) {
   if (samples % 64)
-    throw std::runtime_error("CODIF replay offset must be a multiple of 64 samples");
+    throw std::runtime_error(
+        "CODIF replay offset must be a multiple of 64 samples");
   const uint64_t frames = u32(p) + samples / 64;
-  const uint64_t seconds = u32(p + 4) + frames / frames_per_period * period_seconds;
+  const uint64_t seconds =
+      u32(p + 4) + frames / frames_per_period * period_seconds;
   if (seconds > std::numeric_limits<uint32_t>::max())
     throw std::runtime_error("CODIF replay epoch offset overflow");
   const uint32_t frame_le = htole32(frames % frames_per_period);

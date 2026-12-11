@@ -8,63 +8,34 @@
 #include <chrono>
 #include <condition_variable>
 #include <complex>
+#include <cstddef>
 #include <cstdint>
 #include <cuda_fp16.h>
-#include <fitsio.h>
 #include <fstream>
+#include <functional>
 #include <hdf5.h>
 #include <highfive/H5DataSet.hpp>
 #include <highfive/H5DataSpace.hpp>
 #include <highfive/H5File.hpp>
 #include <immintrin.h>
-#include <memory>
 #include <limits>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <type_traits>
 #include <vector>
 
-#include <casacore/casa/Arrays/ArrayMath.h>
-#include <casacore/casa/Arrays/Matrix.h>
-#include <casacore/casa/Arrays/Vector.h>
-#include <casacore/measures/Measures/MDirection.h>
-#include <casacore/ms/MeasurementSets/MSColumns.h>
-#include <casacore/ms/MeasurementSets/MeasurementSet.h>
-#include <casacore/tables/Tables/ArrColDesc.h>
-#include <casacore/tables/Tables/ScaColDesc.h>
-#include <casacore/tables/Tables/SetupNewTab.h>
-#include <casacore/tables/Tables/TableDesc.h>
 #include "spatial/redis_monitor.hpp"
-#include <functional>
 
-#include <getopt.h>
-#include <math.h>
-#include <pthread.h>
-#include <sched.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/mman.h>
-#include <sys/socket.h>
-#include <sys/syscall.h>
-#include <sys/types.h>
-#include <time.h>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
 
-extern "C" {
-#include "ascii_header.h"
-#include "dada_def.h"
-#include "dada_hdu.h"
-#include "futils.h"
-#include "ipcio.h"
-#include "multilog.h"
-}
+template <typename T> struct hdf5_storage_type { using type = T; };
 
-template <typename T> struct hdf5_storage_type {
-  using type = T;
-};
-
-template <> struct hdf5_storage_type<__half> {
-  using type = uint16_t;
-};
+template <> struct hdf5_storage_type<__half> { using type = uint16_t; };
 
 template <> struct hdf5_storage_type<std::complex<__half>> {
   using type = uint16_t;
@@ -126,7 +97,7 @@ struct EigenBlock {
   size_t end_seq_num;
   bool transfer_complete;
 
-  EigenBlock() : start_seq_num(0), end_seq_num(0), transfer_complete(false) {};
+  EigenBlock() : start_seq_num(0), end_seq_num(0), transfer_complete(false){};
 
   bool is_ready() const { return transfer_complete; }
   void reset_state() { transfer_complete = false; }
@@ -139,7 +110,7 @@ template <typename FFTOutputType> struct FFTBlock {
   size_t end_seq_num;
   bool transfer_complete;
 
-  FFTBlock() : start_seq_num(0), end_seq_num(0), transfer_complete(false) {};
+  FFTBlock() : start_seq_num(0), end_seq_num(0), transfer_complete(false){};
 
   void *data_landing_pointer() { return (void *)&fft_output; };
 
@@ -149,8 +120,13 @@ template <typename FFTOutputType> struct FFTBlock {
 
 template <typename T> class Writer {
 public:
-  Writer(const size_t buffer_size)
+  Writer(const std::ptrdiff_t buffer_size)
       : buffer_size_(buffer_size), read_idx_(0), write_idx_(0) {
+    // One slot stays empty to distinguish a full ring from an empty ring.
+    if (buffer_size < 2) {
+      throw std::invalid_argument(
+          "Writer ring buffer requires at least 2 slots");
+    }
     blocks_.resize(buffer_size);
   }
 
@@ -208,15 +184,13 @@ public:
 
 protected:
   virtual void handle_buffer_full() {
-    // Rate-limited (at most once/sec) -- register_block() calls this on every
-    // invocation while the buffer stays full, so an unthrottled log here can
-    // emit tens of thousands of lines/sec (observed filling multi-GB of disk
-    // in seconds) whenever the producer outruns the drain thread.
+    // Rate-limit to at most once per second while the ring remains full.
     static std::chrono::steady_clock::time_point last_log{};
     auto now = std::chrono::steady_clock::now();
     if (now - last_log >= std::chrono::seconds(1)) {
       last_log = now;
-      ERROR_LOG("{} ring buffer is full. Waiting...", std::string(writer_name()));
+      ERROR_LOG("{} ring buffer is full. Waiting...",
+                std::string(writer_name()));
     }
     while ((write_idx_.load(std::memory_order_acquire) + 1) % buffer_size_ ==
            read_idx_.load(std::memory_order_acquire)) {
@@ -249,11 +223,8 @@ private:
     }
   }
 
-  // Must be value-initialized: ~Writer() -> stop() reads running_ to decide
-  // whether to join the drain thread and do a final flush(). Left
-  // uninitialized, a writer that was never start()ed would nondeterministically
-  // run that teardown (spurious flush on a writer with no live drain thread),
-  // which is UB and was observed throwing from a destructor-time flush().
+  // Value-initialized so ~Writer() -> stop() is a no-op if start() was never
+  // called.
   std::atomic<bool> running_{false};
   std::mutex mutex_;
   std::condition_variable cv_;
@@ -264,7 +235,7 @@ template <typename BeamT, typename ArrivalsT, typename TCount = std::nullptr_t>
 class BeamWriter : public Writer<BeamBlock<BeamT, ArrivalsT, TCount>> {
 public:
   using BlockType = BeamBlock<BeamT, ArrivalsT, TCount>;
-  BeamWriter(const int num_blocks = 100) : Writer<BlockType>(num_blocks) {};
+  BeamWriter(const int num_blocks = 100) : Writer<BlockType>(num_blocks){};
   virtual ~BeamWriter() = default;
   virtual const char *writer_name() const override { return "BeamWriter"; };
   using Writer<BlockType>::register_block;
@@ -312,7 +283,7 @@ class VisibilitiesWriter : public Writer<VisBlock<VisibilitiesOutputType>> {
 public:
   using BlockType = VisBlock<VisibilitiesOutputType>;
   VisibilitiesWriter(const int num_blocks = 100)
-      : Writer<BlockType>(num_blocks) {};
+      : Writer<BlockType>(num_blocks){};
   virtual ~VisibilitiesWriter() = default;
   virtual const char *writer_name() const override { return "VisWriter"; };
   using Writer<BlockType>::register_block;
@@ -341,7 +312,7 @@ template <typename TVal, typename TVec, typename TCount = std::nullptr_t>
 class EigenWriter : public Writer<EigenBlock<TVal, TVec, TCount>> {
 public:
   using BlockType = EigenBlock<TVal, TVec, TCount>;
-  EigenWriter(const int num_blocks = 100) : Writer<BlockType>(num_blocks) {};
+  EigenWriter(const int num_blocks = 100) : Writer<BlockType>(num_blocks){};
   virtual ~EigenWriter() = default;
   virtual const char *writer_name() const override { return "EigenWriter"; };
   using Writer<BlockType>::register_block;
@@ -381,7 +352,7 @@ public:
 template <typename T> class FFTWriter : public Writer<FFTBlock<T>> {
 public:
   using BlockType = FFTBlock<T>;
-  FFTWriter(const int num_blocks = 100) : Writer<BlockType>(num_blocks) {};
+  FFTWriter(const int num_blocks = 100) : Writer<BlockType>(num_blocks){};
   virtual ~FFTWriter() = default;
   virtual const char *writer_name() const override { return "FFTWriter"; };
   using Writer<BlockType>::register_block;
@@ -429,8 +400,7 @@ public:
         batch_size_(num_blocks) {
     using namespace HighFive;
     arrivals_element_count_ = sizeof(ArrivalsT) / sizeof(bool);
-    beam_storage_element_count_ =
-        sizeof(BeamT) / sizeof(beam_storage_type);
+    beam_storage_element_count_ = sizeof(BeamT) / sizeof(beam_storage_type);
     beam_dims_ = get_array_dims<BeamT>();
     if constexpr (is_complex_half<beam_type>::value) {
       beam_dims_.push_back(2);
@@ -461,7 +431,6 @@ public:
     std::vector<hsize_t> arrivals_chunk = {static_cast<hsize_t>(batch_size_)};
     arrivals_chunk.insert(arrivals_chunk.end(), arrivals_dims_.begin(),
                           arrivals_dims_.end());
-    // Create beam dataset
     DataSpace beam_space(beam_dataset_dims, beam_dataset_max_dims);
     DataSetCreateProps beam_props;
     beam_props.add(Chunking(beam_chunk));
@@ -472,7 +441,6 @@ public:
     beam_dataset_ = file_.createDataSet<beam_storage_type>(
         "beam_data", beam_space, beam_props);
 
-    // Create arrivals dataset
     DataSpace arrivals_space(arrivals_dataset_dims, arrivals_dataset_max_dims);
     DataSetCreateProps arrivals_props;
     arrivals_props.add(Chunking(arrivals_chunk));
@@ -482,7 +450,6 @@ public:
     DataSetCreateProps beam_seq_props;
     beam_seq_props.add(
         Chunking(std::vector<hsize_t>{static_cast<hsize_t>(batch_size_), 2}));
-    // Create sequence number dataset
     beam_seq_dataset_ = file_.createDataSet<size_t>(
         "beam_seq_nums", DataSpace({0, 2}, {DataSpace::UNLIMITED, 2}),
         beam_seq_props);
@@ -506,13 +473,14 @@ public:
       count_dataset_ = file_.createDataSet<int32_t>(
           "nulled_eigenmode_counts",
           DataSpace(count_dataset_dims, count_dataset_max_dims), count_props);
-      count_dataset_.createAttribute<std::string>("DIMENSION_LABELS",
-                                                  std::string("time,channel,polarization"));
+      count_dataset_.createAttribute<std::string>(
+          "DIMENSION_LABELS", std::string("time,channel,polarization"));
     }
   }
 
   void process_block(
-      const typename BeamWriter<BeamT, ArrivalsT, TCount>::BlockType &block) override {
+      const typename BeamWriter<BeamT, ArrivalsT, TCount>::BlockType &block)
+      override {
     const auto *beam_ptr =
         reinterpret_cast<const beam_storage_type *>(&block.beam_data);
     beam_buffer_.insert(beam_buffer_.end(), beam_ptr,
@@ -568,8 +536,8 @@ public:
     arrivals_count.insert(arrivals_count.end(), arrivals_dims_.begin(),
                           arrivals_dims_.end());
     arrivals_dataset_.select(arrivals_offset, arrivals_count)
-        .write_raw(reinterpret_cast<const arrival_type *>(
-            arrivals_buffer_.data()));
+        .write_raw(
+            reinterpret_cast<const arrival_type *>(arrivals_buffer_.data()));
 
     beam_seq_dataset_.resize({current_size + buffer_count_, 2});
     beam_seq_dataset_.select({current_size, 0}, {buffer_count_, 2})
@@ -653,7 +621,6 @@ public:
     DataSpace fft_space(fft_dataset_dims, fft_dataset_max_dims);
     DataSetCreateProps props;
     props.add(HighFive::Chunking(fft_chunk));
-    // I imagine createDataSet needs a primitive type
     fft_dataset_ = file_.createDataSet<float>("ffts", fft_space, props);
 
     DataSetCreateProps fft_seq_props;
@@ -661,13 +628,6 @@ public:
     fft_seq_dataset_ = file_.createDataSet<size_t>(
         "fft_seq_nums", DataSpace({0, 2}, {HighFive::DataSpace::UNLIMITED, 2}),
         fft_seq_props);
-
-    // DataSetCreateProps fft_missing_props;
-    // fft_missing_props.add(Chunking(std::vector<hsize_t>{1, 3}));
-    // fft_missing_dataset_ = file_.createDataSet<float>(
-    //     "fft_missing_nums",
-    //     DataSpace({0, 3}, {HighFive::DataSpace::UNLIMITED, 3}),
-    //     fft_missing_props);
   }
 
   void process_block(const FFTBlock<T> &block) override {
@@ -688,16 +648,6 @@ public:
     std::vector<size_t> seq_nums = {block.start_seq_num, block.end_seq_num};
     fft_seq_dataset_.select({n, 0}, {1, 2}).write_raw(seq_nums.data());
     ++n_blocks_written_;
-
-    // auto missing_size = fft_missing_dataset_.getDimensions()[0];
-    // fft_missing_dataset_.resize({missing_size + 1, 3});
-    // float num_missing_packets_fl = static_cast<float>(num_missing_packets);
-    // float num_total_packets_fl = static_cast<float>(num_total_packets);
-    // std::vector<float> missing_nums = {
-    //     num_missing_packets_fl, num_total_packets_fl,
-    //     100 * num_missing_packets_fl / num_total_packets_fl};
-    // fft_missing_dataset_.select({missing_size, 0}, {1, 3})
-    //     .write_raw(missing_nums.data());
   }
 
   void flush() override { file_.flush(); }
@@ -709,13 +659,6 @@ private:
   HighFive::DataSet fft_seq_dataset_;
   std::vector<size_t> fft_dims_;
   size_t n_blocks_written_ = 0;
-
-  size_t batch_size_;
-  size_t buffer_count_ = 0;
-  size_t fft_elements_ = 1;
-
-  std::vector<float> fft_buffer_;
-  std::vector<size_t> seq_buffer_;
 };
 
 template <typename T>
@@ -738,9 +681,9 @@ public:
                        sizeof(typename std::remove_all_extents<T>::type)),
         zero_negative_antenna_slots_(zero_negative_antenna_slots) {
 
-    std::cout << "HDF5Visibilities Writer starting with element_count "
-              << element_count_ << " and total size " << sizeof(T) << " bytes."
-              << " Writing in batch_size " << batch_size_ << std::endl;
+    INFO_LOG(
+        "HDF5VisibilitiesWriter: element_count={}, bytes={}, batch_size={}",
+        element_count_, sizeof(T), batch_size_);
 
     vis_buffer_.reserve(batch_size_ * element_count_);
     missing_buffer_.reserve(batch_size_ * 3);
@@ -806,7 +749,8 @@ public:
   std::function<void(size_t)> monitor_written;
 
   void process_block(const VisBlock<T> &block) override {
-    if (monitor_block) monitor_block(block);
+    if (monitor_block)
+      monitor_block(block);
     const float *vis_ptr = reinterpret_cast<const float *>(&block.data);
     vis_buffer_.insert(vis_buffer_.end(), vis_ptr, vis_ptr + element_count_);
 
@@ -859,17 +803,19 @@ public:
         .write_raw(missing_buffer_.data());
 
     n_blocks_written_ += buffer_count_;
-    if (monitor_written) monitor_written(n_blocks_written_);
+    if (monitor_written)
+      monitor_written(n_blocks_written_);
     vis_buffer_.clear();
     seq_buffer_.clear();
     missing_buffer_.clear();
     buffer_count_ = 0;
 #ifdef SPATIAL_TIMING_DIAGNOSTICS
     const auto flush_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - flush_start).count();
+                              std::chrono::steady_clock::now() - flush_start)
+                              .count();
     std::cout << "TIMING VisFlush blocks=" << flushed_blocks
-              << " bytes=" << flushed_blocks * sizeof(T)
-              << " ms=" << flush_ms << std::endl;
+              << " bytes=" << flushed_blocks * sizeof(T) << " ms=" << flush_ms
+              << std::endl;
 #endif
   }
 
@@ -885,7 +831,8 @@ private:
     std::vector<uint8_t> antenna_zeroed(nr_antennas, 1);
     for (size_t receiver = 0; receiver < nr_antennas; ++receiver) {
       auto it = antenna_map_.find(static_cast<int>(receiver));
-      if (it != antenna_map_.end()) antenna_ids[receiver] = it->second;
+      if (it != antenna_map_.end())
+        antenna_ids[receiver] = it->second;
       antenna_zeroed[receiver] =
           zero_negative_antenna_slots_ && antenna_ids[receiver] < 0 ? 1 : 0;
     }
@@ -903,36 +850,43 @@ private:
       for (size_t receiver_1 = 0; receiver_1 <= receiver_2; ++receiver_1) {
         const int antenna_1 = antenna_ids[receiver_1];
         const int antenna_2 = antenna_ids[receiver_2];
-        baseline_ids.push_back(
-            antenna_1 < 0 || antenna_2 < 0
-                ? std::numeric_limits<int32_t>::min()
-                : 256 * antenna_1 + antenna_2);
+        baseline_ids.push_back(antenna_1 < 0 || antenna_2 < 0
+                                   ? std::numeric_limits<int32_t>::min()
+                                   : 256 * antenna_1 + antenna_2);
         baseline_receiver_indices.push_back(static_cast<int>(receiver_1));
         baseline_receiver_indices.push_back(static_cast<int>(receiver_2));
         baseline_antenna_ids.push_back(antenna_1);
         baseline_antenna_ids.push_back(antenna_2);
-        baseline_zeroed.push_back(
-            zero_negative_antenna_slots_ &&
-                    (antenna_1 < 0 || antenna_2 < 0)
-                ? 1 : 0);
+        baseline_zeroed.push_back(zero_negative_antenna_slots_ &&
+                                          (antenna_1 < 0 || antenna_2 < 0)
+                                      ? 1
+                                      : 0);
       }
     }
 
-    file_.createDataSet<int>("antenna_ids", HighFive::DataSpace::From(antenna_ids))
+    file_
+        .createDataSet<int>("antenna_ids",
+                            HighFive::DataSpace::From(antenna_ids))
         .write(antenna_ids);
-    file_.createDataSet<uint8_t>("antenna_zeroed",
-                                 HighFive::DataSpace::From(antenna_zeroed))
+    file_
+        .createDataSet<uint8_t>("antenna_zeroed",
+                                HighFive::DataSpace::From(antenna_zeroed))
         .write(antenna_zeroed);
-    file_.createDataSet<int>("baseline_ids", HighFive::DataSpace::From(baseline_ids))
+    file_
+        .createDataSet<int>("baseline_ids",
+                            HighFive::DataSpace::From(baseline_ids))
         .write(baseline_ids);
-    file_.createDataSet<int>("baseline_receiver_indices",
-                             HighFive::DataSpace({nr_baselines, size_t{2}}))
+    file_
+        .createDataSet<int>("baseline_receiver_indices",
+                            HighFive::DataSpace({nr_baselines, size_t{2}}))
         .write_raw(baseline_receiver_indices.data());
-    file_.createDataSet<int>("baseline_antenna_ids",
-                             HighFive::DataSpace({nr_baselines, size_t{2}}))
+    file_
+        .createDataSet<int>("baseline_antenna_ids",
+                            HighFive::DataSpace({nr_baselines, size_t{2}}))
         .write_raw(baseline_antenna_ids.data());
-    file_.createDataSet<uint8_t>("baseline_zeroed",
-                                 HighFive::DataSpace::From(baseline_zeroed))
+    file_
+        .createDataSet<uint8_t>("baseline_zeroed",
+                                HighFive::DataSpace::From(baseline_zeroed))
         .write(baseline_zeroed);
   }
 
@@ -992,18 +946,21 @@ public:
     num_slots_ = (NR_CHANNELS + channels_per_write_ - 1) / channels_per_write_;
     current_slot_ = 0;
 
-    std::cout << "RedisEigendataWriter initialized with NR_CHANNELS: "
-              << NR_CHANNELS << ", NR_POL: " << NR_POLARIZATIONS
-              << ", NR_RECEIVERS: " << NR_RECEIVERS
-              << ", channels_per_write: " << channels_per_write_
-              << ", num_slots: " << num_slots_ << std::endl;
+    INFO_LOG("RedisEigendataWriter: channels={}, pols={}, receivers={}, "
+             "channels_per_write={}, slots={}",
+             NR_CHANNELS, NR_POLARIZATIONS, NR_RECEIVERS, channels_per_write_,
+             num_slots_);
 
-    redis.setup([this](const auto &create) { create_all_timeseries_keys(create); });
+    redis.setup(
+        [this](const auto &create) { create_all_timeseries_keys(create); });
     preallocate_madd_args();
     redis.start();
   }
 
-  ~RedisEigendataWriter() override { this->stop(); redis.stop(); }
+  ~RedisEigendataWriter() override {
+    this->stop();
+    redis.stop();
+  }
 
   void process_block(const EigenBlock<TVal, TVec, TCount> &block) override {
     long long ts = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1138,7 +1095,8 @@ private:
     }
   }
 
-  void create_all_timeseries_keys(const spatial_monitor::RedisPublisher::Create &create) {
+  void create_all_timeseries_keys(
+      const spatial_monitor::RedisPublisher::Create &create) {
     const int N = NR_RECEIVERS;
     const std::vector<std::string> val_components = {"val"};
     const std::vector<std::string> vec_components = {"re", "im"};
@@ -1169,10 +1127,21 @@ private:
           for (const auto &component : val_components) {
             std::string key = "ts:ch:" + channel_id + ":p:" + pol_pair +
                               ":k:" + k_id + ":" + component;
-            std::vector<std::string> args = {
-                "TS.CREATE",    key, "RETENTION", "86400000", "DUPLICATE_POLICY", "LAST", "LABELS",    "channel", channel_id,
-                "polarization", pol_pair, "eigen_idx", k_id,      "component",
-                component};
+            std::vector<std::string> args = {"TS.CREATE",
+                                             key,
+                                             "RETENTION",
+                                             "86400000",
+                                             "DUPLICATE_POLICY",
+                                             "LAST",
+                                             "LABELS",
+                                             "channel",
+                                             channel_id,
+                                             "polarization",
+                                             pol_pair,
+                                             "eigen_idx",
+                                             k_id,
+                                             "component",
+                                             component};
             create(args);
           }
 
@@ -1182,12 +1151,23 @@ private:
               std::string key = "ts:ch:" + channel_id + ":p:" + pol_pair +
                                 ":k:" + k_id + ":vec:j:" + j_id + ":" +
                                 component;
-              std::vector<std::string> args = {
-                  "TS.CREATE", key, "RETENTION", "86400000", "DUPLICATE_POLICY", "LAST", "LABELS",
-                  "channel",   channel_id,  "polarization",
-                  pol_pair,    "eigen_idx", k_id,
-                  "vec_idx",   j_id,        "component",
-                  component};
+              std::vector<std::string> args = {"TS.CREATE",
+                                               key,
+                                               "RETENTION",
+                                               "86400000",
+                                               "DUPLICATE_POLICY",
+                                               "LAST",
+                                               "LABELS",
+                                               "channel",
+                                               channel_id,
+                                               "polarization",
+                                               pol_pair,
+                                               "eigen_idx",
+                                               k_id,
+                                               "vec_idx",
+                                               j_id,
+                                               "component",
+                                               component};
               create(args);
             }
           }
@@ -1267,12 +1247,12 @@ public:
       }
     }
 
-    std::cout << "RedisBeamFFTWriter has NR_CHANNELS: " << NR_CHANNELS
-              << ", NR_BEAMS:" << NR_BEAMS << ", NR_FREQS: " << NR_FREQS
-              << ", NR_POLARIZATIONS: " << NR_POLARIZATIONS
-              << ", channels_per_write: " << channels_per_write_
-              << ", num_slots: " << num_slots_ << std::endl;
-    redis.setup([this](const auto &create) { create_all_timeseries_keys(create); });
+    INFO_LOG("RedisBeamFFTWriter: channels={}, beams={}, freqs={}, pols={}, "
+             "channels_per_write={}, slots={}",
+             NR_CHANNELS, NR_BEAMS, NR_FREQS, NR_POLARIZATIONS,
+             channels_per_write_, num_slots_);
+    redis.setup(
+        [this](const auto &create) { create_all_timeseries_keys(create); });
 
     // Pre-allocate one madd_args vector per slot with keys pre-seeded.
     slot_madd_args_.resize(num_slots_);
@@ -1300,7 +1280,10 @@ public:
     redis.start();
   }
 
-  ~RedisBeamFFTWriter() override { this->stop(); redis.stop(); }
+  ~RedisBeamFFTWriter() override {
+    this->stop();
+    redis.stop();
+  }
 
   void process_block(const FFTBlock<T> &block) override {
     long long ts = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1348,7 +1331,8 @@ private:
   int num_slots_;
   int current_slot_;
   std::vector<std::vector<std::string>> slot_madd_args_;
-  void create_all_timeseries_keys(const spatial_monitor::RedisPublisher::Create &create) {
+  void create_all_timeseries_keys(
+      const spatial_monitor::RedisPublisher::Create &create) {
     std::cout << "Preparing FFT TimeSeries setup..." << std::endl;
     for (int ch = 0; ch < NR_CHANNELS; ++ch) {
       for (int pol = 0; pol < NR_POLARIZATIONS; ++pol) {
@@ -1364,7 +1348,9 @@ private:
             std::vector<std::string> args = {"TS.CREATE",
                                              key,
                                              "RETENTION",
-                                             "60000", "DUPLICATE_POLICY", "LAST",
+                                             "60000",
+                                             "DUPLICATE_POLICY",
+                                             "LAST",
                                              "LABELS",
                                              "type",
                                              "raw",
@@ -1444,149 +1430,6 @@ private:
   std::vector<std::string> precomputed_max_100ms_keys;
 };
 
-template <typename T, size_t N> constexpr size_t array_dimension() { return N; }
-
-template <typename T> hid_t get_hdf5_type() {
-  if constexpr (std::is_same_v<T, float>)
-    return H5T_NATIVE_FLOAT;
-  else if constexpr (std::is_same_v<T, double>)
-    return H5T_NATIVE_DOUBLE;
-  else if constexpr (std::is_same_v<T, int>)
-    return H5T_NATIVE_INT;
-  else if constexpr (std::is_same_v<T, unsigned int>)
-    return H5T_NATIVE_UINT;
-  else if constexpr (std::is_same_v<T, short>)
-    return H5T_NATIVE_SHORT;
-  else if constexpr (std::is_same_v<T, unsigned short>)
-    return H5T_NATIVE_USHORT;
-  else if constexpr (std::is_same_v<T, char>)
-    return H5T_NATIVE_CHAR;
-  else if constexpr (std::is_same_v<T, unsigned char>)
-    return H5T_NATIVE_UCHAR;
-  else if constexpr (std::is_same_v<T, bool>)
-    return H5T_NATIVE_HBOOL;
-  else
-    return H5T_NATIVE_INT; // fallback
-}
-
-template <typename BeamT, typename ArrivalsT>
-class PSRDADABeamWriter : public BeamWriter<BeamT, ArrivalsT> {
-public:
-  PSRDADABeamWriter(std::string header_filename, const int num_blocks = 100)
-      : BeamWriter<BeamT, ArrivalsT>(num_blocks) {
-
-    log = 0;
-
-    // default shared memory key
-    key_t dada_key = DADA_DEFAULT_BLOCK_KEY;
-
-    // DADA Header + Data unit
-    hdu = 0;
-
-    header_file = strdup(header_filename.c_str());
-    obs_header = (char *)malloc(sizeof(char) * DADA_DEFAULT_HEADER_SIZE);
-    if (!obs_header) {
-      fprintf(stderr, "ERROR: could not allocate memory\n");
-      throw std::runtime_error();
-    }
-
-    // read the ASCII DADA header from the file
-    if (fileread(header_file, obs_header, DADA_DEFAULT_HEADER_SIZE) < 0) {
-      free(obs_header);
-      fprintf(stderr, "ERROR: could not read ASCII header from %s\n",
-              header_file);
-      throw std::runtime_error();
-    }
-
-    // create a multilogger
-    log = multilog_open("PSRDADABeamWriter", 0);
-
-    // set the destination for multilog to stderr
-    multilog_add(log, stderr);
-
-    // create the HDU struct
-    hdu = dada_hdu_create(log);
-
-    // set the key to connecting to the HDU
-    dada_hdu_set_key(hdu, dada_key);
-
-    // connect to HDU
-    if (dada_hdu_connect(hdu) < 0) {
-      multilog(log, LOG_ERR, "could not connect to HDU\n");
-
-      throw std::runtime_error();
-    }
-
-    if (dada_hdu_lock_write(hdu) < 0) {
-      multilog(log, LOG_ERR, "could not lock write on HDU\n");
-      throw std::runtime_error();
-    }
-  }
-
-  ~PSRDADABeamWriter() {
-
-    if (dada_hdu_unlock_write(hdu) < 0) {
-      multilog(log, LOG_ERR, "dada_hdu_unlock_write failed\n");
-      throw std::runtime_error();
-    }
-
-    // disconnect from HDU
-    if (dada_hdu_disconnect(hdu) < 0)
-      multilog(log, LOG_ERR, "could not unlock write on hdu\n");
-  }
-
-  void process_block(const BeamBlock<BeamT, ArrivalsT> &block) {
-    {
-      uint64_t header_size = ipcbuf_get_bufsz(hdu->header_block);
-      char *header = ipcbuf_get_next_write(hdu->header_block);
-      memcpy(header, obs_header, header_size);
-
-      // Enable EOD so that subsequent transfers will move to the next buffer in
-      // the header block
-      if (ipcbuf_enable_eod(hdu->header_block) < 0) {
-        multilog(log, LOG_ERR, "Could not enable EOD on Header Block\n");
-        throw std::runtime_error();
-      }
-
-      // flag the header block for this "observation" as filled
-      if (ipcbuf_mark_filled(hdu->header_block, header_size) < 0) {
-        multilog(log, LOG_ERR, "could not mark filled Header Block\n");
-        throw std::runtime_error();
-      }
-    }
-
-    // the size of 1 block (buffer element) in the data block
-    uint64_t block_size = ipcbuf_get_bufsz((ipcbuf_t *)hdu->data_block);
-
-    // write 1 block worth of data block via the "block" method
-    {
-      uint64_t block_id;
-      char *ring_block = ipcio_open_block_write(hdu->data_block, &block_id);
-      if (!block) {
-        multilog(log, LOG_ERR, "ipcio_open_block_write failed\n");
-        throw std::runtime_error();
-      }
-
-      // this is where I should copy in the data
-      memset(ring_block, 0, block_size);
-
-      if (ipcio_close_block_write(hdu->data_block, block_size) < 0) {
-        multilog(log, LOG_ERR, "ipcio_close_block_write failed\n");
-        throw std::runtime_error();
-      }
-    }
-  }
-
-  void flush() {}
-
-private:
-  multilog_t *log;
-  key_t data_key;
-  dada_hdu_t *hdu;
-  char *obs_header;
-  char *header_file;
-};
-
 template <typename TVal, typename TVec, typename TCount = std::nullptr_t>
 class HDF5ProjectionEigenWriter : public EigenWriter<TVal, TVec, TCount> {
 public:
@@ -1596,17 +1439,15 @@ public:
     using namespace HighFive;
 
     vec_dims_ = get_array_dims<TVec>();
-    vec_dims_.push_back(2); // add the complex as we will be saving out as float
-                            // but input is likely std::complex<float>
+    // Store complex<float> as two trailing float32 components.
+    vec_dims_.push_back(2);
 
-    // Outer (block) dimension is unlimited; inner shape comes from TVec.
     std::vector<size_t> dataset_dims = {0};
     std::vector<size_t> dataset_max_dims = {DataSpace::UNLIMITED};
     dataset_dims.insert(dataset_dims.end(), vec_dims_.begin(), vec_dims_.end());
     dataset_max_dims.insert(dataset_max_dims.end(), vec_dims_.begin(),
                             vec_dims_.end());
 
-    // Chunk: one block at a time — matches the write pattern.
     std::vector<hsize_t> chunk = {1};
     chunk.insert(chunk.end(), vec_dims_.begin(), vec_dims_.end());
 
@@ -1614,16 +1455,12 @@ public:
     vec_props.add(Chunking(chunk));
     vec_props.add(Deflate(4));
 
-    // Store as float32 (complex<float> is two consecutive floats in memory).
     vec_dataset_ = file_.createDataSet<float>(
         "projection_eigenvectors", DataSpace(dataset_dims, dataset_max_dims),
         vec_props);
 
-    using namespace HighFive;
-
     val_dims_ = get_array_dims<TVal>();
 
-    // Outer (block) dimension is unlimited; inner shape comes from TVec.
     std::vector<size_t> dataset_dims_vals = {0};
     std::vector<size_t> dataset_max_dims_vals = {DataSpace::UNLIMITED};
     dataset_dims_vals.insert(dataset_dims_vals.end(), val_dims_.begin(),
@@ -1631,7 +1468,6 @@ public:
     dataset_max_dims_vals.insert(dataset_max_dims_vals.end(), val_dims_.begin(),
                                  val_dims_.end());
 
-    // Chunk: one block at a time — matches the write pattern.
     std::vector<hsize_t> chunk_vals = {1};
     chunk_vals.insert(chunk_vals.end(), val_dims_.begin(), val_dims_.end());
 
@@ -1639,12 +1475,10 @@ public:
     val_props.add(Chunking(chunk_vals));
     val_props.add(Deflate(4));
 
-    // Store as float32 (complex<float> is two consecutive floats in memory).
     val_dataset_ = file_.createDataSet<float>(
         "projection_eigenvalues",
         DataSpace(dataset_dims_vals, dataset_max_dims_vals), val_props);
 
-    // Sequence number dataset: [N_blocks, 2].
     DataSetCreateProps seq_props;
     seq_props.add(Chunking(std::vector<hsize_t>{1, 2}));
     seq_dataset_ = file_.createDataSet<size_t>(
@@ -1652,12 +1486,6 @@ public:
         seq_props);
   }
 
-  // -------------------------------------------------------------------------
-  // write_eigendata_block
-  //
-  // val_data — always nullptr for this pipeline, ignored.
-  // vec_data — pointer to one TVec worth of eigenvector data.
-  // -------------------------------------------------------------------------
   void process_block(const EigenBlock<TVal, TVec, TCount> &block) override {
     const size_t n = n_blocks_written_;
 
@@ -1729,11 +1557,8 @@ public:
     file_.createAttribute<int>("max_channel", max_channel);
 
     fft_dims_ = get_array_dims<T>();
-    std::cout << "HDF5BeamFFTWriter initializing with dimensions (";
-    for (auto _i : fft_dims_) {
-      std::cout << _i << ", ";
-    }
-    std::cout << ").\n";
+    INFO_LOG("HDF5BeamFFTWriter: element_count={}, batch_size={}",
+             element_count_, batch_size_);
 
     // Dataset dims: [0, ...fft_dims_], unlimited on first axis
     std::vector<size_t> fft_dataset_dims = {0};
@@ -1743,7 +1568,7 @@ public:
     fft_dataset_max_dims.insert(fft_dataset_max_dims.end(), fft_dims_.begin(),
                                 fft_dims_.end());
 
-    // Chunk: 1 block at a time
+    // Chunk matches batch_size_ blocks along the time axis.
     std::vector<hsize_t> fft_chunk = {static_cast<hsize_t>(batch_size_)};
     fft_chunk.insert(fft_chunk.end(), fft_dims_.begin(), fft_dims_.end());
 
@@ -1778,6 +1603,8 @@ public:
   }
 
   void flush() override {
+    if (buffer_count_ == 0)
+      return;
 
     auto current_size = fft_dataset_.getDimensions()[0];
 
@@ -1807,13 +1634,10 @@ private:
   size_t element_count_;
   HighFive::DataSet fft_dataset_;
   HighFive::DataSet fft_seq_dataset_;
-  HighFive::DataSet fft_idx_dataset_;
   std::vector<size_t> fft_dims_;
 
   size_t batch_size_;
   size_t buffer_count_ = 0;
-  size_t val_elements_ = 1;
-  size_t vec_elements_ = 1;
 
   std::vector<float> fft_buffer_;
   std::vector<size_t> seq_buffer_;
@@ -1863,7 +1687,9 @@ public:
 
       DataSetCreateProps props;
       props.add(Chunking(chunk));
-      props.add(Deflate(deflate_level));
+      if (deflate_level > 0) {
+        props.add(Deflate(deflate_level));
+      }
 
       val_dataset_ = file_.createDataSet<float>(
           "eigenvalues", DataSpace(dims, max_dims), props);
@@ -1884,14 +1710,16 @@ public:
 
       DataSetCreateProps props;
       props.add(Chunking(chunk));
-      props.add(Deflate(deflate_level));
+      if (deflate_level > 0) {
+        props.add(Deflate(deflate_level));
+      }
 
       vec_dataset_ = file_.createDataSet<float>(
           "eigenvectors", DataSpace(dims, max_dims), props);
 
       vec_dataset_.createAttribute<std::string>(
           "DIMENSION_LABELS",
-          std::string("time,channel,polarization"
+          std::string("time,channel,polarization,"
                       "eigenvalue_index,component_index,complex"));
     }
 
@@ -1919,7 +1747,9 @@ public:
 
       DataSetCreateProps props;
       props.add(Chunking(chunk));
-      props.add(Deflate(deflate_level));
+      if (deflate_level > 0) {
+        props.add(Deflate(deflate_level));
+      }
 
       count_dataset_ = file_.createDataSet<CountType>(
           "nulled_eigenmode_counts", DataSpace(dims, max_dims), props);

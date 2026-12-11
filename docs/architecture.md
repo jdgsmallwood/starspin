@@ -1,20 +1,20 @@
 # LAMBDA pipeline architecture
 
-Living document — update the relevant diagram in the same change that alters a pipeline's stages,
-buffer shapes, or component relationships. See `CLAUDE.md`'s Documentation section for the policy.
+Update the relevant diagram in the same change whenever a pipeline's stages,
+buffer shapes, or component relationships change.
 
 ## 1. Top-level data flow
 
 ```mermaid
 flowchart LR
-    subgraph capture["Packet capture (src/spatial.cpp)"]
+    subgraph capture["Packet capture (src/spatial.cpp, libibverbs.hpp)"]
         UDP["KernelSocketPacketCapture"]
         PCAP["PCAPPacketCapture /<br/>PCAPMultiFPGAPacketCapture"]
-        IBV["libibverbs RDMA capture"]
+        IBV["LibibverbsPacketCapture"]
     end
 
     subgraph reassembly["ProcessorState&lt;T&gt; (spatial.hpp)"]
-        RING["Triple-buffered ring buffer"]
+        RING["Multi-buffered ring buffer"]
         MISS["Missing-packet tracking"]
         ALIGN["FPGA-to-FPGA delay alignment"]
     end
@@ -28,10 +28,9 @@ flowchart LR
     end
 
     subgraph output["Output writers (output.hpp, writers.hpp)"]
-        HDF5["HDF5Beam/Visibilities/FFT/<br/>ProjectionEigenWriter"]
-        PSRDADA["PSRDADABeamWriter"]
+        HDF5["HDF5Beam/Visibilities/FFT/<br/>Eigen/ProjectionEigenWriter"]
+        PSRDADA["PSRDADA ring (direct in pulsar pipeline)"]
         REDIS["RedisEigendata/BeamFFTWriter"]
-        FITS["CasaCore / CFITSIO writers"]
     end
 
     UDP --> RING
@@ -47,76 +46,101 @@ flowchart LR
     BEAM --> PSRDADA
     BEAM --> REDIS
     FFT --> REDIS
-    BEAM --> FITS
 ```
 
-`release_buffer` (on `ProcessorStateBase`) is the hand-back from a `GPUPipeline` once it's done
-reading a buffer, so `ProcessorState` can reuse that ring-buffer slot for new packets.
+`ProcessorStateBase::release_buffer()` hands a completed ring-buffer slot back
+from a `GPUPipeline` once the GPU finishes reading it so `ProcessorState` can
+reuse that slot for incoming packets.
 
-### CPU worker handoff experiment
+### Observing-run lifetime
 
-`ProcessorState::use_worker_mailboxes` selects an experimental handoff; the default
-remains the shared-counter implementation. Both paths split each producer range across
-the coordinator and helper workers, then wait for all active helpers before checking
-buffer completion. Mailboxes use separate cache lines for coordinator-written request
-generations and worker-written completion generations. Workers publish completion only
-after finishing their copies; an explicit exit flag handles dispatch racing shutdown.
-Task ranges, packet ownership and buffer-release ordering are unchanged.
-
-`bench_processor --four-fpga` compares 32 channels / four FPGAs with four producers and
-three helpers; `--mailboxes` selects the alternative. `--profile-dispatch` measures the
-coordinator's residual barrier wait separately from its own useful work. These are
-synthetic processor measurements; neither mode exercises network capture.
-
-### 1a. GPUDirect RDMA ingest variant (`LibibverbsGpuDirectPacketCapture`)
-
-An alternative to the `IBV` box above: instead of copying each packet into the CPU ring and later
-`cudaMemcpyAsync`-ing a whole completed buffer to the GPU, the NIC DMAs payload straight into GPU
-memory, and a CUDA-graph-replayed kernel relocates it to its final correlation-buffer position once
-the header reveals where it belongs (channels from one FPGA interleave on a single QP — the FPGA
-can't assign a distinct UDP port per channel — so the destination can't be predicted before a packet
-arrives). See `include/spatial/libibverbs.hpp` and the design writeup this implements.
+The observing applications use `ObservingRun` (`include/spatial/observing_run.hpp`)
+after constructing their pipeline and capture objects. It publishes the live
+producer count before arming captures, starts writers before packet threads, and
+owns the capture threads through shutdown. PCAP replay runs in sequential
+producer mode. Calling `stop()` joins packet threads; `finish()` waits for GPU
+work, dumps remaining visibilities, waits for asynchronous output transfers, and
+stops writers. Scope exit runs the same cleanup if an application exits early.
 
 ```mermaid
 flowchart LR
-    NIC["NIC: 3-SGE receive"] -->|SGE1: header| HDR["CPU pinned header ring"]
-    NIC -->|SGE2+SGE3: scales+samples| POOL["GPU landing pool<br/>(2 halves x POLL_BATCH slots)"]
-
-    HDR --> RESOLVE["resolve_gpu_slot()<br/>(ProcessorState -- same locate_packet()<br/>arithmetic as the reactive path)"]
-    RESOLVE -->|dst addr| GRAPH
-
-    POOL -->|src addr| GRAPH["CUDA graph replay<br/>(gpudirect_relocate_kernel)"]
-    GRAPH --> BLOCK["samples_entry / scales<br/>(GPUPipeline's device buffers --<br/>the correlation block itself)"]
-
-    GRAPH -.->|cudaEventRecord, gates repost| REPOST["Repost this half's WRs"]
-    REPOST -.-> NIC
-
-    BLOCK --> ZERO["GPU zero_missing_scales_kernel"]
-    ZERO --> INGEST["scale_and_convert_to_half_kernel"]
+    PREP[Publish producer count] --> ARM[Arm capture]
+    ARM --> WRITERS[Start writers]
+    WRITERS --> THREADS[Start packet threads]
+    THREADS --> STOP[Stop and join packet threads]
+    STOP --> GPU[Wait for GPU and dump visibilities]
+    GPU --> DRAIN[Wait for transfers and stop writers]
 ```
 
-Key points the diagram doesn't show directly:
-- **Double-buffer safety**: a landing-pool half's WRs are only reposted after its *previous*
-  relocation graph replay is confirmed done (`cudaEventQuery`), so the NIC never overwrites data the
-  relocation kernel hasn't read yet.
-- **Placement arithmetic is shared, not duplicated**: `resolve_gpu_slot()` (on `ProcessorStateBase`,
-  implemented by `ProcessorState<T,...>`) calls the same `locate_packet()`/`packet_index_for_buffer()`
-  the reactive path uses (`spatial.hpp`) — the two paths can never numerically diverge.
-  `GPUPipeline::gpu_landing_samples_ptr`/`gpu_landing_scales_ptr` (`pipeline_base.hpp`) expose the
-  device buffers `resolve_gpu_slot()` resolves addresses into.
-- **Validated at 32 channels/4-FPGA** against a synthetic busy-kernel proxy and the real
-  `LambdaGPUPipeline` (`apps/bench_gpudirect_scatter.cu`, `apps/bench_gpu.cu --relocation-check`) —
-  64-channel validation is deferred pending production-scale GPU memory.
-- **Hardware validation remains separate**: the reviewer container includes libibverbs
-  headers and compiles the capture backend, but the offline replay does not exercise NIC DMA.
-  Placement and scatter tests cannot establish end-to-end GPUDirect correctness on a live NIC.
+### GPU resource and graph ownership
+
+Per-buffer `PipelineResources` structs in the baseline, `starspin`, adaptive,
+beam spectra, projection, and pulsar pipelines are noncopyable and nonmovable.
+Holding them in a `std::deque` constructs each buffer at a stable address.
+`ManagedCufftPlan` similarly owns a noncopyable, nonmovable cuFFT handle.
+
+In `AdaptiveBeamPipeline`, native fine-channelized processing configures TCC
+with the active receiver count, sizes its beam input buffer to the retained fine
+channels, and sizes coarse filter matrices to the coarse decomposition channels.
+Weights-only mode skips covariance, eigendecomposition, and spatial-filter
+allocations as well as solver and projection-GEMM handles.
+
+`capture_cuda_graph` (`include/spatial/cuda_graph.hpp`) encapsulates CUDA graph
+recording, instantiation, and failed-capture cleanup for pipelines that use
+graphs. If recording fails, it ends stream capture cleanly so the stream falls
+back to eager execution.
+
+### Output transfers and steering setup
+
+Pipelines use `include/spatial/output_transfer.hpp` to copy contiguous beam,
+FFT, visibility, and eigenmode outputs asynchronously on the pipeline's CUDA
+stream. A rejected writer reservation skips the copy. Accepted transfers enqueue
+one host callback that marks the output block complete after all copies finish
+(eigenvalues and eigenvectors share a single completion callback). Arrival flags
+are copied before ingest can release the input buffer; adaptive eigenmode counts
+complete on their own callback so beam publication waits for both payload and
+counts.
+
+```mermaid
+flowchart LR
+    RESERVE[Reserve writer block] --> VALID{Writer attached?}
+    VALID -->|No| SKIP[Skip transfer]
+    VALID -->|Yes| COPY[Enqueue GPU to host copies]
+    COPY --> CALLBACK[Notify output after copies finish]
+    CALLBACK --> READY{All block inputs ready?}
+    ARRIVALS[Arrival flags copied before input release] --> READY
+    COUNTS[Adaptive counts complete separately] --> READY
+    READY -->|Yes| WRITE[Writer publishes block]
+```
+
+`make_beam_steering` (`include/spatial/beam_steering.hpp`) constructs
+`BeamSteering<T>` for observing, beamformed bandpass, adaptive bandpass, and
+pulsar folding applications. It loads steering gains only for tracked,
+calibrated beams, selecting the coarse or fine gain loader and receiver order
+required by the caller. `BeamSteering` owns an immutable calibration snapshot
+copied at construction so moving it into a pipeline keeps the gains valid.
+
+### CPU worker handoff
+
+`ProcessorState` splits each producer packet range across the coordinator thread
+and its helper workers, waiting for active helpers before checking buffer
+completion. Setting `ProcessorState::use_worker_mailboxes` selects a cache-line-
+separated per-worker mailbox handoff instead of the default shared-counter
+barrier. Workers publish completion generations after finishing their copies,
+and an explicit exit flag coordinates shutdown.
+
+`bench_processor --four-fpga` compares 32-channel, four-FPGA throughput with
+four producers and three helpers (`--mailboxes` selects the mailbox handoff, and
+`--profile-dispatch` separates residual barrier wait from coordinator copy work).
 
 ## 2. `LambdaConfig` — the shape contract
 
-Every type used across ingest, GPU processing, and output is derived from one compile-time struct,
-`LambdaConfig<...>` (`include/spatial/packet_formats.hpp`), parameterized by channel/receiver/beam
-counts etc. Apps instantiate their own concrete `Config` from `NR_OBSERVING_*` CMake cache
-variables and thread it through everything as a template parameter.
+Every array type across ingest, GPU processing, and output derives from one
+compile-time struct, `LambdaConfig<...>` (`include/spatial/packet_formats.hpp`),
+parameterized by channel, FPGA, receiver, packet, beam, and fine-channel counts.
+Applications instantiate a concrete `Config` from `NR_OBSERVING_*` CMake
+definitions and pass it as a template parameter throughout `ProcessorState`,
+`GPUPipeline`, and `Output`.
 
 ```mermaid
 flowchart TD
@@ -133,55 +157,48 @@ flowchart TD
 
 ## 3. `Lambda*Pipeline` variants
 
-All variants implement the `GPUPipeline` interface (`include/spatial/pipeline_base.hpp`) and share
-`LambdaPipelineIngest<T>::ingest_and_scale` (`pipeline/common.hpp`) as their first step.
+All eight pipeline variants implement `GPUPipeline`
+(`include/spatial/pipeline_base.hpp`) and share
+`LambdaPipelineIngest<T>::ingest_and_scale` (`include/spatial/pipeline/common.hpp`)
+as their initial scaling stage (except the fused raw-packet path used by
+fine-channelized `starspin` and `AdaptiveBeamPipeline`).
 
-All eight variants share the same pre-correlation fine-channelization wiring (`FineChannelizer<T>`,
-`reorder_to_filter_input`/`channelizer_output_to_*` in `spatial.cuh` — see Section 6 and
-`CLAUDE.md`'s `NR_OBSERVING_FINE_CHANNELS`/`NR_OBSERVING_FINE_CHANNEL_EDGE_TRIM` docs), gated
-`if constexpr (T::NR_FINE_CHANNELS > 1)` so the `NR_FINE_CHANNELS == 1` path stays byte-for-byte
-identical to the pre-channelization behaviour. For the pipelines whose only spectral-resolution
-source was a whole-band FFT (`LambdaGPUPipeline`, `LambdaAntennaSpectraPipeline`,
-`LambdaBeamformedSpectraPipeline`, `LambdaAdaptiveBeamformedSpectraPipeline`), that FFT is deleted
-entirely once channelized — gpu-filter's fine channels provide the spectral resolution directly, so
-running an FFT on top would be redundant. `LambdaCorrBeamOnlyGPUPipeline` never had that
-whole-band-FFT dependency (it's benchmark-only), but its fused single-kernel packet-to-correlator/
-packet-to-beamformer path had no seam for a channelizer at `NR_FINE_CHANNELS == 1`, so it's the one
-variant where the two branches are genuinely different code shapes rather than the same path at a
-different width.
+All variants support pre-correlation fine channelization via `FineChannelizer<T>`
+and the layout kernels in `include/spatial/spatial.cuh`, selected at compile
+time with `if constexpr (T::NR_FINE_CHANNELS > 1)`. The edge-channel trim
+(`NR_FINE_CHANNEL_EDGE_TRIM`, plus optional `NR_FINE_CHANNEL_LOWER_EXTRA_TRIM`)
+is applied uniformly by `channelizer_output_to_corr_input`,
+`channelizer_output_to_col_maj_cons`, and `channelizer_output_to_antenna_power`.
+When `NR_FINE_CHANNELS > 1`, `gpu-filter` provides the spectral resolution so
+pipelines that run a whole-band post-beamform FFT at `NR_FINE_CHANNELS == 1`
+omit that FFT. In `LambdaCorrBeamOnlyGPUPipeline`, the `NR_FINE_CHANNELS == 1`
+branch uses fused single-kernel packet-to-correlator/beamformer kernels while
+the `NR_FINE_CHANNELS > 1` branch runs the full alignment and channelizer stage.
 
-| Pipeline | Purpose | Correlates? | Beamforms? | Eigendecomposes? | Spectral output? |
-|---|---|---|---|---|---|
-| `LambdaGPUPipeline` | Baseline correlate+beamform+dump visibilities | yes | yes | yes | pre-correlation fine channels (FFT deleted when channelized) |
-| `LambdaAntennaSpectraPipeline` | Per-antenna spectra only | no | no | no | pre-correlation fine channels (FFT deleted when channelized) |
-| `LambdaBeamformedSpectraPipeline` | Beamformed spectra, no correlation | no | yes | no | pre-correlation fine channels (FFT deleted when channelized) |
-| `LambdaAdaptiveBeamformedSpectraPipeline` | RFI-mitigated beamforming via eigen-projection | yes | yes (x2: raw + projected) | yes | pre-correlation fine channels (post-beam FFT/edge-trim deleted when channelized) |
-| `LambdaCorrBeamOnlyGPUPipeline` | Benchmark-only correlation+beamforming, no FFT output | yes | yes | no | pre-correlation fine channels (disabled path keeps its fused fast-path kernels unchanged) |
-| `LambdaProjectionPipeline` | Accumulates projection matrices for RFI mitigation | yes | no | yes | offline only |
-| `LambdaPulsarFoldPipeline` | Folds beamformed time series for pulsar timing | yes (RFI-mitigate mode only) | yes | varies | no (folding is external, via DSPSR) |
-| `LambdaStarspinPipeline` | Correlation-only: ingest+align+fine-channelize+correlate, visibilities only | yes | no | no | pre-correlation fine channels (no FFT/beamform ever) |
-
-All eight support `NR_FINE_CHANNELS > 1` as of this rollout; the edge-channel trim
-(`NR_FINE_CHANNEL_EDGE_TRIM`) is applied uniformly by the shared `channelizer_output_to_corr_input`/
-`channelizer_output_to_col_maj_cons`/`channelizer_output_to_antenna_power` kernels, not
-per-pipeline.
+| Pipeline | Purpose | Correlates? | Beamforms? | Eigendecomposes? | Spectral output |
+| --- | --- | --- | --- | --- | --- |
+| `LambdaGPUPipeline` | Baseline correlate, eigendecompose, and beamform | Yes | Yes | Yes | Fine channels when `NR_FINE_CHANNELS > 1`; whole-band FFT when `== 1` |
+| `LambdaAntennaSpectraPipeline` | Per-antenna power spectra | No | No | No | Fine-channel power when `> 1`; whole-band FFT when `== 1` |
+| `LambdaBeamformedSpectraPipeline` | Beamformed spectra | No | Yes | No | Fine-channel or whole-band spectra |
+| `LambdaAdaptiveBeamformedSpectraPipeline` / `AdaptiveBeamPipeline` | RFI-mitigated beamforming via eigen-projection | Yes (except weights-only) | Yes (unfiltered + filtered) | Yes (except weights-only) | Fine channels when `> 1`; whole-band FFT when `== 1` |
+| `LambdaCorrBeamOnlyGPUPipeline` | Benchmark correlation and beamforming | Yes | Yes | No | Fine channels when `> 1`; fused fast path when `== 1` |
+| `LambdaProjectionPipeline` | Accumulates RFI projection matrices | Yes | No | Yes | Offline only |
+| `LambdaPulsarFoldPipeline` | Beamformed voltage or detected intensity to PSRDADA | In RFI-mitigate mode | Yes | In RFI-mitigate mode | External folding via DSPSR |
+| `LambdaStarspinPipeline` | Correlation-only visibility pipeline | Yes | No | No | Fine channels when `> 1`; coarse channels when `== 1` |
 
 ## 4. `LambdaGPUPipeline` stage detail
 
-The most complete variant — correlate, beamform, RFI-mitigate via eigendecomposition, and
-accumulate visibilities. Three of its stages are captured as CUDA graphs (`graph_align`,
-`graph_pre_corr`, `graph_post`) when `SPATIAL_DISABLE_CUDA_GRAPH` isn't set; cuSOLVER stays eager
-because it does host-side bookkeeping per call that graph replay wouldn't redo.
+`LambdaGPUPipeline` runs correlation, eigendecomposition, beamforming, and
+visibility accumulation. Three stages are captured as CUDA graphs (`graph_align`,
+`graph_pre_corr`, `graph_post`) unless `SPATIAL_DISABLE_CUDA_GRAPH` is set;
+cuSOLVER runs eagerly because its host bookkeeping executes per call.
 
-`NR_FINE_CHANNELS` (a `LambdaConfig` template parameter, default 1) controls pre-correlation
-channelization via ASTRON's `gpu-filter` PFB (Section 6). With `NR_FINE_CHANNELS == 1` the
-pipeline behaves exactly as before channelization was added: `aligned_to_corr_input` reshapes
-`samples_reordered` straight into TCC's `correlator_input`, and the (now-deleted for the
-channelized path) whole-band post-beamform FFT still runs. With `NR_FINE_CHANNELS > 1`, the
-channelizer step replaces `aligned_to_corr_input`, correlation/beamforming/eigendecomposition all
-operate on the widened `NR_CHANNELS = NR_FPGA_CHANNELS * NR_FINE_CHANNELS`, the old
-`apply_fine_delay_correction` path is retired, and the whole-band FFT is skipped (the fine
-channels themselves are now the spectral decomposition).
+When `NR_FINE_CHANNELS == 1`, `aligned_to_corr_input` feeds `samples_reordered`
+directly into TCC (with optional `apply_fine_delay_correction`), and a whole-band
+cuFFT follows beamforming. When `NR_FINE_CHANNELS > 1`, `FineChannelizer`
+subdivides each coarse channel before correlation, widening `NR_CHANNELS` to
+`NR_FPGA_CHANNELS * NR_EFFECTIVE_FINE_CHANNELS`, and the post-beamforming FFT is
+omitted.
 
 ```mermaid
 flowchart TD
@@ -201,7 +218,7 @@ flowchart TD
     subgraph graph_pre_corr["enqueue_pre_corr (graph_pre_corr)"]
         G["aligned_to_corr_input"] --> H["TCC correlator.launchAsync"]
         E -- yes --> CH1["reorder_to_filter_input<br/>(__half → contiguous float2 per coarse channel)"]
-        CH1 --> CH2["FineChannelizer::launchAsync<br/>(1 gpu-filter Filter per coarse channel)"]
+        CH1 --> CH2["FineChannelizer::launchAsync<br/>(shared gpu-filter Filter)"]
         CH2 --> CH3["channelizer_output_to_corr_input<br/>(gather connected receivers into TCC input)"]
         CH3 --> H
         H --> I["corr_to_trimmed"]
@@ -213,7 +230,7 @@ flowchart TD
 
     subgraph graph_post["enqueue_post_eigen (graph_post)"]
         L --> M["accumulate_visibilities"]
-        H --> N["corr_input_to_col_maj_cons<br/>(sources from correlator_input, not samples_reordered --<br/>same data TCC reads, so beamforming sees fine channels too)"]
+        H --> N["corr_input_to_col_maj_cons<br/>(reads correlator_input so beamforming sees fine channels)"]
         N --> O["ccglib GEMM (beamforming)"]
         O --> P["beam_ccglib_to_half_output"]
         P --> Q{"NR_FINE_CHANNELS > 1?"}
@@ -221,56 +238,46 @@ flowchart TD
 
     Q -- no --> R["cufftXtExec (whole-band FFT)"]
     R --> S["detect_and_downsample_fft"]
-    Q -- yes --> V2["skipped: fine channels are<br/>already the spectral decomposition"]
+    Q -- yes --> V2["omitted: fine channels provide spectral resolution"]
 
     M --> T["Visibilities → HDF5 / eigen output"]
     S --> U["Spectra → Redis"]
-    O --> V["Beams → PSRDADA / HDF5<br/>(widened NR_CHANNELS when channelized)"]
+    O --> V["Beams → HDF5"]
 ```
 
 ## 5. External library dependencies
 
 ```mermaid
 flowchart LR
-    spatial["spatial (static lib, src/)"] --> tcc["tcc<br/>(Tensor Core Correlator, NVRTC JIT)"]
+    spatial["spatial (static lib, src/)"] --> tcc["tcc<br/>(Tensor-Core Correlator, NVRTC JIT)"]
     spatial --> ccglib["ccglib<br/>(GEMM for beamforming)"]
     spatial --> cutensor["cuTENSOR<br/>(axis permutations)"]
     spatial --> cusolver["cuSOLVER<br/>(eigendecomposition)"]
-    spatial --> cufft["cuFFT<br/>(whole-band spectral output, NR_FINE_CHANNELS==1 only)"]
-    spatial --> filter["filter<br/>(ASTRON gpu-filter PFB, NVRTC JIT --<br/>pre-correlation fine channelization)"]
+    spatial --> cufft["cuFFT<br/>(whole-band spectra when NR_FINE_CHANNELS==1)"]
+    spatial --> filter["filter<br/>(ASTRON gpu-filter PFB, NVRTC JIT)"]
     spatial --> hdf5["HighFive / HDF5"]
-    spatial --> casacore["CasaCore / CFITSIO"]
+    spatial --> casacore["CasaCore (measures for pointing.cpp)"]
     tcc --> cudawrappers["cudawrappers<br/>(cu:: device/stream wrappers)"]
     ccglib --> cudawrappers
     filter --> cudawrappers
-    filter --> cufftdx["cuFFTDx / mathdx<br/>(device-side FFT, fetched via<br/>libfilter/CMakeLists.txt)"]
+    filter --> cufftdx["cuFFTDx / mathdx<br/>(device-side FFT)"]
     filter --> boost["Boost::multi_array<br/>(host-side FIR tap design)"]
     apps["apps/* binaries"] --> spatial
     apps --> psrdada["PSRDADA (ring buffers)"]
     apps --> redis["redis-plus-plus"]
 ```
 
-## 6. How gpu-filter works: fusing FIR + FFT into one NVRTC kernel via cuFFTDx
+## 6. How `gpu-filter` fuses FIR + FFT into one NVRTC kernel
 
-ASTRON's `gpu-filter` (`extern`-equivalent fetched target `filter`, source at
-`_deps/gpu-filter-src` once CMake configures) is a polyphase filterbank (PFB): a per-tap FIR
-filter followed by an FFT, the standard two-stage channelizer used throughout radio astronomy.
-What makes it fast enough for this pipeline's real-time budget is *how* those two stages are
-combined — understanding that requires looking at `libfilter/kernel/FilterAndCorrect.cu`, the
-single CUDA source file that does all the actual work.
+ASTRON's `gpu-filter` (CMake target `filter`) implements a polyphase filterbank
+(PFB): a per-tap FIR filter followed by an FFT. Because a PFB performs few
+multiply-adds per input sample, it is memory-bandwidth-bound. Running FIR
+filtering, cuFFT, and output corrections as three separate kernels would read
+and write global memory three times per sample.
 
-### One kernel, not three
-
-A naive PFB implementation looks like three separate passes: a FIR-filter kernel, a call into
-cuFFT (a full library round-trip: enqueue, execute, synchronize), and a correction/output kernel
-— each stage reading its input from global memory and writing its output back to global memory
-for the next stage to re-read. PFBs are inherently *memory-bandwidth-bound*, not
-compute-bound (a small number of multiply-adds per input sample), so that repeated
-global-memory round-tripping between stages would dominate the runtime.
-
-gpu-filter instead does everything in **one kernel launch**, `filterAndCorrect`
-(`FilterAndCorrect.cu:418`), split into three *device functions* called back-to-back within that
-one kernel body:
+`gpu-filter` instead fuses all three stages into a single kernel launch
+(`filterAndCorrect` in `libfilter/kernel/FilterAndCorrect.cu`), keeping
+intermediate data in shared memory and registers:
 
 ```mermaid
 flowchart LR
@@ -284,92 +291,54 @@ flowchart LR
     end
 ```
 
-1. `readInputAndDoFIRfiltering` — reads raw input samples once from global memory, applies the
-   per-tap FIR convolution, and writes the result into **shared memory** (`fft_data`), never
-   touching global memory again for this stage.
-2. `doFFT` — runs the FFT directly on that shared-memory buffer.
-3. `doCorrectionsTransposeAndWriteOutput` — applies FFT-shift, bandpass weights, delay/phase
-   correction, and writes the final result to global memory — the *only* other global-memory
-   write in the whole kernel.
+1. `readInputAndDoFIRfiltering` reads raw input samples from global memory,
+   applies the forward-looking FIR convolution across ticks `[T, T + NR_TAPS - 1]`,
+   and writes the result into shared memory (`fft_data`). The extra `NR_TAPS - 1`
+   samples reserved by `Filter::InputType` are trailing look-ahead zero-padding
+   at the end of each block.
+2. `doFFT` executes the FFT in place on shared memory using NVIDIA **cuFFTDx**,
+   a header-only template library that the compiler inlines directly into
+   `filterAndCorrect`.
+3. `doCorrectionsTransposeAndWriteOutput` applies FFT-shift, bandpass weights,
+   and optional delay correction, writing the final channelized samples once to
+   global memory.
 
-Global memory is touched exactly twice: once to read the raw samples, once to write the final
-channelized output. Everything in between — the FIR-filtered samples and the FFT's
-intermediate/output values — lives in shared memory and registers for the lifetime of one kernel
-launch.
+### Runtime NVRTC specialization and launch constraints
 
-### Why cuFFTDx makes step 2 possible
+- **NVRTC compilation**: `FFT_SIZE`, `NR_RECEIVERS`, `NR_TIMES_PER_ITERATION`,
+  and sample formats are set by `LambdaConfig` at application build time, so
+  `Filter`'s constructor compiles the embedded `FilterAndCorrect.cu` source once
+  via NVRTC with those dimensions passed as `-D` macros. `FineChannelizer<T>`
+  constructs one shared `Filter` instance and reuses it across coarse channels.
+- **Numeric `sm_70+` architecture**: `gpu-filter`'s `CMakeLists.txt` compares
+  `CMAKE_CUDA_ARCHITECTURES` numerically against `70` (cuFFTDx requires Volta or
+  newer). Pass a numeric value such as `-DCMAKE_CUDA_ARCHITECTURES=89` or `80`
+  at configure time rather than `native`.
+- **`cu::Stream` launch overload**: `FineChannelizer::launchAsync` calls
+  `Filter::launchAsync` through the `cu::Stream` overload with non-owning stream
+  and device-memory wrappers, because the raw-pointer overload hung inside
+  `cuLaunchKernel` during isolated testing.
 
-Step 2 is only able to "just operate on the shared-memory buffer already in place" because the
-FFT itself isn't a call into the cuFFT *library* (a separate compiled binary, invoked via a
-runtime API, that expects its own device-memory input/output pointers and manages its own
-kernel launches) — it's **cuFFTDx**, NVIDIA's header-only, template-based *device-side* FFT
-library. cuFFTDx generates an FFT implementation as inlinable C++ device code, at compile time,
-specialized for a fixed size/precision/direction/architecture:
+### Library-specific gotchas
 
-```cpp
-using FFT = decltype(Block() + Size<FFT_SIZE>() + Type<fft_type::c2c>() +
-                      Direction<fft_direction::forward>() + Precision<float>() +
-                      FFTsPerBlock<NR_TIMES_PER_ITERATION>() + SM<__CUDA_ARCH__>());
-...
-FFT().execute(thread_data, shared_memory);   // called from inside filterAndCorrect
-```
-
-Because `FFT` is a genuine C++ type (not a runtime handle), `FFT().execute(...)` is just another
-function call *within* `filterAndCorrect` — the compiler inlines/specializes the whole FFT
-computation into the same kernel body as the FIR and correction stages, operating on data that's
-already sitting in shared memory rather than requiring a separate kernel launch with its own
-memory transfers. This is the mechanism that makes the "one kernel touches global memory twice"
-design possible at all: a library-call FFT (cuFFT) fundamentally can't be inlined this way, since
-it's a separate compiled unit invoked through a runtime API boundary.
-
-cuFFTDx also picks the optimal thread-block shape for the specialized FFT at compile time and
-exposes it as a `__device__` global (`block_dim`, `FilterAndCorrect.cu:471`) — `Filter`'s
-constructor reads this back via `cu::memcpyDtoH(&blockDim, filterModule.getGlobal("block_dim"),
-...)` (`Filter.cc:136-140`) rather than the caller needing to hand-tune launch parameters.
-
-### Why NVRTC (runtime compilation), not a precompiled library
-
-`FFT_SIZE` (from `FilterArgs::nrChannels`), `NR_RECEIVERS`, `NR_TIMES_PER_ITERATION`, and the
-sample formats are all only known when the pipeline constructs its `LambdaConfig` at
-**build time of this repo**, but gpu-filter itself is a prebuilt/fetched dependency — it can't
-know those values when *it's* compiled. Like `tcc` (the correlator), gpu-filter resolves this by
-compiling `FilterAndCorrect.cu` at **runtime**, once, in `Filter`'s constructor
-(`Filter.cc:25-127`, `compileModule`): the source is embedded in `libfilter.a` as a linked binary
-blob, and `Filter`'s constructor calls it via NVRTC with every dimension baked in as a `-D`
-preprocessor define (`-DNR_CHANNELS=32 -DNR_RECEIVERS=10 ...`), producing a `cu::Module` (PTX)
-specialized for the pipeline's shapes. `FineChannelizer<T>` constructs one shared
-`Filter` instance up front and reuses it across coarse channels.
-
-### The sm_70+ requirement
-
-`gpu-filter`'s own `CMakeLists.txt` hard-fails configure if `CMAKE_CUDA_ARCHITECTURES < 70`
-(`libfilter/CMakeLists.txt`, `setup_mathdx`) — cuFFTDx requires Volta (sm_70) or newer for the
-warp-level primitives and shared-memory features its generated FFT code relies on. In this
-container that check is actually broken against the repo's own `CMAKE_CUDA_ARCHITECTURES=native`
-default (a string, not a resolved number, at the point gpu-filter's check runs — see the build
-section of this repo's `CLAUDE.md`); pass an explicit numeric value (e.g.
-`-DCMAKE_CUDA_ARCHITECTURES=89` for an RTX 4060) at configure time to work around it.
-
-### gpu-filter launch compatibility
-
-`FineChannelizer::launchAsync` uses the `cu::Stream` overload with non-owning
-stream and memory wrappers. The raw-pointer overload previously hung inside
-`cuLaunchKernel` in a standalone reproducer. The underlying cause was not
-established; retain the working overload unless a regression test demonstrates
-that the alternative is safe.
+- **TCC**: Data points per block = `128 / NR_BITS_PER_COMPONENT` (16 for 8-bit,
+  8 for fp16). `NR_POLARIZATIONS` must be 2.
+- **ccglib**: The second GEMM operand must be column-major in its row and column
+  dimensions only; batch and complex dimensions remain row-major.
+- **cuTENSOR**: Assumes column-major modes; `src/tensor.cpp` reverses modes and
+  extents so calling code works in row-major order. Keep mode labels scoped to
+  the tensors actually read and written by each permutation.
 
 ## 7. `LambdaStarspinPipeline` stage detail
 
-The leanest variant correlates and dumps visibilities. For fine-channelized
-Starspin, one kernel reads raw packets, applies scales and gains, selects the
-delayed canonical samples, and writes the PFB input. The non-channelized path
-retains the original half conversion and alignment stages.
+`LambdaStarspinPipeline` is the correlation-only visibility pipeline. When
+`NR_FINE_CHANNELS > 1`, a fused kernel reads raw int8 packets, applies scales
+and optional gains, aligns integer FPGA delays into canonical receiver order,
+and writes the PFB input directly. When `NR_FINE_CHANNELS == 1`, it runs the
+half-precision conversion and alignment stages directly into TCC.
 
-Two stages are captured as CUDA graphs (`graph_align`, `graph_corr`) when
-`SPATIAL_DISABLE_CUDA_GRAPH` isn't set. Unlike `LambdaGPUPipeline` there's no
-eigendecomposition/beamforming section to keep separate and eager, so `accumulate_visibilities`
-runs eagerly right after `graph_corr` (a single cheap kernel call) rather than needing a third
-graph.
+Two stages (`graph_align` and `graph_corr`) are captured as CUDA graphs unless
+`SPATIAL_DISABLE_CUDA_GRAPH` is set, followed by eager `accumulate_visibilities`.
 
 ```mermaid
 flowchart TD
@@ -379,7 +348,7 @@ flowchart TD
         B["fused raw-to-PFB input<br/>(scale, gain, delay, canonical order, half rounding)"]
     end
 
-    B --> E["36-receiver PFB input"]
+    B --> E["active-receiver PFB input"]
 
     subgraph graph_corr["enqueue_corr (graph_corr)"]
         E --> CH2["FineChannelizer::launchAsync<br/>(one shared gpu-filter instance)"]
@@ -391,8 +360,7 @@ flowchart TD
     M --> T["Visibilities → HDF5"]
 ```
 
-Starspin retains all 40 FPGA receiver slots in packet ingest. In the
-four-FPGA/40-coarse-channel production target, the canonical stream map puts
-four disconnected slots last. The fused preparation writes only the first 36
-connected receivers, so the PFB and TCC both process 36 receivers. TCC emits
-666 packed baselines and handles a partial final 32-receiver tile directly.
+Packet ingest retains all 40 FPGA receiver slots. In four-FPGA targets with at
+least 40 coarse channels, the canonical stream map places four disconnected
+slots last, so the fused preparation writes the first 36 connected receivers to
+the PFB and TCC (666 packed baselines using a partial 32-receiver tile).

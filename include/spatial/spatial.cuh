@@ -2,6 +2,7 @@
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
+#include <stdexcept>
 #include <stdint.h>
 #include <stdio.h>
 __global__ void convert_int8_to_half_kernel(const int8_t *d_input,
@@ -29,10 +30,12 @@ void accumulate_visibilities(const float *d_visibilities,
                              cudaStream_t stream);
 
 // Accumulate directly from TCC CorrelatorOutput into TrimmedVisibilities
-// accumulator, fusing visCorrToBaseline + D2D trim + visBaselineTrimmedToTrimmed
+// accumulator, fusing visCorrToBaseline + D2D trim +
+// visBaselineTrimmedToTrimmed
 // + accumulate_visibilities into one kernel pass.
-// corr_out layout: float[n_channels][n_baselines][n_pol][n_pol][2] (CorrelatorOutput)
-// accum layout:    float[n_channels][n_unpadded][n_pol][n_pol][2] (TrimmedVisibilities)
+// corr_out layout: float[n_channels][n_baselines][n_pol][n_pol][2]
+// (CorrelatorOutput) accum layout:
+// float[n_channels][n_unpadded][n_pol][n_pol][2] (TrimmedVisibilities)
 // inner_stride = n_pol * n_pol * 2 (= 8 for NR_POL=2)
 void accumulate_visibilities_from_corr(const float *corr_out, float *accum,
                                        int n_channels, int n_baselines,
@@ -41,7 +44,8 @@ void accumulate_visibilities_from_corr(const float *corr_out, float *accum,
 
 // Fuses visCorrToBaseline + D2D trim + visBaselineTrimmedToTrimmed into one
 // kernel (no accumulation -- accumulate_visibilities stays in post_eigen so
-// cuSOLVER staggering prevents concurrent atomic contention on the accumulator).
+// cuSOLVER staggering prevents concurrent atomic contention on the
+// accumulator).
 void corr_to_trimmed(const float *corr_out, float *trimmed, int n_channels,
                      int n_baselines, int n_unpadded, int inner_stride,
                      cudaStream_t stream);
@@ -59,9 +63,9 @@ template <size_t NR_CHANNELS, size_t NR_POLARIZATIONS, size_t NR_RECEIVERS,
 __global__ void aligned_to_corr_input_kernel(const __half *input,
                                              __half *corr_input) {
   constexpr size_t COMPLEX = 2;
-  constexpr size_t NR_BLOCKS_FOR_CORRELATION =
-      NR_PACKETS_FOR_CORRELATION * NR_TIME_STEPS_PER_PACKET /
-      NR_TIMES_PER_BLOCK;
+  constexpr size_t NR_BLOCKS_FOR_CORRELATION = NR_PACKETS_FOR_CORRELATION *
+                                               NR_TIME_STEPS_PER_PACKET /
+                                               NR_TIMES_PER_BLOCK;
   constexpr size_t NR_CORR_RECEIVERS =
       NR_RECEIVERS < NR_PADDED_RECEIVERS ? NR_RECEIVERS : NR_PADDED_RECEIVERS;
 
@@ -79,10 +83,10 @@ __global__ void aligned_to_corr_input_kernel(const __half *input,
     rem /= NR_POLARIZATIONS;
     const size_t receiver = rem % NR_CORR_RECEIVERS;
     rem /= NR_CORR_RECEIVERS;
-    const size_t sample = rem % (NR_PACKETS_FOR_CORRELATION *
-                                 NR_TIME_STEPS_PER_PACKET);
-    const size_t c = rem / (NR_PACKETS_FOR_CORRELATION *
-                            NR_TIME_STEPS_PER_PACKET);
+    const size_t sample =
+        rem % (NR_PACKETS_FOR_CORRELATION * NR_TIME_STEPS_PER_PACKET);
+    const size_t c =
+        rem / (NR_PACKETS_FOR_CORRELATION * NR_TIME_STEPS_PER_PACKET);
 
     const size_t packet = sample / NR_TIME_STEPS_PER_PACKET;
     const size_t time_in_packet = sample % NR_TIME_STEPS_PER_PACKET;
@@ -91,18 +95,17 @@ __global__ void aligned_to_corr_input_kernel(const __half *input,
     const size_t fpga = receiver / NR_RECEIVERS_PER_PACKET;
     const size_t receiver_in_packet = receiver % NR_RECEIVERS_PER_PACKET;
 
-    const size_t input_idx =
-        ((((((fpga * NR_PACKETS_FOR_CORRELATION + packet) *
-                 NR_TIME_STEPS_PER_PACKET +
-             time_in_packet) *
-                NR_CHANNELS +
-            c) *
-               NR_RECEIVERS_PER_PACKET +
-           receiver_in_packet) *
-              NR_POLARIZATIONS +
-          p) *
-             COMPLEX +
-         z);
+    const size_t input_idx = ((((((fpga * NR_PACKETS_FOR_CORRELATION + packet) *
+                                      NR_TIME_STEPS_PER_PACKET +
+                                  time_in_packet) *
+                                     NR_CHANNELS +
+                                 c) *
+                                    NR_RECEIVERS_PER_PACKET +
+                                receiver_in_packet) *
+                                   NR_POLARIZATIONS +
+                               p) *
+                                  COMPLEX +
+                              z);
 
     const size_t output_idx =
         ((((((c * NR_BLOCKS_FOR_CORRELATION + block) * NR_PADDED_RECEIVERS +
@@ -111,7 +114,7 @@ __global__ void aligned_to_corr_input_kernel(const __half *input,
             p) *
                NR_TIMES_PER_BLOCK +
            time_in_block) *
-              COMPLEX) +
+          COMPLEX) +
          z);
 
     corr_input[output_idx] = input[input_idx];
@@ -133,11 +136,11 @@ void aligned_to_corr_input(const __half *input, __half *corr_input,
                 "correlation samples must divide evenly into blocks");
 
   constexpr size_t COMPLEX = 2;
-  constexpr size_t total = NR_CHANNELS * NR_PACKETS_FOR_CORRELATION *
-                           NR_TIME_STEPS_PER_PACKET *
-                           (NR_RECEIVERS < NR_PADDED_RECEIVERS
-                                ? NR_RECEIVERS : NR_PADDED_RECEIVERS) *
-                           NR_POLARIZATIONS * COMPLEX;
+  constexpr size_t total =
+      NR_CHANNELS * NR_PACKETS_FOR_CORRELATION * NR_TIME_STEPS_PER_PACKET *
+      (NR_RECEIVERS < NR_PADDED_RECEIVERS ? NR_RECEIVERS
+                                          : NR_PADDED_RECEIVERS) *
+      NR_POLARIZATIONS * COMPLEX;
   constexpr int threads = 256;
   const int blocks = static_cast<int>((total + threads - 1) / threads);
   aligned_to_corr_input_kernel<
@@ -152,15 +155,17 @@ void aligned_to_corr_input(const __half *input, __half *corr_input,
 // input conversion without materializing the intermediate half buffers.
 template <size_t NR_CHANNELS, size_t NR_FPGA, size_t NR_RECV_PER_FPGA,
           size_t NR_RECEIVERS, size_t NR_ACTIVE_RECEIVERS, size_t NR_POL,
-          size_t NR_PACKETS, size_t NR_TIME, size_t NR_FINE, size_t NR_TAPS>
+          size_t NR_PACKETS, size_t NR_TIME, size_t NR_FINE, size_t NR_TAPS,
+          size_t NR_CORR_RECEIVERS = 0>
 __global__ void starspin_raw_to_filter_input_kernel(
     const char2 *__restrict__ raw, const int16_t *__restrict__ scales,
     const float2 *__restrict__ gains, const int *__restrict__ delays,
     const int *__restrict__ recv_perm, const int *__restrict__ pol_perm,
-    float2 *__restrict__ filter_input) {
+    float2 *__restrict__ filter_input, __half2 *__restrict__ corr_input) {
   constexpr size_t REAL_TIME = NR_PACKETS * NR_TIME;
   constexpr size_t INPUT_TIME = REAL_TIME + (NR_TAPS - 1) * NR_FINE;
-  constexpr size_t TOTAL = NR_CHANNELS * NR_ACTIVE_RECEIVERS * NR_POL * INPUT_TIME;
+  constexpr size_t TOTAL =
+      NR_CHANNELS * NR_ACTIVE_RECEIVERS * NR_POL * INPUT_TIME;
   for (size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
        idx < TOTAL; idx += static_cast<size_t>(blockDim.x) * gridDim.x) {
     size_t rem = idx;
@@ -178,21 +183,38 @@ __global__ void starspin_raw_to_filter_input_kernel(
     const int src_recv = recv_perm[perm_idx];
     if (src_recv < 0) {
       filter_input[idx] = make_float2(0.0f, 0.0f);
+      if constexpr (NR_CORR_RECEIVERS > 0) {
+        const size_t corr_idx =
+            ((((channel * (REAL_TIME / 8) + time / 8) * NR_CORR_RECEIVERS +
+               recv) *
+                  NR_POL +
+              pol) *
+                 8 +
+             time % 8);
+        corr_input[corr_idx] = __floats2half2_rn(0.f, 0.f);
+      }
       continue;
     }
     const size_t fpga = static_cast<size_t>(src_recv) / NR_RECV_PER_FPGA;
-    const size_t recv_in_fpga = static_cast<size_t>(src_recv) % NR_RECV_PER_FPGA;
+    const size_t recv_in_fpga =
+        static_cast<size_t>(src_recv) % NR_RECV_PER_FPGA;
     const size_t src_pol = static_cast<size_t>(pol_perm[perm_idx]);
     // apply_delays reads from one guard packet plus the FPGA sample offset.
     const size_t src_time = NR_TIME + time + delays[fpga];
     const size_t packet = src_time / NR_TIME;
     const size_t time_in_packet = src_time % NR_TIME;
-    const size_t raw_idx = (((((channel * (NR_PACKETS + 2) + packet) * NR_FPGA +
-                               fpga) * NR_TIME + time_in_packet) *
-                              NR_RECV_PER_FPGA + recv_in_fpga) * NR_POL + src_pol);
-    const size_t scale_idx = (((channel * (NR_PACKETS + 2) + packet) *
-                               NR_RECEIVERS + static_cast<size_t>(src_recv)) *
-                              NR_POL + src_pol);
+    const size_t raw_idx =
+        (((((channel * (NR_PACKETS + 2) + packet) * NR_FPGA + fpga) * NR_TIME +
+           time_in_packet) *
+              NR_RECV_PER_FPGA +
+          recv_in_fpga) *
+             NR_POL +
+         src_pol);
+    const size_t scale_idx =
+        (((channel * (NR_PACKETS + 2) + packet) * NR_RECEIVERS +
+          static_cast<size_t>(src_recv)) *
+             NR_POL +
+         src_pol);
     const size_t gain_idx = ((channel * NR_POL + src_pol) * NR_RECEIVERS +
                              static_cast<size_t>(src_recv));
     const char2 sample = raw[raw_idx];
@@ -205,44 +227,55 @@ __global__ void starspin_raw_to_filter_input_kernel(
     // Match scale_and_convert_to_half followed by reorder_to_filter_input.
     filter_input[idx] = make_float2(__half2float(__float2half_rn(gained_real)),
                                     __half2float(__float2half_rn(gained_imag)));
+    if constexpr (NR_CORR_RECEIVERS > 0) {
+      const size_t corr_idx =
+          ((((channel * (REAL_TIME / 8) + time / 8) * NR_CORR_RECEIVERS +
+             recv) *
+                NR_POL +
+            pol) *
+               8 +
+           time % 8);
+      corr_input[corr_idx] = __floats2half2_rn(gained_real, gained_imag);
+    }
   }
 }
 
 template <size_t NR_CHANNELS, size_t NR_FPGA, size_t NR_RECV_PER_FPGA,
           size_t NR_RECEIVERS, size_t NR_ACTIVE_RECEIVERS, size_t NR_POL,
-          size_t NR_PACKETS, size_t NR_TIME, size_t NR_FINE, size_t NR_TAPS>
-void starspin_raw_to_filter_input(
-    const char2 *raw, const int16_t *scales, const float2 *gains,
-    const int *delays, const int *recv_perm, const int *pol_perm,
-    float2 *filter_input, cudaStream_t stream) {
+          size_t NR_PACKETS, size_t NR_TIME, size_t NR_FINE, size_t NR_TAPS,
+          size_t NR_CORR_RECEIVERS = 0>
+void starspin_raw_to_filter_input(const char2 *raw, const int16_t *scales,
+                                  const float2 *gains, const int *delays,
+                                  const int *recv_perm, const int *pol_perm,
+                                  float2 *filter_input, cudaStream_t stream,
+                                  __half2 *corr_input = nullptr) {
+  static_assert(NR_CORR_RECEIVERS == 0 ||
+                NR_CORR_RECEIVERS >= NR_ACTIVE_RECEIVERS);
+  static_assert(NR_CORR_RECEIVERS == 0 || (NR_PACKETS * NR_TIME) % 8 == 0);
   constexpr size_t INPUT_TIME = NR_PACKETS * NR_TIME + (NR_TAPS - 1) * NR_FINE;
-  constexpr size_t TOTAL = NR_CHANNELS * NR_ACTIVE_RECEIVERS * NR_POL * INPUT_TIME;
+  constexpr size_t TOTAL =
+      NR_CHANNELS * NR_ACTIVE_RECEIVERS * NR_POL * INPUT_TIME;
   constexpr int THREADS = 256;
   const int blocks = static_cast<int>((TOTAL + THREADS - 1) / THREADS);
   starspin_raw_to_filter_input_kernel<
-      NR_CHANNELS, NR_FPGA, NR_RECV_PER_FPGA, NR_RECEIVERS,
-      NR_ACTIVE_RECEIVERS, NR_POL, NR_PACKETS, NR_TIME, NR_FINE, NR_TAPS>
+      NR_CHANNELS, NR_FPGA, NR_RECV_PER_FPGA, NR_RECEIVERS, NR_ACTIVE_RECEIVERS,
+      NR_POL, NR_PACKETS, NR_TIME, NR_FINE, NR_TAPS, NR_CORR_RECEIVERS>
       <<<blocks, THREADS, 0, stream>>>(raw, scales, gains, delays, recv_perm,
-                                       pol_perm, filter_input);
+                                       pol_perm, filter_input, corr_input);
 }
 
-// Gathers samples_reordered (__half[FPGA][PACKET][TIME_IN_PACKET][CHANNEL(coarse)]
-// [RECEIVER_IN_PACKET][POL][COMPLEX], same layout aligned_to_corr_input_kernel reads above) into
-// a contiguous per-coarse-channel [RECEIVER][POL][TIME] complex-float time series -- the input
-// shape FineChannelizer<T>'s gpu-filter Filter instances expect. gpu-filter's FIR kernel
-// (readInputAndDoFIRfiltering in FilterAndCorrect.cu) looks *forward* from each output tick --
-// output tick T is computed from raw input ticks [T, T+NR_TAPS-1] -- so the extra
-// (NR_TAPS-1)*NR_FINE_CHANNELS samples its InputType reserves beyond NR_SAMPLES_PER_CHANNEL are
-// trailing look-ahead for the last output block, not leading history for the first. Real samples
-// are therefore written starting at t_dst=0; the trailing look-ahead region is zero-filled in the
-// same kernel (v1 doesn't carry PFB history/look-ahead across buffers, see FineChannelizer's
-// class comment for the accepted per-buffer edge-transient tradeoff), avoiding a separate
-// full-buffer memset.
+// Gathers samples_reordered
+// (__half[FPGA][PACKET][TIME_IN_PACKET][CHANNEL][RECEIVER_IN_PACKET][POL][COMPLEX])
+// into a contiguous per-coarse-channel [RECEIVER][POL][TIME] complex-float
+// time series for FineChannelizer<T>. Because gpu-filter's FIR kernel reads
+// forward over [t, t + NR_TAPS - 1], real samples start at t_dst = 0 and the
+// trailing (NR_TAPS - 1) * NR_FINE_CHANNELS look-ahead region is zero-filled.
 template <size_t NR_CHANNELS, size_t NR_POLARIZATIONS, size_t NR_RECEIVERS,
           size_t NR_RECEIVERS_PER_PACKET, size_t NR_TIME_STEPS_PER_PACKET,
-          size_t NR_PACKETS_FOR_CORRELATION, size_t NR_TAPS, size_t NR_FINE_CHANNELS>
-__global__ void
-reorder_to_filter_input_kernel(const __half *input, float2 *filter_input) {
+          size_t NR_PACKETS_FOR_CORRELATION, size_t NR_TAPS,
+          size_t NR_FINE_CHANNELS>
+__global__ void reorder_to_filter_input_kernel(const __half *input,
+                                               float2 *filter_input) {
   constexpr size_t NR_TIME_STEPS_FOR_CORRELATION =
       NR_PACKETS_FOR_CORRELATION * NR_TIME_STEPS_PER_PACKET;
   constexpr size_t HISTORY = (NR_TAPS - 1) * NR_FINE_CHANNELS;
@@ -286,11 +319,10 @@ reorder_to_filter_input_kernel(const __half *input, float2 *filter_input) {
             receiver_in_packet) *
                NR_POLARIZATIONS +
            p) *
-              2 /* COMPLEX */;
+          2 /* COMPLEX */;
 
-      filter_input[output_idx] =
-          make_float2(__half2float(input[input_idx]),
-                     __half2float(input[input_idx + 1]));
+      filter_input[output_idx] = make_float2(
+          __half2float(input[input_idx]), __half2float(input[input_idx + 1]));
     }
     idx += stride;
   }
@@ -298,7 +330,8 @@ reorder_to_filter_input_kernel(const __half *input, float2 *filter_input) {
 
 template <size_t NR_CHANNELS, size_t NR_POLARIZATIONS, size_t NR_RECEIVERS,
           size_t NR_RECEIVERS_PER_PACKET, size_t NR_TIME_STEPS_PER_PACKET,
-          size_t NR_PACKETS_FOR_CORRELATION, size_t NR_TAPS, size_t NR_FINE_CHANNELS>
+          size_t NR_PACKETS_FOR_CORRELATION, size_t NR_TAPS,
+          size_t NR_FINE_CHANNELS>
 void reorder_to_filter_input(const __half *input, float2 *filter_input,
                              cudaStream_t stream) {
   constexpr size_t NR_TIME_STEPS_FOR_CORRELATION =
@@ -309,36 +342,22 @@ void reorder_to_filter_input(const __half *input, float2 *filter_input,
       NR_CHANNELS * NR_RECEIVERS * NR_POLARIZATIONS * DST_TIME_LEN;
   constexpr int threads = 256;
   const int blocks = static_cast<int>((total + threads - 1) / threads);
-  reorder_to_filter_input_kernel<NR_CHANNELS, NR_POLARIZATIONS, NR_RECEIVERS,
-                                 NR_RECEIVERS_PER_PACKET, NR_TIME_STEPS_PER_PACKET,
-                                 NR_PACKETS_FOR_CORRELATION, NR_TAPS,
-                                 NR_FINE_CHANNELS><<<blocks, threads, 0, stream>>>(
-      input, filter_input);
+  reorder_to_filter_input_kernel<
+      NR_CHANNELS, NR_POLARIZATIONS, NR_RECEIVERS, NR_RECEIVERS_PER_PACKET,
+      NR_TIME_STEPS_PER_PACKET, NR_PACKETS_FOR_CORRELATION, NR_TAPS,
+      NR_FINE_CHANNELS><<<blocks, threads, 0, stream>>>(input, filter_input);
 }
 
-// Gathers FineChannelizer<T>::FilterOutputType (__half2[COARSE][FINE][BLOCK][RECEIVER][POL]
-// [TIME_IN_BLOCK] -- gpu-filter's native per-coarse-channel output, bit-identical complex layout
-// to TCC's trailing [COMPLEX] axis since cuda::std::complex<__half> == __half2) directly into
-// TCC's CorrelatorInput (__half[C][BLOCK][PADDED_RECEIVER][POL][TIME_IN_BLOCK][COMPLEX], where
-// C = coarse*NR_EFFECTIVE_FINE_CHANNELS + (fine - NR_EDGE_TRIM - NR_LOWER_EXTRA_TRIM)). Padding rows
-// (receiver >= NR_RECEIVERS) are left untouched -- corr_input is zeroed once at buffer
-// construction, same convention aligned_to_corr_input_kernel relies on for the non-channelized
-// path.
-//
-// Implements the 32/27-oversampling edge-channel trim: gpu-filter still computes all
-// NR_FINE_CHANNELS fine channels per coarse channel (the PFB can't selectively skip edge
-// channels), but only fine indices in [NR_EDGE_TRIM + NR_LOWER_EXTRA_TRIM,
-// NR_FINE_CHANNELS - NR_EDGE_TRIM) are gathered
-// into corr_input -- the NR_EDGE_TRIM channels nearest each edge of the coarse channel's passband
-// carry the FPGA coarse channelizer's own guard-band aliasing (see LambdaConfig's
-// NR_FINE_CHANNEL_EDGE_TRIM_T comment in packet_formats.hpp) and are dropped, not just left unused
-// -- NR_CHANNELS itself is sized by the trimmed NR_EFFECTIVE_FINE_CHANNELS count.
-// Starspin uses NR_LOWER_EXTRA_TRIM=1 to discard raw bin 2, which duplicates
-// the previous coarse channel's raw bin 29 in the 32/27 frequency grid.
+// Gathers FineChannelizer<T>::FilterOutputType
+// (__half2[COARSE][FINE][BLOCK][RECEIVER][POL][TIME_IN_BLOCK]) into TCC's
+// CorrelatorInput (__half[C][BLOCK][PADDED_RECEIVER][POL][TIME_IN_BLOCK][2]),
+// dropping NR_EDGE_TRIM fine bins from each coarse-channel edge and
+// NR_LOWER_EXTRA_TRIM bins from the lower edge. Padding rows
+// (receiver >= NR_RECEIVERS) remain untouched (zeroed once at init).
 template <size_t NR_FPGA_CHANNELS, size_t NR_FINE_CHANNELS, size_t NR_EDGE_TRIM,
-          size_t NR_POLARIZATIONS, size_t NR_RECEIVERS, size_t NR_PADDED_RECEIVERS,
-          size_t NR_BLOCKS_FOR_CORRELATION, size_t NR_TIMES_PER_BLOCK,
-          size_t NR_LOWER_EXTRA_TRIM = 0>
+          size_t NR_POLARIZATIONS, size_t NR_RECEIVERS,
+          size_t NR_PADDED_RECEIVERS, size_t NR_BLOCKS_FOR_CORRELATION,
+          size_t NR_TIMES_PER_BLOCK, size_t NR_LOWER_EXTRA_TRIM = 0>
 __global__ void
 channelizer_output_to_corr_input_kernel(const __half2 *filter_output,
                                         __half *corr_input,
@@ -366,8 +385,9 @@ channelizer_output_to_corr_input_kernel(const __half2 *filter_output,
     const size_t effective_fine = rem % NR_EFFECTIVE_FINE_CHANNELS;
     const size_t coarse = rem / NR_EFFECTIVE_FINE_CHANNELS;
 
-    // Map the trimmed/effective fine-channel index back into FineChannelizer's untrimmed output
-    // range -- gpu-filter's own output still spans the full [0, NR_FINE_CHANNELS).
+    // Map the trimmed/effective fine-channel index back into FineChannelizer's
+    // untrimmed output range -- gpu-filter's own output still spans the full
+    // [0, NR_FINE_CHANNELS).
     const size_t fine = effective_fine + NR_EDGE_TRIM + NR_LOWER_EXTRA_TRIM;
 
     const size_t src_idx =
@@ -388,7 +408,7 @@ channelizer_output_to_corr_input_kernel(const __half2 *filter_output,
           p) *
              NR_TIMES_PER_BLOCK +
          t) *
-            2 /* COMPLEX */;
+        2 /* COMPLEX */;
 
     const __half2 sample = filter_output[src_idx];
     if (deripple_gains) {
@@ -404,52 +424,48 @@ channelizer_output_to_corr_input_kernel(const __half2 *filter_output,
 }
 
 template <size_t NR_FPGA_CHANNELS, size_t NR_FINE_CHANNELS, size_t NR_EDGE_TRIM,
-          size_t NR_POLARIZATIONS, size_t NR_RECEIVERS, size_t NR_PADDED_RECEIVERS,
-          size_t NR_BLOCKS_FOR_CORRELATION, size_t NR_TIMES_PER_BLOCK,
-          size_t NR_LOWER_EXTRA_TRIM = 0>
+          size_t NR_POLARIZATIONS, size_t NR_RECEIVERS,
+          size_t NR_PADDED_RECEIVERS, size_t NR_BLOCKS_FOR_CORRELATION,
+          size_t NR_TIMES_PER_BLOCK, size_t NR_LOWER_EXTRA_TRIM = 0>
 void channelizer_output_to_corr_input(const __half2 *filter_output,
                                       __half *corr_input, cudaStream_t stream,
                                       const float *deripple_gains = nullptr) {
   constexpr size_t NR_EFFECTIVE_FINE_CHANNELS =
       NR_FINE_CHANNELS - 2 * NR_EDGE_TRIM - NR_LOWER_EXTRA_TRIM;
-  constexpr size_t total = NR_FPGA_CHANNELS * NR_EFFECTIVE_FINE_CHANNELS *
-                           NR_BLOCKS_FOR_CORRELATION *
-                           (NR_RECEIVERS < NR_PADDED_RECEIVERS
-                                ? NR_RECEIVERS : NR_PADDED_RECEIVERS) *
-                           NR_POLARIZATIONS * NR_TIMES_PER_BLOCK;
+  constexpr size_t total =
+      NR_FPGA_CHANNELS * NR_EFFECTIVE_FINE_CHANNELS *
+      NR_BLOCKS_FOR_CORRELATION *
+      (NR_RECEIVERS < NR_PADDED_RECEIVERS ? NR_RECEIVERS
+                                          : NR_PADDED_RECEIVERS) *
+      NR_POLARIZATIONS * NR_TIMES_PER_BLOCK;
   constexpr int threads = 256;
   const int blocks = static_cast<int>((total + threads - 1) / threads);
   channelizer_output_to_corr_input_kernel<
-      NR_FPGA_CHANNELS, NR_FINE_CHANNELS, NR_EDGE_TRIM, NR_POLARIZATIONS, NR_RECEIVERS,
-      NR_PADDED_RECEIVERS, NR_BLOCKS_FOR_CORRELATION,
-      NR_TIMES_PER_BLOCK, NR_LOWER_EXTRA_TRIM><<<blocks, threads, 0, stream>>>(filter_output,
-                                                          corr_input,
-                                                          deripple_gains);
+      NR_FPGA_CHANNELS, NR_FINE_CHANNELS, NR_EDGE_TRIM, NR_POLARIZATIONS,
+      NR_RECEIVERS, NR_PADDED_RECEIVERS, NR_BLOCKS_FOR_CORRELATION,
+      NR_TIMES_PER_BLOCK, NR_LOWER_EXTRA_TRIM><<<blocks, threads, 0, stream>>>(
+      filter_output, corr_input, deripple_gains);
 }
 
-// Gathers FineChannelizer<T>::FilterOutputType directly into per-(fine-channel,receiver,pol) power
-// (|sample|^2, averaged over DOWNSAMPLE_FACTOR consecutive time samples within that fine channel),
-// into MultiChannelAntennaFFTOutputType (float[C][POL][RECEIVER][NR_TIME_STEPS_PER_FINE_CHANNEL /
-// FFT_DOWNSAMPLE_FACTOR]). Replaces the whole-band get_data_for_multi_channel_fft_launch ->
-// cufftXtExec -> detect_and_downsample_multi_channel_fft_launch triad for
-// LambdaAntennaSpectraPipeline once channelized: gpu-filter has already done the frequency
-// decomposition (that's what the widened C axis now is), so all that's left is power-detection +
-// time-averaging, no FFT needed. Applies the same edge-channel trim as
-// channelizer_output_to_corr_input (see its comment) -- gathers only fine indices in
-// [NR_EDGE_TRIM, NR_FINE_CHANNELS - NR_EDGE_TRIM).
+// Detects power (|sample|^2) from FineChannelizer<T>::FilterOutputType and
+// averages over DOWNSAMPLE_FACTOR consecutive fine-channel time samples into
+// MultiChannelAntennaFFTOutputType, dropping NR_EDGE_TRIM edge bins per coarse
+// channel.
 template <size_t NR_FPGA_CHANNELS, size_t NR_FINE_CHANNELS, size_t NR_EDGE_TRIM,
           size_t NR_POLARIZATIONS, size_t NR_RECEIVERS,
           size_t NR_SAMPLES_PER_FINE_CHANNEL, size_t NR_TIMES_PER_OUTPUT_BLOCK>
 __global__ void channelizer_output_to_antenna_power_kernel(
     const __half2 *__restrict__ filter_output, float *__restrict__ output_data,
     int DOWNSAMPLE_FACTOR, const float *deripple_gains = nullptr) {
-  constexpr size_t NR_EFFECTIVE_FINE_CHANNELS = NR_FINE_CHANNELS - 2 * NR_EDGE_TRIM;
+  constexpr size_t NR_EFFECTIVE_FINE_CHANNELS =
+      NR_FINE_CHANNELS - 2 * NR_EDGE_TRIM;
   constexpr size_t NR_BLOCKS_PER_FINE_CHANNEL =
       NR_SAMPLES_PER_FINE_CHANNEL / NR_TIMES_PER_OUTPUT_BLOCK;
   const int num_output_freqs = NR_SAMPLES_PER_FINE_CHANNEL / DOWNSAMPLE_FACTOR;
 
-  // Flattened 3D grid, same convention as detect_and_downsample_multi_channel_fft: x = output
-  // (downsampled-time) index, y = receiver, z = channel * pol (channel here is the widened,
+  // Flattened 3D grid, same convention as
+  // detect_and_downsample_multi_channel_fft: x = output (downsampled-time)
+  // index, y = receiver, z = channel * pol (channel here is the widened,
   // trimmed C = coarse*NR_EFFECTIVE_FINE_CHANNELS + effective_fine).
   const int out_idx = blockIdx.x * blockDim.x + threadIdx.x;
   const int rx = blockIdx.y;
@@ -470,13 +486,13 @@ __global__ void channelizer_output_to_antenna_power_kernel(
     const int t = start_t + j;
     const int block = t / (int)NR_TIMES_PER_OUTPUT_BLOCK;
     const int time_in_block = t % (int)NR_TIMES_PER_OUTPUT_BLOCK;
-    const size_t src_idx =
-        ((((size_t)coarse * NR_FINE_CHANNELS + fine) * NR_BLOCKS_PER_FINE_CHANNEL +
-          block) *
-             NR_RECEIVERS +
-         rx) *
-            NR_POLARIZATIONS * NR_TIMES_PER_OUTPUT_BLOCK +
-        pol * NR_TIMES_PER_OUTPUT_BLOCK + time_in_block;
+    const size_t src_idx = ((((size_t)coarse * NR_FINE_CHANNELS + fine) *
+                                 NR_BLOCKS_PER_FINE_CHANNEL +
+                             block) *
+                                NR_RECEIVERS +
+                            rx) *
+                               NR_POLARIZATIONS * NR_TIMES_PER_OUTPUT_BLOCK +
+                           pol * NR_TIMES_PER_OUTPUT_BLOCK + time_in_block;
     const __half2 s = filter_output[src_idx];
     const float re = __half2float(s.x);
     const float im = __half2float(s.y);
@@ -502,43 +518,47 @@ __global__ void channelizer_output_to_antenna_power_kernel(
 template <size_t NR_FPGA_CHANNELS, size_t NR_FINE_CHANNELS, size_t NR_EDGE_TRIM,
           size_t NR_POLARIZATIONS, size_t NR_RECEIVERS,
           size_t NR_SAMPLES_PER_FINE_CHANNEL, size_t NR_TIMES_PER_OUTPUT_BLOCK>
-void channelizer_output_to_antenna_power(const __half2 *filter_output,
-                                         float *output_data, int DOWNSAMPLE_FACTOR,
-                                         cudaStream_t stream,
-                                         const float *deripple_gains = nullptr) {
-  constexpr size_t NR_EFFECTIVE_FINE_CHANNELS = NR_FINE_CHANNELS - 2 * NR_EDGE_TRIM;
+void channelizer_output_to_antenna_power(
+    const __half2 *filter_output, float *output_data, int DOWNSAMPLE_FACTOR,
+    cudaStream_t stream, const float *deripple_gains = nullptr) {
+  constexpr size_t NR_EFFECTIVE_FINE_CHANNELS =
+      NR_FINE_CHANNELS - 2 * NR_EDGE_TRIM;
   constexpr size_t NR_CHANNELS = NR_FPGA_CHANNELS * NR_EFFECTIVE_FINE_CHANNELS;
   const int num_output_freqs = NR_SAMPLES_PER_FINE_CHANNEL / DOWNSAMPLE_FACTOR;
   channelizer_output_to_antenna_power_kernel<
-      NR_FPGA_CHANNELS, NR_FINE_CHANNELS, NR_EDGE_TRIM, NR_POLARIZATIONS, NR_RECEIVERS,
-      NR_SAMPLES_PER_FINE_CHANNEL,
-      NR_TIMES_PER_OUTPUT_BLOCK><<<dim3((num_output_freqs + 255) / 256, NR_RECEIVERS,
-                                        NR_CHANNELS * NR_POLARIZATIONS),
-                                   256, 0, stream>>>(filter_output, output_data,
-                                                     DOWNSAMPLE_FACTOR,
-                                                     deripple_gains);
+      NR_FPGA_CHANNELS, NR_FINE_CHANNELS, NR_EDGE_TRIM, NR_POLARIZATIONS,
+      NR_RECEIVERS, NR_SAMPLES_PER_FINE_CHANNEL, NR_TIMES_PER_OUTPUT_BLOCK>
+      <<<dim3((num_output_freqs + 255) / 256, NR_RECEIVERS,
+              NR_CHANNELS * NR_POLARIZATIONS),
+         256, 0, stream>>>(filter_output, output_data, DOWNSAMPLE_FACTOR,
+                           deripple_gains);
 }
 
-// Gathers FineChannelizer<T>::FilterOutputType directly into the beamforming-ready
-// [C][POL][COMPLEX][S=fine-channel-time][FPGA][RECEIVER_IN_PACKET] layout (modePlanarColMajCons's
-// 'c','p','z','s','f','n' convention -- the same output layout corr_input_to_col_maj_cons
-// produces), for pipelines that beamform directly from channelizer output with no TCC correlation
-// step in between (unlike corr_input_to_col_maj_cons's source, gpu-filter's own output has no
-// padded-receiver axis, so there's no padding to drop here). Applies the same edge-channel trim as
-// channelizer_output_to_corr_input -- see its comment.
+// Gathers FineChannelizer<T>::FilterOutputType directly into the
+// beamforming-ready
+// [C][POL][COMPLEX][S=fine-channel-time][FPGA][RECEIVER_IN_PACKET] layout
+// (modePlanarColMajCons's 'c','p','z','s','f','n' convention -- the same output
+// layout corr_input_to_col_maj_cons produces), for pipelines that beamform
+// directly from channelizer output with no TCC correlation step in between
+// (unlike corr_input_to_col_maj_cons's source, gpu-filter's own output has no
+// padded-receiver axis, so there's no padding to drop here). Applies the same
+// edge-channel trim as channelizer_output_to_corr_input -- see its comment.
 template <size_t NR_FPGA_CHANNELS, size_t NR_FINE_CHANNELS, size_t NR_EDGE_TRIM,
-          size_t NR_POLARIZATIONS, size_t NR_RECEIVERS, size_t NR_RECEIVERS_PER_PACKET,
-          size_t NR_SAMPLES_PER_FINE_CHANNEL, size_t NR_TIMES_PER_OUTPUT_BLOCK>
+          size_t NR_POLARIZATIONS, size_t NR_RECEIVERS,
+          size_t NR_RECEIVERS_PER_PACKET, size_t NR_SAMPLES_PER_FINE_CHANNEL,
+          size_t NR_TIMES_PER_OUTPUT_BLOCK, size_t NR_LOWER_EXTRA_TRIM = 0>
 __global__ void channelizer_output_to_col_maj_cons_kernel(
     const __half2 *__restrict__ filter_output, __half *__restrict__ output,
     const float *deripple_gains = nullptr) {
-  constexpr size_t NR_EFFECTIVE_FINE_CHANNELS = NR_FINE_CHANNELS - 2 * NR_EDGE_TRIM;
+  constexpr size_t NR_EFFECTIVE_FINE_CHANNELS =
+      NR_FINE_CHANNELS - 2 * NR_EDGE_TRIM - NR_LOWER_EXTRA_TRIM;
   constexpr size_t NR_FPGA_SOURCES = NR_RECEIVERS / NR_RECEIVERS_PER_PACKET;
   constexpr size_t COMPLEX = 2;
   constexpr size_t NR_BLOCKS_PER_FINE_CHANNEL =
       NR_SAMPLES_PER_FINE_CHANNEL / NR_TIMES_PER_OUTPUT_BLOCK;
-  const size_t total = NR_FPGA_CHANNELS * NR_EFFECTIVE_FINE_CHANNELS * NR_POLARIZATIONS *
-                       COMPLEX * NR_SAMPLES_PER_FINE_CHANNEL * NR_FPGA_SOURCES *
+  const size_t total = NR_FPGA_CHANNELS * NR_EFFECTIVE_FINE_CHANNELS *
+                       NR_POLARIZATIONS * COMPLEX *
+                       NR_SAMPLES_PER_FINE_CHANNEL * NR_FPGA_SOURCES *
                        NR_RECEIVERS_PER_PACKET;
   size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
   const size_t stride = blockDim.x * gridDim.x;
@@ -558,13 +578,14 @@ __global__ void channelizer_output_to_col_maj_cons_kernel(
     const size_t effective_fine = rem % NR_EFFECTIVE_FINE_CHANNELS;
     const size_t coarse = rem / NR_EFFECTIVE_FINE_CHANNELS;
 
-    const size_t fine = effective_fine + NR_EDGE_TRIM;
+    const size_t fine = effective_fine + NR_EDGE_TRIM + NR_LOWER_EXTRA_TRIM;
     const size_t receiver = fpga * NR_RECEIVERS_PER_PACKET + receiver_in_packet;
     const size_t block = sample / NR_TIMES_PER_OUTPUT_BLOCK;
     const size_t time_in_block = sample % NR_TIMES_PER_OUTPUT_BLOCK;
 
     const size_t src_idx =
-        ((((coarse * NR_FINE_CHANNELS + fine) * NR_BLOCKS_PER_FINE_CHANNEL + block) *
+        ((((coarse * NR_FINE_CHANNELS + fine) * NR_BLOCKS_PER_FINE_CHANNEL +
+           block) *
               NR_RECEIVERS +
           receiver) *
              NR_POLARIZATIONS +
@@ -574,32 +595,37 @@ __global__ void channelizer_output_to_col_maj_cons_kernel(
 
     const __half2 sample_value = filter_output[src_idx];
     const __half value = (z == 0) ? sample_value.x : sample_value.y;
-    output[idx] = deripple_gains
-        ? __float2half(__half2float(value) * deripple_gains[effective_fine])
-        : value;
+    output[idx] =
+        deripple_gains
+            ? __float2half(__half2float(value) *
+                           deripple_gains[effective_fine + NR_LOWER_EXTRA_TRIM])
+            : value;
     idx += stride;
   }
 }
 
 template <size_t NR_FPGA_CHANNELS, size_t NR_FINE_CHANNELS, size_t NR_EDGE_TRIM,
-          size_t NR_POLARIZATIONS, size_t NR_RECEIVERS, size_t NR_RECEIVERS_PER_PACKET,
-          size_t NR_SAMPLES_PER_FINE_CHANNEL, size_t NR_TIMES_PER_OUTPUT_BLOCK>
+          size_t NR_POLARIZATIONS, size_t NR_RECEIVERS,
+          size_t NR_RECEIVERS_PER_PACKET, size_t NR_SAMPLES_PER_FINE_CHANNEL,
+          size_t NR_TIMES_PER_OUTPUT_BLOCK, size_t NR_LOWER_EXTRA_TRIM = 0>
 void channelizer_output_to_col_maj_cons(const __half2 *filter_output,
                                         __half *output, cudaStream_t stream,
                                         const float *deripple_gains = nullptr) {
-  constexpr size_t NR_EFFECTIVE_FINE_CHANNELS = NR_FINE_CHANNELS - 2 * NR_EDGE_TRIM;
+  constexpr size_t NR_EFFECTIVE_FINE_CHANNELS =
+      NR_FINE_CHANNELS - 2 * NR_EDGE_TRIM - NR_LOWER_EXTRA_TRIM;
   constexpr size_t NR_FPGA_SOURCES = NR_RECEIVERS / NR_RECEIVERS_PER_PACKET;
   constexpr size_t COMPLEX = 2;
-  constexpr size_t total = NR_FPGA_CHANNELS * NR_EFFECTIVE_FINE_CHANNELS * NR_POLARIZATIONS *
-                           COMPLEX * NR_SAMPLES_PER_FINE_CHANNEL * NR_FPGA_SOURCES *
+  constexpr size_t total = NR_FPGA_CHANNELS * NR_EFFECTIVE_FINE_CHANNELS *
+                           NR_POLARIZATIONS * COMPLEX *
+                           NR_SAMPLES_PER_FINE_CHANNEL * NR_FPGA_SOURCES *
                            NR_RECEIVERS_PER_PACKET;
   constexpr int threads = 256;
   const int blocks = static_cast<int>((total + threads - 1) / threads);
   channelizer_output_to_col_maj_cons_kernel<
-      NR_FPGA_CHANNELS, NR_FINE_CHANNELS, NR_EDGE_TRIM, NR_POLARIZATIONS, NR_RECEIVERS,
-      NR_RECEIVERS_PER_PACKET, NR_SAMPLES_PER_FINE_CHANNEL,
-      NR_TIMES_PER_OUTPUT_BLOCK><<<blocks, threads, 0, stream>>>(
-          filter_output, output, deripple_gains);
+      NR_FPGA_CHANNELS, NR_FINE_CHANNELS, NR_EDGE_TRIM, NR_POLARIZATIONS,
+      NR_RECEIVERS, NR_RECEIVERS_PER_PACKET, NR_SAMPLES_PER_FINE_CHANNEL,
+      NR_TIMES_PER_OUTPUT_BLOCK, NR_LOWER_EXTRA_TRIM>
+      <<<blocks, threads, 0, stream>>>(filter_output, output, deripple_gains);
 }
 
 template <size_t NR_CHANNELS, size_t NR_POLARIZATIONS, size_t NR_RECEIVERS,
@@ -632,18 +658,17 @@ __global__ void aligned_to_col_maj_cons_kernel(const __half *input,
     const size_t packet = sample / NR_TIME_STEPS_PER_PACKET;
     const size_t time_in_packet = sample % NR_TIME_STEPS_PER_PACKET;
 
-    const size_t input_idx =
-        ((((((fpga * NR_PACKETS_FOR_CORRELATION + packet) *
-                 NR_TIME_STEPS_PER_PACKET +
-             time_in_packet) *
-                NR_CHANNELS +
-            c) *
-               NR_RECEIVERS_PER_PACKET +
-           receiver_in_packet) *
-              NR_POLARIZATIONS +
-          p) *
-             COMPLEX +
-         z);
+    const size_t input_idx = ((((((fpga * NR_PACKETS_FOR_CORRELATION + packet) *
+                                      NR_TIME_STEPS_PER_PACKET +
+                                  time_in_packet) *
+                                     NR_CHANNELS +
+                                 c) *
+                                    NR_RECEIVERS_PER_PACKET +
+                                receiver_in_packet) *
+                                   NR_POLARIZATIONS +
+                               p) *
+                                  COMPLEX +
+                              z);
 
     output[idx] = input[input_idx];
     idx += stride;
@@ -660,33 +685,26 @@ void aligned_to_col_maj_cons(const __half *input, __half *output,
   constexpr size_t NR_FPGA_SOURCES = NR_RECEIVERS / NR_RECEIVERS_PER_PACKET;
   constexpr size_t COMPLEX = 2;
   constexpr size_t total =
-      NR_CHANNELS * NR_POLARIZATIONS * COMPLEX *
-      NR_PACKETS_FOR_CORRELATION * NR_TIME_STEPS_PER_PACKET * NR_FPGA_SOURCES *
-      NR_RECEIVERS_PER_PACKET;
+      NR_CHANNELS * NR_POLARIZATIONS * COMPLEX * NR_PACKETS_FOR_CORRELATION *
+      NR_TIME_STEPS_PER_PACKET * NR_FPGA_SOURCES * NR_RECEIVERS_PER_PACKET;
   constexpr int threads = 256;
   const int blocks = static_cast<int>((total + threads - 1) / threads);
-  aligned_to_col_maj_cons_kernel<NR_CHANNELS, NR_POLARIZATIONS, NR_RECEIVERS,
-                                 NR_RECEIVERS_PER_PACKET,
-                                 NR_TIME_STEPS_PER_PACKET,
-                                 NR_PACKETS_FOR_CORRELATION>
+  aligned_to_col_maj_cons_kernel<
+      NR_CHANNELS, NR_POLARIZATIONS, NR_RECEIVERS, NR_RECEIVERS_PER_PACKET,
+      NR_TIME_STEPS_PER_PACKET, NR_PACKETS_FOR_CORRELATION>
       <<<blocks, threads, 0, stream>>>(input, output);
 }
 
-// Beamforming-source replacement for aligned_to_col_maj_cons: reads from CorrelatorInput
-// (__half[C][BLOCK][PADDED_RECEIVER][POL][TIME_IN_BLOCK][COMPLEX], the same buffer TCC consumes,
-// populated either by aligned_to_corr_input or the fine-channelizer path) instead of the raw
-// packet layout, so beamforming runs on the same (possibly fine-channelized) data as correlation.
-// Produces the identical output layout aligned_to_col_maj_cons did
-// (__half[C][POL][COMPLEX][S=BLOCK*TIME][FPGA][RECEIVER_IN_PACKET], matching
-// modePlanarColMajCons's 'c','p','z','s','f','n' convention), dropping the padding rows
-// (receiver >= NR_RECEIVERS) that CorrelatorInput carries but the GEMM doesn't want. Works
-// uniformly whether or not fine channelization is active: NR_CHANNELS/NR_BLOCKS_FOR_CORRELATION
-// already carry the widened/per-fine-channel values from the caller.
+// Rearranges CorrelatorInput
+// (__half[C][BLOCK][PADDED_RECEIVER][POL][TIME_IN_BLOCK][2]) into the
+// beamformer column-major layout
+// (__half[C][POL][COMPLEX][S=BLOCK*TIME][FPGA][RECEIVER_IN_PACKET]), dropping
+// receiver padding rows (receiver >= NR_RECEIVERS).
 template <size_t NR_CHANNELS, size_t NR_POLARIZATIONS, size_t NR_RECEIVERS,
           size_t NR_RECEIVERS_PER_PACKET, size_t NR_PADDED_RECEIVERS,
           size_t NR_BLOCKS_FOR_CORRELATION, size_t NR_TIMES_PER_BLOCK>
 __global__ void corr_input_to_col_maj_cons_kernel(const __half *corr_input,
-                                                   __half *output) {
+                                                  __half *output) {
   constexpr size_t NR_FPGA_SOURCES = NR_RECEIVERS / NR_RECEIVERS_PER_PACKET;
   constexpr size_t COMPLEX = 2;
   constexpr size_t NR_SAMPLES = NR_BLOCKS_FOR_CORRELATION * NR_TIMES_PER_BLOCK;
@@ -714,13 +732,13 @@ __global__ void corr_input_to_col_maj_cons_kernel(const __half *corr_input,
 
     const size_t input_idx =
         ((((c * NR_BLOCKS_FOR_CORRELATION + block) * NR_PADDED_RECEIVERS +
-               receiver) *
-                  NR_POLARIZATIONS +
-              p) *
-                 NR_TIMES_PER_BLOCK +
-             time_in_block) *
-                COMPLEX +
-            z;
+           receiver) *
+              NR_POLARIZATIONS +
+          p) *
+             NR_TIMES_PER_BLOCK +
+         time_in_block) *
+            COMPLEX +
+        z;
 
     output[idx] = corr_input[input_idx];
     idx += stride;
@@ -737,15 +755,15 @@ void corr_input_to_col_maj_cons(const __half *corr_input, __half *output,
   constexpr size_t NR_FPGA_SOURCES = NR_RECEIVERS / NR_RECEIVERS_PER_PACKET;
   constexpr size_t COMPLEX = 2;
   constexpr size_t NR_SAMPLES = NR_BLOCKS_FOR_CORRELATION * NR_TIMES_PER_BLOCK;
-  constexpr size_t total = NR_CHANNELS * NR_POLARIZATIONS * COMPLEX * NR_SAMPLES *
-                           NR_FPGA_SOURCES * NR_RECEIVERS_PER_PACKET;
+  constexpr size_t total = NR_CHANNELS * NR_POLARIZATIONS * COMPLEX *
+                           NR_SAMPLES * NR_FPGA_SOURCES *
+                           NR_RECEIVERS_PER_PACKET;
   constexpr int threads = 256;
   const int blocks = static_cast<int>((total + threads - 1) / threads);
-  corr_input_to_col_maj_cons_kernel<NR_CHANNELS, NR_POLARIZATIONS, NR_RECEIVERS,
-                                    NR_RECEIVERS_PER_PACKET, NR_PADDED_RECEIVERS,
-                                    NR_BLOCKS_FOR_CORRELATION,
-                                    NR_TIMES_PER_BLOCK><<<blocks, threads, 0, stream>>>(
-      corr_input, output);
+  corr_input_to_col_maj_cons_kernel<
+      NR_CHANNELS, NR_POLARIZATIONS, NR_RECEIVERS, NR_RECEIVERS_PER_PACKET,
+      NR_PADDED_RECEIVERS, NR_BLOCKS_FOR_CORRELATION, NR_TIMES_PER_BLOCK>
+      <<<blocks, threads, 0, stream>>>(corr_input, output);
 }
 
 template <size_t NR_CHANNELS, size_t NR_POLARIZATIONS, size_t NR_RECEIVERS,
@@ -756,9 +774,9 @@ __global__ void packet_to_corr_input_kernel(const __half *input,
                                             __half *corr_input) {
   constexpr size_t NR_FPGA_SOURCES = NR_RECEIVERS / NR_RECEIVERS_PER_PACKET;
   constexpr size_t COMPLEX = 2;
-  constexpr size_t NR_BLOCKS_FOR_CORRELATION =
-      NR_PACKETS_FOR_CORRELATION * NR_TIME_STEPS_PER_PACKET /
-      NR_TIMES_PER_BLOCK;
+  constexpr size_t NR_BLOCKS_FOR_CORRELATION = NR_PACKETS_FOR_CORRELATION *
+                                               NR_TIME_STEPS_PER_PACKET /
+                                               NR_TIMES_PER_BLOCK;
 
   const size_t total = NR_CHANNELS * NR_PACKETS_FOR_CORRELATION *
                        NR_TIME_STEPS_PER_PACKET * NR_RECEIVERS *
@@ -774,10 +792,10 @@ __global__ void packet_to_corr_input_kernel(const __half *input,
     rem /= NR_POLARIZATIONS;
     const size_t receiver = rem % NR_RECEIVERS;
     rem /= NR_RECEIVERS;
-    const size_t sample = rem % (NR_PACKETS_FOR_CORRELATION *
-                                 NR_TIME_STEPS_PER_PACKET);
-    const size_t c = rem / (NR_PACKETS_FOR_CORRELATION *
-                            NR_TIME_STEPS_PER_PACKET);
+    const size_t sample =
+        rem % (NR_PACKETS_FOR_CORRELATION * NR_TIME_STEPS_PER_PACKET);
+    const size_t c =
+        rem / (NR_PACKETS_FOR_CORRELATION * NR_TIME_STEPS_PER_PACKET);
 
     const size_t packet = sample / NR_TIME_STEPS_PER_PACKET;
     const size_t time_in_packet = sample % NR_TIME_STEPS_PER_PACKET;
@@ -787,8 +805,7 @@ __global__ void packet_to_corr_input_kernel(const __half *input,
     const size_t receiver_in_packet = receiver % NR_RECEIVERS_PER_PACKET;
 
     const size_t input_idx =
-        ((((((c * (NR_PACKETS_FOR_CORRELATION + 2) + packet) *
-                 NR_FPGA_SOURCES +
+        ((((((c * (NR_PACKETS_FOR_CORRELATION + 2) + packet) * NR_FPGA_SOURCES +
              fpga) *
                 NR_TIME_STEPS_PER_PACKET +
             time_in_packet) *
@@ -806,7 +823,7 @@ __global__ void packet_to_corr_input_kernel(const __half *input,
             p) *
                NR_TIMES_PER_BLOCK +
            time_in_block) *
-              COMPLEX) +
+          COMPLEX) +
          z);
 
     corr_input[output_idx] = input[input_idx];
@@ -833,10 +850,11 @@ void packet_to_corr_input(const __half *input, __half *corr_input,
                            NR_POLARIZATIONS * COMPLEX;
   constexpr int threads = 256;
   const int blocks = static_cast<int>((total + threads - 1) / threads);
-  packet_to_corr_input_kernel<
-      NR_CHANNELS, NR_POLARIZATIONS, NR_RECEIVERS, NR_RECEIVERS_PER_PACKET,
-      NR_TIME_STEPS_PER_PACKET, NR_PACKETS_FOR_CORRELATION, NR_PADDED_RECEIVERS,
-      NR_TIMES_PER_BLOCK><<<blocks, threads, 0, stream>>>(input, corr_input);
+  packet_to_corr_input_kernel<NR_CHANNELS, NR_POLARIZATIONS, NR_RECEIVERS,
+                              NR_RECEIVERS_PER_PACKET, NR_TIME_STEPS_PER_PACKET,
+                              NR_PACKETS_FOR_CORRELATION, NR_PADDED_RECEIVERS,
+                              NR_TIMES_PER_BLOCK>
+      <<<blocks, threads, 0, stream>>>(input, corr_input);
 }
 
 template <size_t NR_CHANNELS, size_t NR_POLARIZATIONS, size_t NR_RECEIVERS,
@@ -870,8 +888,7 @@ __global__ void packet_to_col_maj_cons_kernel(const __half *input,
     const size_t time_in_packet = sample % NR_TIME_STEPS_PER_PACKET;
 
     const size_t input_idx =
-        ((((((c * (NR_PACKETS_FOR_CORRELATION + 2) + packet) *
-                 NR_FPGA_SOURCES +
+        ((((((c * (NR_PACKETS_FOR_CORRELATION + 2) + packet) * NR_FPGA_SOURCES +
              fpga) *
                 NR_TIME_STEPS_PER_PACKET +
             time_in_packet) *
@@ -897,15 +914,13 @@ void packet_to_col_maj_cons(const __half *input, __half *output,
   constexpr size_t NR_FPGA_SOURCES = NR_RECEIVERS / NR_RECEIVERS_PER_PACKET;
   constexpr size_t COMPLEX = 2;
   constexpr size_t total =
-      NR_CHANNELS * NR_POLARIZATIONS * COMPLEX *
-      NR_PACKETS_FOR_CORRELATION * NR_TIME_STEPS_PER_PACKET * NR_FPGA_SOURCES *
-      NR_RECEIVERS_PER_PACKET;
+      NR_CHANNELS * NR_POLARIZATIONS * COMPLEX * NR_PACKETS_FOR_CORRELATION *
+      NR_TIME_STEPS_PER_PACKET * NR_FPGA_SOURCES * NR_RECEIVERS_PER_PACKET;
   constexpr int threads = 256;
   const int blocks = static_cast<int>((total + threads - 1) / threads);
-  packet_to_col_maj_cons_kernel<NR_CHANNELS, NR_POLARIZATIONS, NR_RECEIVERS,
-                                NR_RECEIVERS_PER_PACKET,
-                                NR_TIME_STEPS_PER_PACKET,
-                                NR_PACKETS_FOR_CORRELATION>
+  packet_to_col_maj_cons_kernel<
+      NR_CHANNELS, NR_POLARIZATIONS, NR_RECEIVERS, NR_RECEIVERS_PER_PACKET,
+      NR_TIME_STEPS_PER_PACKET, NR_PACKETS_FOR_CORRELATION>
       <<<blocks, threads, 0, stream>>>(input, output);
 }
 
@@ -932,7 +947,7 @@ __global__ void beam_ccglib_to_half_output_kernel(const float *input,
 
     const size_t input_idx =
         (((((c * NR_POLARIZATIONS + p) * COMPLEX + z) * NR_BEAMS + m) *
-              NR_TIME_STEPS_FOR_CORRELATION) +
+          NR_TIME_STEPS_FOR_CORRELATION) +
          s);
     output[idx] = __float2half(input[input_idx]);
     idx += stride;
@@ -988,8 +1003,8 @@ __global__ void scale_and_convert_to_half_kernel(
 
   // AntennaGains is [channel][polarization][receiver].
   int gain_ptr = channel_idx * NR_POLARIZATIONS * NR_RECEIVERS +
-                 pol_idx * NR_RECEIVERS +
-                 fpga_idx * NR_RECEIVERS_PER_PACKET + recv_in_pkt;
+                 pol_idx * NR_RECEIVERS + fpga_idx * NR_RECEIVERS_PER_PACKET +
+                 recv_in_pkt;
   float2 gain = __ldg(&d_gains[gain_ptr]);
 
   size_t nr_fpga = NR_RECEIVERS / NR_RECEIVERS_PER_PACKET;
@@ -1005,8 +1020,8 @@ __global__ void scale_and_convert_to_half_kernel(
 
 #pragma unroll 4
   for (int time_step = 0; time_step < NR_TIME_STEPS_PER_PACKET; ++time_step) {
-    int ptr = input_base +
-              time_step * NR_RECEIVERS_PER_PACKET * NR_POLARIZATIONS;
+    int ptr =
+        input_base + time_step * NR_RECEIVERS_PER_PACKET * NR_POLARIZATIONS;
 
     char2 sample = d_input[ptr];
     int val_real = static_cast<int>(sample.x) * scale_val_int;
@@ -1022,82 +1037,26 @@ __global__ void scale_and_convert_to_half_kernel(
   }
 };
 
-// ---- GPU-resident missing-packet zero-fill (GPUDirect ingest) ------------
-//
-// Device-side equivalent of LambdaFinalPacketData::zero_missing_packets()
-// (packet_formats.hpp) for the GPUDirect ingest path: once
-// `scales` is device memory (relocated there directly by the capture
-// backend instead of landing in a pinned host buffer), the host-side loop
-// in LambdaFinalPacketData can no longer touch it, so this kernel does the
-// same [channel][packet][fpga] scan on the GPU before every buffer hand-off
-// to the correlator. `d_arrivals` must be device-readable (e.g. allocated
-// with cudaHostAllocMapped and passed via cudaHostGetDevicePointer, or a
-// genuine device allocation) -- a plain cudaHostAllocDefault pointer is not
-// dereferenceable from device code.
-template <size_t NR_CHANNELS, size_t NR_PACKETS_PLUS2, size_t NR_FPGAS,
-          size_t NR_RECEIVERS_PER_PACKET, size_t NR_POLARIZATIONS>
-__global__ void
-zero_missing_scales_kernel(int16_t *__restrict__ d_scales,
-                           const bool *__restrict__ d_arrivals) {
-  const int channel_idx = blockIdx.x % NR_CHANNELS;
-  const int packet_idx = blockIdx.x / NR_CHANNELS;
-  const int fpga_idx = blockIdx.y;
-
-  constexpr size_t ELEMS_PER_FPGA = NR_RECEIVERS_PER_PACKET * NR_POLARIZATIONS;
-  if (threadIdx.x >= ELEMS_PER_FPGA) {
-    return;
-  }
-
-  const bool arrived =
-      d_arrivals[(static_cast<size_t>(channel_idx) * NR_PACKETS_PLUS2 +
-                  packet_idx) *
-                     NR_FPGAS +
-                 fpga_idx];
-  if (arrived) {
-    return;
-  }
-
-  const int pol_idx = threadIdx.x % NR_POLARIZATIONS;
-  const int recv_in_pkt = threadIdx.x / NR_POLARIZATIONS;
-  constexpr size_t NR_RECEIVERS = NR_FPGAS * NR_RECEIVERS_PER_PACKET;
-  const int receiver_idx = fpga_idx * NR_RECEIVERS_PER_PACKET + recv_in_pkt;
-
-  const size_t scale_ptr =
-      (static_cast<size_t>(channel_idx) * NR_PACKETS_PLUS2 + packet_idx) *
-          NR_RECEIVERS * NR_POLARIZATIONS +
-      static_cast<size_t>(receiver_idx) * NR_POLARIZATIONS + pol_idx;
-  d_scales[scale_ptr] = 0;
-}
-
-template <size_t NR_CHANNELS, size_t NR_PACKETS_PLUS2, size_t NR_FPGAS,
-          size_t NR_RECEIVERS_PER_PACKET, size_t NR_POLARIZATIONS>
-void zero_missing_scales(int16_t *d_scales, const bool *d_arrivals,
-                         cudaStream_t stream) {
-  constexpr size_t ELEMS_PER_FPGA = NR_RECEIVERS_PER_PACKET * NR_POLARIZATIONS;
-  const dim3 grid(static_cast<unsigned int>(NR_CHANNELS * NR_PACKETS_PLUS2),
-                  static_cast<unsigned int>(NR_FPGAS));
-  zero_missing_scales_kernel<NR_CHANNELS, NR_PACKETS_PLUS2, NR_FPGAS,
-                            NR_RECEIVERS_PER_PACKET, NR_POLARIZATIONS>
-      <<<grid, static_cast<int>(ELEMS_PER_FPGA), 0, stream>>>(d_scales,
-                                                              d_arrivals);
-}
-
 // ---- Fine-channel phase delay correction kernels -------------------------
 //
-// Three-pass pipeline applied after apply_delays and before aligned_to_corr_input:
+// Three-pass pipeline applied after apply_delays and before
+// aligned_to_corr_input:
 //   scatter (half→float, rearrange to contiguous time) → cuFFT forward →
-//   phase multiply → cuFFT inverse → gather (float→half, normalise, restore layout)
+//   phase multiply → cuFFT inverse → gather (float→half, normalise, restore
+//   layout)
 //
-// samples_aligned layout: __half2[NR_CHANNELS][NR_PACKETS][NR_TIME][NR_RECV][NR_POL]
-// workspace layout:        float2[NR_CHANNELS][NR_RECV][NR_POL][NR_PACKETS*NR_TIME]
+// samples_aligned layout:
+// __half2[NR_CHANNELS][NR_PACKETS][NR_TIME][NR_RECV][NR_POL] workspace layout:
+// float2[NR_CHANNELS][NR_RECV][NR_POL][NR_PACKETS*NR_TIME]
 
-template <size_t NR_CHANNELS, size_t NR_PACKETS, size_t NR_TIME,
-          size_t NR_RECV, size_t NR_POL>
+template <size_t NR_CHANNELS, size_t NR_PACKETS, size_t NR_TIME, size_t NR_RECV,
+          size_t NR_POL>
 __global__ void fine_delay_scatter_kernel(const __half2 *__restrict__ src,
                                           float2 *__restrict__ dst) {
-  // Grid: (NR_CHANNELS, NR_RECV, NR_POL); threads: NR_PACKETS*NR_TIME (capped at 1024)
-  const int c   = blockIdx.x;
-  const int r   = blockIdx.y;
+  // Grid: (NR_CHANNELS, NR_RECV, NR_POL); threads: NR_PACKETS*NR_TIME (capped
+  // at 1024)
+  const int c = blockIdx.x;
+  const int r = blockIdx.y;
   const int pol = blockIdx.z;
 
   constexpr size_t N = NR_PACKETS * NR_TIME;
@@ -1105,8 +1064,9 @@ __global__ void fine_delay_scatter_kernel(const __half2 *__restrict__ src,
     const int p = i / NR_TIME;
     const int t = i % NR_TIME;
     // src index: [c][p][t][r][pol]
-    const size_t src_idx = ((c * NR_PACKETS + p) * NR_TIME + t) * NR_RECV * NR_POL
-                           + r * NR_POL + pol;
+    const size_t src_idx =
+        ((c * NR_PACKETS + p) * NR_TIME + t) * NR_RECV * NR_POL + r * NR_POL +
+        pol;
     // dst index: [c][r][pol][i]
     const size_t dst_idx = ((c * NR_RECV + r) * NR_POL + pol) * N + i;
     const __half2 v = src[src_idx];
@@ -1114,25 +1074,25 @@ __global__ void fine_delay_scatter_kernel(const __half2 *__restrict__ src,
   }
 }
 
-template <size_t NR_CHANNELS, size_t NR_PACKETS, size_t NR_TIME,
-          size_t NR_RECV, size_t NR_POL>
+template <size_t NR_CHANNELS, size_t NR_PACKETS, size_t NR_TIME, size_t NR_RECV,
+          size_t NR_POL>
 void fine_delay_scatter_launch(const __half2 *src, float2 *dst,
                                cudaStream_t stream) {
   constexpr size_t N = NR_PACKETS * NR_TIME;
   constexpr int THREADS = N <= 1024 ? (int)N : 1024;
   fine_delay_scatter_kernel<NR_CHANNELS, NR_PACKETS, NR_TIME, NR_RECV, NR_POL>
       <<<dim3(NR_CHANNELS, NR_RECV, NR_POL), dim3(THREADS), 0, stream>>>(src,
-                                                                          dst);
+                                                                         dst);
 }
 
 // Multiply workspace[c][r][pol][k] by phases[c][r][k] (same phase both pols).
 template <size_t NR_CHANNELS, size_t NR_RECV, size_t NR_POL, size_t N_FFT>
-__global__ void fine_delay_phase_multiply_kernel(
-    float2 *__restrict__ workspace,
-    const float2 *__restrict__ phases) {
+__global__ void
+fine_delay_phase_multiply_kernel(float2 *__restrict__ workspace,
+                                 const float2 *__restrict__ phases) {
   // Grid: (NR_CHANNELS, NR_RECV, NR_POL); threads: N_FFT (capped at 1024)
-  const int c   = blockIdx.x;
-  const int r   = blockIdx.y;
+  const int c = blockIdx.x;
+  const int r = blockIdx.y;
   const int pol = blockIdx.z;
 
   for (int k = threadIdx.x; k < (int)N_FFT; k += blockDim.x) {
@@ -1154,13 +1114,13 @@ void fine_delay_phase_multiply_launch(float2 *workspace, const float2 *phases,
 }
 
 // Gather back: workspace → samples_aligned with 1/N normalisation.
-template <size_t NR_CHANNELS, size_t NR_PACKETS, size_t NR_TIME,
-          size_t NR_RECV, size_t NR_POL>
+template <size_t NR_CHANNELS, size_t NR_PACKETS, size_t NR_TIME, size_t NR_RECV,
+          size_t NR_POL>
 __global__ void fine_delay_gather_kernel(const float2 *__restrict__ src,
                                          __half2 *__restrict__ dst,
                                          float inv_n) {
-  const int c   = blockIdx.x;
-  const int r   = blockIdx.y;
+  const int c = blockIdx.x;
+  const int r = blockIdx.y;
   const int pol = blockIdx.z;
 
   constexpr size_t N = NR_PACKETS * NR_TIME;
@@ -1168,47 +1128,48 @@ __global__ void fine_delay_gather_kernel(const float2 *__restrict__ src,
     const int p = i / NR_TIME;
     const int t = i % NR_TIME;
     const size_t src_idx = ((c * NR_RECV + r) * NR_POL + pol) * N + i;
-    const size_t dst_idx = ((c * NR_PACKETS + p) * NR_TIME + t) * NR_RECV * NR_POL
-                           + r * NR_POL + pol;
+    const size_t dst_idx =
+        ((c * NR_PACKETS + p) * NR_TIME + t) * NR_RECV * NR_POL + r * NR_POL +
+        pol;
     const float2 v = src[src_idx];
     dst[dst_idx] = __float22half2_rn({v.x * inv_n, v.y * inv_n});
   }
 }
 
-template <size_t NR_CHANNELS, size_t NR_PACKETS, size_t NR_TIME,
-          size_t NR_RECV, size_t NR_POL>
+template <size_t NR_CHANNELS, size_t NR_PACKETS, size_t NR_TIME, size_t NR_RECV,
+          size_t NR_POL>
 void fine_delay_gather_launch(const float2 *src, __half2 *dst, float inv_n,
                               cudaStream_t stream) {
   constexpr size_t N = NR_PACKETS * NR_TIME;
   constexpr int THREADS = N <= 1024 ? (int)N : 1024;
   fine_delay_gather_kernel<NR_CHANNELS, NR_PACKETS, NR_TIME, NR_RECV, NR_POL>
-      <<<dim3(NR_CHANNELS, NR_RECV, NR_POL), dim3(THREADS), 0, stream>>>(src,
-                                                                          dst,
-                                                                          inv_n);
+      <<<dim3(NR_CHANNELS, NR_RECV, NR_POL), dim3(THREADS), 0, stream>>>(
+          src, dst, inv_n);
 }
 
 // Reorder kernel: rearranges samples_aligned output ({f,o,u,c,n,p,z} layout)
 // so that receiver dimension n is in canonical antenna-ID order and pol 0 = X.
 // Perm arrays are indexed by (out_f * NR_RECV + out_n) * NR_POL + out_p:
-//   d_recv_perm[perm_idx] = src flat receiver (fpga*NR_RECV+n), or -1 → zero output.
-//   d_pol_perm [perm_idx] = src hw pol slot to read from that receiver.
-template <size_t NR_FPGA, size_t NR_PACKETS, size_t NR_TIME,
-          size_t NR_CHANNELS, size_t NR_RECV_PER_PKT, size_t NR_POL>
+//   d_recv_perm[perm_idx] = src flat receiver (fpga*NR_RECV+n), or -1 → zero
+//   output. d_pol_perm [perm_idx] = src hw pol slot to read from that receiver.
+template <size_t NR_FPGA, size_t NR_PACKETS, size_t NR_TIME, size_t NR_CHANNELS,
+          size_t NR_RECV_PER_PKT, size_t NR_POL>
 __global__ void reorder_streams_kernel(const __half *__restrict__ src,
                                        __half *__restrict__ dst,
                                        const int *__restrict__ d_recv_perm,
                                        const int *__restrict__ d_pol_perm) {
   constexpr size_t COMPLEX = 2;
-  constexpr size_t S_p   = COMPLEX;
-  constexpr size_t S_n   = NR_POL * COMPLEX;
-  constexpr size_t S_f   = NR_PACKETS * NR_TIME * NR_CHANNELS * NR_RECV_PER_PKT * NR_POL * COMPLEX;
+  constexpr size_t S_p = COMPLEX;
+  constexpr size_t S_n = NR_POL * COMPLEX;
+  constexpr size_t S_f =
+      NR_PACKETS * NR_TIME * NR_CHANNELS * NR_RECV_PER_PKT * NR_POL * COMPLEX;
   constexpr size_t TOTAL = NR_FPGA * S_f;
 
-  for (size_t tid = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
-       tid < TOTAL; tid += (size_t)blockDim.x * gridDim.x) {
-    const int out_f    = (int)(tid / S_f);
-    const int out_n    = (int)((tid / S_n) % NR_RECV_PER_PKT);
-    const int out_p    = (int)((tid / S_p) % NR_POL);
+  for (size_t tid = (size_t)blockIdx.x * blockDim.x + threadIdx.x; tid < TOTAL;
+       tid += (size_t)blockDim.x * gridDim.x) {
+    const int out_f = (int)(tid / S_f);
+    const int out_n = (int)((tid / S_n) % NR_RECV_PER_PKT);
+    const int out_p = (int)((tid / S_p) % NR_POL);
     const int out_flat = out_f * (int)NR_RECV_PER_PKT + out_n;
     const int perm_idx = out_flat * (int)NR_POL + out_p;
     const int src_flat = d_recv_perm[perm_idx];
@@ -1219,33 +1180,30 @@ __global__ void reorder_streams_kernel(const __half *__restrict__ src,
     }
 
     const int src_pol = d_pol_perm[perm_idx];
-    const int src_f   = src_flat / (int)NR_RECV_PER_PKT;
-    const int src_n   = src_flat % (int)NR_RECV_PER_PKT;
-    const int src_p   = src_pol;
+    const int src_f = src_flat / (int)NR_RECV_PER_PKT;
+    const int src_n = src_flat % (int)NR_RECV_PER_PKT;
+    const int src_p = src_pol;
 
-    const ptrdiff_t delta =
-        (ptrdiff_t)(src_f - out_f) * (ptrdiff_t)S_f +
-        (ptrdiff_t)(src_n - out_n) * (ptrdiff_t)S_n +
-        (ptrdiff_t)(src_p - out_p) * (ptrdiff_t)S_p;
+    const ptrdiff_t delta = (ptrdiff_t)(src_f - out_f) * (ptrdiff_t)S_f +
+                            (ptrdiff_t)(src_n - out_n) * (ptrdiff_t)S_n +
+                            (ptrdiff_t)(src_p - out_p) * (ptrdiff_t)S_p;
     dst[tid] = src[(ptrdiff_t)tid + delta];
   }
 }
 
-template <size_t NR_FPGA, size_t NR_PACKETS, size_t NR_TIME,
-          size_t NR_CHANNELS, size_t NR_RECV_PER_PKT, size_t NR_POL>
+template <size_t NR_FPGA, size_t NR_PACKETS, size_t NR_TIME, size_t NR_CHANNELS,
+          size_t NR_RECV_PER_PKT, size_t NR_POL>
 void reorder_streams_launch(const __half *src, __half *dst,
                             const int *d_recv_perm, const int *d_pol_perm,
                             cudaStream_t stream) {
-  constexpr size_t TOTAL =
-      NR_FPGA * NR_PACKETS * NR_TIME * NR_CHANNELS * NR_RECV_PER_PKT * NR_POL * 2;
+  constexpr size_t TOTAL = NR_FPGA * NR_PACKETS * NR_TIME * NR_CHANNELS *
+                           NR_RECV_PER_PKT * NR_POL * 2;
   constexpr int THREADS = 256;
   const int BLOCKS = (int)((TOTAL + THREADS - 1) / THREADS);
   reorder_streams_kernel<NR_FPGA, NR_PACKETS, NR_TIME, NR_CHANNELS,
                          NR_RECV_PER_PKT, NR_POL>
       <<<BLOCKS, THREADS, 0, stream>>>(src, dst, d_recv_perm, d_pol_perm);
 }
-
-template <int N> constexpr bool dependent_false = false;
 
 template <size_t NR_CHANNELS, size_t NR_POLARIZATIONS, size_t NR_RECEIVERS,
           size_t NR_RECEIVERS_PER_PACKET, size_t NR_TIME_STEPS_PER_PACKET,
@@ -1258,12 +1216,11 @@ void scale_and_convert_to_half(const char2 *d_input, const int16_t *d_scale,
   constexpr size_t ELEMS_PER_TIME = NR_POLARIZATIONS * NR_RECEIVERS_PER_PACKET;
   constexpr size_t THREADS = ((ELEMS_PER_TIME + 31) / 32) * 32;
 
-  scale_and_convert_to_half_kernel<
-      NR_CHANNELS, NR_POLARIZATIONS, NR_RECEIVERS, NR_RECEIVERS_PER_PACKET,
-      NR_TIME_STEPS_PER_PACKET, NR_PACKETS>
+  scale_and_convert_to_half_kernel<NR_CHANNELS, NR_POLARIZATIONS, NR_RECEIVERS,
+                                   NR_RECEIVERS_PER_PACKET,
+                                   NR_TIME_STEPS_PER_PACKET, NR_PACKETS>
       <<<dim3(NR_CHANNELS * NR_PACKETS, NR_FPGA_SOURCES, 1),
-         dim3(THREADS, 1, 1), 0, stream>>>(d_input, d_scale, d_gains,
-                                           d_output);
+         dim3(THREADS, 1, 1), 0, stream>>>(d_input, d_scale, d_gains, d_output);
 }
 
 template <typename T>
@@ -1271,7 +1228,6 @@ __global__ void unpack_triangular_baseline_batch_kernel(
     const T *__restrict__ packedData, // Input: [Batch, N*(N+1)/2]
     T *__restrict__ denseData,        // Output: [Batch, N, N]
     const int N, const int batchSize) {
-  // from Gemini with alterations
   const int tid = blockIdx.x * blockDim.x + threadIdx.x;
   const int stride = blockDim.x * gridDim.x;
 
@@ -1346,8 +1302,7 @@ __global__ void detect_and_downsample_multi_channel_fft(
     const int NR_RECEIVERS, const int DOWNSAMPLE_FACTOR) {
   const int num_output_freqs = NR_FREQS / DOWNSAMPLE_FACTOR;
 
-  // Flattened 3D Grid: x = output frequencies, y = receivers, z = channels *
-  // pols
+  // Flattened 3D grid: x = output frequencies, y = beams, z = channels * pols.
   const int out_freq_idx = blockIdx.x * blockDim.x + threadIdx.x;
   const int rx_idx = blockIdx.y;
   const int chan_pol_idx = blockIdx.z;
@@ -1395,8 +1350,7 @@ __global__ void detect_and_downsample_fft(
     const int NR_BEAMS, const int DOWNSAMPLE_FACTOR) {
   const int num_output_freqs = NR_FREQS / DOWNSAMPLE_FACTOR;
 
-  // Flattened 3D Grid: x = output frequencies, y = receivers, z = channels *
-  // pols
+  // Flattened 3D grid: x = output frequencies, y = beams, z = channels * pols.
   const int out_freq_idx = blockIdx.x * blockDim.x + threadIdx.x;
   const int beam_idx = blockIdx.y;
   const int chan_pol_idx = blockIdx.z;
@@ -1515,9 +1469,10 @@ sorted_percentile_linear_device(const float *sorted_values, int count,
          fraction * (sorted_values[upper] - sorted_values[lower]);
 }
 
-__global__ void detectSignalEigenmodeCountsKernel(
-    const float *__restrict__ d_eigenvalues, int32_t *__restrict__ d_counts,
-    int N, int total_batches, float delta) {
+__global__ void
+detectSignalEigenmodeCountsKernel(const float *__restrict__ d_eigenvalues,
+                                  int32_t *__restrict__ d_counts, int N,
+                                  int total_batches, float delta) {
   const int batch = blockIdx.x;
   if (batch >= total_batches || threadIdx.x != 0) {
     return;
@@ -1546,10 +1501,11 @@ void detectSignalEigenmodeCounts(const float *d_eigenvalues, int32_t *d_counts,
       d_eigenvalues, d_counts, N, batches, delta);
 }
 
-__global__ void computeShrinkScaleFactorsKernel(
-    const float *__restrict__ d_eigenvalues,
-    const int32_t *__restrict__ d_counts, float *__restrict__ d_scales, int N,
-    int total_batches) {
+__global__ void
+computeShrinkScaleFactorsKernel(const float *__restrict__ d_eigenvalues,
+                                const int32_t *__restrict__ d_counts,
+                                float *__restrict__ d_scales, int N,
+                                int total_batches) {
   const int batch = blockIdx.x;
   const int k = threadIdx.x;
   if (batch >= total_batches || k >= N) {
@@ -1587,10 +1543,11 @@ void computeShrinkScaleFactors(const float *d_eigenvalues,
       d_eigenvalues, d_counts, d_scales, N, batches);
 }
 
-__global__ void buildIdentityMinusProjectionKernel(
-    const float2 *__restrict__ d_eigenvectors,
-    const int32_t *__restrict__ d_counts, __half2 *__restrict__ d_output, int N,
-    int total_batches) {
+__global__ void
+buildIdentityMinusProjectionKernel(const float2 *__restrict__ d_eigenvectors,
+                                   const int32_t *__restrict__ d_counts,
+                                   __half2 *__restrict__ d_output, int N,
+                                   int total_batches) {
   const int batch = blockIdx.y;
   const int idx = blockIdx.x * blockDim.x + threadIdx.x;
   const int total_elements = N * N;
@@ -1618,9 +1575,11 @@ __global__ void buildIdentityMinusProjectionKernel(
   d_output[base + idx] = __float22half2_rn(make_float2(real, imag));
 }
 
-void buildIdentityMinusProjectionFromEigenvectors(
-    const float2 *d_eigenvectors, const int32_t *d_counts, __half2 *d_output,
-    int N, int batches, cudaStream_t stream) {
+void buildIdentityMinusProjectionFromEigenvectors(const float2 *d_eigenvectors,
+                                                  const int32_t *d_counts,
+                                                  __half2 *d_output, int N,
+                                                  int batches,
+                                                  cudaStream_t stream) {
   const int total_elements = N * N;
   const int threadsPerBlock = 256;
   const int blocksPerGrid =
@@ -1644,18 +1603,19 @@ __global__ void scaleEigenvectorColumnsKernel(const float2 *__restrict__ V_in,
     int col = idx / N;
     float scale = d[batch * N + col];
     int flat_idx = batch * total_elements + idx;
-    V_out[flat_idx] = make_float2(V_in[flat_idx].x * scale, V_in[flat_idx].y * scale);
+    V_out[flat_idx] =
+        make_float2(V_in[flat_idx].x * scale, V_in[flat_idx].y * scale);
   }
 }
 
 void scaleEigenvectorColumns(const float2 *V_in, float2 *V_out,
-                              const float *d_scales, int N, int batches,
-                              cudaStream_t stream) {
+                             const float *d_scales, int N, int batches,
+                             cudaStream_t stream) {
   int total_elements = N * N;
   int threadsPerBlock = 256;
   int blocksPerGrid = (total_elements + threadsPerBlock - 1) / threadsPerBlock;
   scaleEigenvectorColumnsKernel<<<dim3(blocksPerGrid, batches, 1),
-                                   threadsPerBlock, 0, stream>>>(
+                                  threadsPerBlock, 0, stream>>>(
       V_in, V_out, d_scales, N, batches);
 }
 
@@ -1663,8 +1623,8 @@ void scaleEigenvectorColumns(const float2 *V_in, float2 *V_out,
 // Guards against zero or negative diagonal with a floor of 1e-10.
 // Column-major layout: diagonal element (k,k) lives at batch*N*N + k*N + k.
 __global__ void extractDiagonalSqrtKernel(const float2 *__restrict__ V,
-                                           float *__restrict__ d_sqrt_diag,
-                                           int N, int total_batches) {
+                                          float *__restrict__ d_sqrt_diag,
+                                          int N, int total_batches) {
   const int batch = blockIdx.x;
   const int k = threadIdx.x;
   if (batch >= total_batches || k >= N)
@@ -1674,9 +1634,10 @@ __global__ void extractDiagonalSqrtKernel(const float2 *__restrict__ V,
 }
 
 // Whitens V in-place: V_ij /= d_sqrt_diag[i] * d_sqrt_diag[j].
-__global__ void applyDiagonalWhiteningKernel(float2 *__restrict__ V,
-                                              const float *__restrict__ d_sqrt_diag,
-                                              int N, int total_batches) {
+__global__ void
+applyDiagonalWhiteningKernel(float2 *__restrict__ V,
+                             const float *__restrict__ d_sqrt_diag, int N,
+                             int total_batches) {
   const int batch = blockIdx.y;
   const int idx = blockIdx.x * blockDim.x + threadIdx.x;
   const int total_elements = N * N;
@@ -1684,7 +1645,8 @@ __global__ void applyDiagonalWhiteningKernel(float2 *__restrict__ V,
     return;
   const int row = idx % N;
   const int col = idx / N;
-  const float denom = d_sqrt_diag[batch * N + row] * d_sqrt_diag[batch * N + col];
+  const float denom =
+      d_sqrt_diag[batch * N + row] * d_sqrt_diag[batch * N + col];
   const float2 v = V[batch * total_elements + idx];
   V[batch * total_elements + idx] = make_float2(v.x / denom, v.y / denom);
 }
@@ -1692,9 +1654,10 @@ __global__ void applyDiagonalWhiteningKernel(float2 *__restrict__ V,
 // Transforms V in-place by D^{1/2} then re-normalises each column to unit norm.
 // Used after eigendecomposition of the whitened matrix to restore eigenvectors
 // to the original (unwhitened) space with correct directions.
-__global__ void unwhitenAndNormalizeKernel(float2 *__restrict__ V,
-                                            const float *__restrict__ d_sqrt_diag,
-                                            int N, int total_batches) {
+__global__ void
+unwhitenAndNormalizeKernel(float2 *__restrict__ V,
+                           const float *__restrict__ d_sqrt_diag, int N,
+                           int total_batches) {
   extern __shared__ float s_norm_sq[];
   const int col = blockIdx.x;
   const int batch = blockIdx.y;
@@ -1719,7 +1682,8 @@ __global__ void unwhitenAndNormalizeKernel(float2 *__restrict__ V,
   __syncthreads();
 
   const float inv_norm = (s_norm_sq[0] > 0.0f) ? rsqrtf(s_norm_sq[0]) : 0.0f;
-  V[batch * N * N + col * N + row] = make_float2(elem.x * inv_norm, elem.y * inv_norm);
+  V[batch * N * N + col * N + row] =
+      make_float2(elem.x * inv_norm, elem.y * inv_norm);
 }
 
 // Whiten the batched Hermitian matrix V in-place and store sqrt(diag(V)) to
@@ -1727,40 +1691,21 @@ __global__ void unwhitenAndNormalizeKernel(float2 *__restrict__ V,
 void diagonalWhiten(float2 *V, float *d_sqrt_diag, int N, int batches,
                     cudaStream_t stream) {
   extractDiagonalSqrtKernel<<<batches, N, 0, stream>>>(V, d_sqrt_diag, N,
-                                                        batches);
+                                                       batches);
   const int total_elements = N * N;
   const int threadsPerBlock = 256;
   const int blocksPerGrid =
       (total_elements + threadsPerBlock - 1) / threadsPerBlock;
   applyDiagonalWhiteningKernel<<<dim3(blocksPerGrid, batches), threadsPerBlock,
-                                  0, stream>>>(V, d_sqrt_diag, N, batches);
+                                 0, stream>>>(V, d_sqrt_diag, N, batches);
 }
 
 // Un-whiten and re-normalise all eigenvector columns of V (output of cuSOLVER
 // on the whitened matrix).  Restores correct null directions for null mode.
 void unwhitenEigenvectors(float2 *V, const float *d_sqrt_diag, int N,
-                           int batches, cudaStream_t stream) {
-  unwhitenAndNormalizeKernel<<<dim3(N, batches), N, N * sizeof(float), stream>>>(
-      V, d_sqrt_diag, N, batches);
-}
-
-__global__ void weightsDebugKernel(const __half2 *d_in, int N) {
-  int idx = blockIdx.x * blockDim.x + threadIdx.x;
-
-  if (idx < N) {
-    __half2 val = d_in[idx];
-    printf("Idx %i: %f + %f i\n", idx, __half2float(val.x),
-           __half2float(val.y));
-  }
-}
-
-void weightsDebugLaunch(const __half2 *d_in, int N, cudaStream_t stream) {
-
-  int threadsPerBlock = 256;
-
-  int blocksPerGrid = (N + threadsPerBlock - 1) / threadsPerBlock;
-
-  weightsDebugKernel<<<blocksPerGrid, threadsPerBlock, 0, stream>>>(d_in, N);
+                          int batches, cudaStream_t stream) {
+  unwhitenAndNormalizeKernel<<<dim3(N, batches), N, N * sizeof(float),
+                               stream>>>(V, d_sqrt_diag, N, batches);
 }
 
 __global__ void conjugateMatrixKernel(__half2 *d_in, const int N) {
@@ -1870,18 +1815,14 @@ void incoherent_sum_launch(const float2 *d_input, float *d_output,
 // fold_and_accumulate_kernel
 //
 // Input  (incoherent_sum): [nr_channels][nr_fine_channels][nr_polarizations]
-//                          [nr_time_bins]   (row-major, power floats)
-// Output (fold_accumulator): [nr_channels][nr_fine_channels][nr_polarizations]
-//                            [n_bins]      (row-major, atomically accumulated)
-// dm_delays: [nr_channels * nr_fine_channels]  (int32 sample offsets,
+//                          [nr_time_bins] (row-major power floats)
+// Output (fold_accumulator): [n_bins] (atomically accumulated across channels
+//                            and polarizations)
+// dm_delays: [nr_channels * nr_fine_channels] (int32 sample offsets;
 //            positive = channel arrives late relative to reference frequency)
 //
-// Each thread handles one (channel, fine_channel, polarization, time_bin) cell.
-// The absolute sample index for that time bin is:
-//   abs_sample = total_samples_elapsed + local_time_bin
-// After subtracting the DM delay, phase is mapped to a bin with fmod and
-// an atomicAdd accumulates the power.  Negative phase (delayed channel at
-// the start of an observation) wraps via the +1 trick rather than a branch.
+// Each thread folds one (channel, fine_channel, polarization, time_bin) cell
+// into phase bin `floor(phase * n_bins)` after subtracting its DM delay.
 __global__ void fold_and_accumulate_kernel(
     const float *__restrict__ incoherent_sum,
     float *__restrict__ fold_accumulator, uint32_t *__restrict__ hit_counts,
@@ -1920,7 +1861,6 @@ __global__ void fold_and_accumulate_kernel(
           nr_time_bins +
       t_idx;
 
-  // Output index: [c][f][pol][bin]
   const int out_idx = bin;
 
   float sum = incoherent_sum[in_idx];
@@ -1959,11 +1899,8 @@ inline void fold_and_accumulate_launch(
       nr_fine_channels, nr_polarizations, nr_time_bins);
 }
 
-// normalise_fold_kernel
-//
-// Divides each element of fold_accumulator by its hit count in-place.
-// Bins with zero hits (possible at the very start of an observation when DM
-// delays push some channels before sample 0) are left as zero.
+// Divides each element of fold_accumulator by its hit count into fold_output.
+// Bins with zero hits are set to zero.
 __global__ void normalise_fold_kernel(
     const float *__restrict__ fold_accumulator, float *__restrict__ fold_output,
     const uint32_t *__restrict__ hit_counts, int total_elements) {
@@ -2034,9 +1971,8 @@ __global__ void apply_delays(const __half *__restrict__ d_input,
   const size_t output_base =
       static_cast<size_t>(fpga_idx) * total_to_copy_per_fpga;
 
-  const bool aligned =
-      (input_base % HALVES_PER_VECTOR == 0) &&
-      (output_base % HALVES_PER_VECTOR == 0);
+  const bool aligned = (input_base % HALVES_PER_VECTOR == 0) &&
+                       (output_base % HALVES_PER_VECTOR == 0);
 
   if (aligned) {
     const uint4 *__restrict__ input_vec =
@@ -2149,9 +2085,11 @@ inline void sum_fft_over_packets_launch(const float2 *d_input, float *d_output,
                                         const size_t nr_polarizations,
                                         const size_t nr_fft_freqs,
                                         const size_t nr_packets_to_sum,
-                                        cudaStream_t stream
-
-) {
+                                        cudaStream_t stream) {
+  if (nr_fft_freqs == 0 || nr_fft_freqs > 128) {
+    throw std::invalid_argument(
+        "sum_fft_over_packets_launch requires 1 <= nr_fft_freqs <= 128");
+  }
   const size_t packets_per_block = 1024 / nr_fft_freqs;
   const size_t number_blocks_required =
       (nr_packets_to_sum + packets_per_block - 1) / packets_per_block;

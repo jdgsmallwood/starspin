@@ -46,18 +46,21 @@ TEST_F(DerippleTest, ValidatesRuntimeTableAndCalibrationProvenance) {
   auto result = load_coarse_pfb_deripple(path.string(), 6, 1);
   EXPECT_EQ(result.voltage_gains.size(), 4);
   EXPECT_FLOAT_EQ(result.voltage_gains[2], 1.1f);
-  EXPECT_THROW(load_coarse_pfb_deripple(path.string(), 8, 1), std::runtime_error);
+  EXPECT_THROW(load_coarse_pfb_deripple(path.string(), 8, 1),
+               std::runtime_error);
   nlohmann::json calibrated = {
-      {"provenance", {{"deripple_response_id", result.response_id},
-                       {"deripple_export_state",
-                        "measured_from_derippled_visibilities"},
-                       {"deripple_voltage_gains", result.voltage_gains}}}};
+      {"provenance",
+       {{"deripple_response_id", result.response_id},
+        {"deripple_export_state", "measured_from_derippled_visibilities"},
+        {"deripple_voltage_gains", result.voltage_gains}}}};
   EXPECT_NO_THROW(validate_deripple_calibration(calibrated, result));
   calibrated["provenance"]["deripple_response_id"] = "wrong-response";
-  EXPECT_THROW(validate_deripple_calibration(calibrated, result), std::runtime_error);
+  EXPECT_THROW(validate_deripple_calibration(calibrated, result),
+               std::runtime_error);
   calibrated["provenance"]["deripple_response_id"] = result.response_id;
   calibrated["provenance"]["deripple_voltage_gains"][0] = 1.01f;
-  EXPECT_THROW(validate_deripple_calibration(calibrated, result), std::runtime_error);
+  EXPECT_THROW(validate_deripple_calibration(calibrated, result),
+               std::runtime_error);
   EXPECT_THROW(validate_deripple_calibration(nlohmann::json::object(), result),
                std::runtime_error);
 }
@@ -66,19 +69,23 @@ TEST_F(DerippleTest, RejectsMalformedTables) {
   auto document = valid();
   document["voltage_gains"] = {1.0, 1.1};
   write(document);
-  EXPECT_THROW(load_coarse_pfb_deripple(path.string(), 6, 1), std::runtime_error);
+  EXPECT_THROW(load_coarse_pfb_deripple(path.string(), 6, 1),
+               std::runtime_error);
   document = valid();
   document["voltage_gains"][2] = 1.2;
   write(document);
-  EXPECT_THROW(load_coarse_pfb_deripple(path.string(), 6, 1), std::runtime_error);
+  EXPECT_THROW(load_coarse_pfb_deripple(path.string(), 6, 1),
+               std::runtime_error);
   document = valid();
   document["voltage_gains"][2] = nullptr;
   write(document);
-  EXPECT_THROW(load_coarse_pfb_deripple(path.string(), 6, 1), std::runtime_error);
+  EXPECT_THROW(load_coarse_pfb_deripple(path.string(), 6, 1),
+               std::runtime_error);
   document = valid();
   document["response_id"] = "";
   write(document);
-  EXPECT_THROW(load_coarse_pfb_deripple(path.string(), 6, 1), std::runtime_error);
+  EXPECT_THROW(load_coarse_pfb_deripple(path.string(), 6, 1),
+               std::runtime_error);
   EXPECT_THROW(load_coarse_pfb_deripple(path.string() + ".missing", 6, 1),
                std::runtime_error);
 }
@@ -105,10 +112,11 @@ TEST_F(DerippleTest, FusedGathersScaleCorrelationBeamAndAntennaPower) {
   ASSERT_EQ(cudaSuccess, cudaMalloc(&d_beam, scalars * sizeof(__half)));
   ASSERT_EQ(cudaSuccess, cudaMalloc(&d_power, powers * sizeof(float)));
   ASSERT_EQ(cudaSuccess, cudaMalloc(&d_gains, sizeof(gains)));
-  ASSERT_EQ(cudaSuccess, cudaMemcpy(d_input, input.data(), input.size() * sizeof(__half2),
-                                   cudaMemcpyHostToDevice));
-  ASSERT_EQ(cudaSuccess, cudaMemcpy(d_gains, gains, sizeof(gains),
-                                   cudaMemcpyHostToDevice));
+  ASSERT_EQ(cudaSuccess,
+            cudaMemcpy(d_input, input.data(), input.size() * sizeof(__half2),
+                       cudaMemcpyHostToDevice));
+  ASSERT_EQ(cudaSuccess,
+            cudaMemcpy(d_gains, gains, sizeof(gains), cudaMemcpyHostToDevice));
   std::vector<__half> corr(scalars), beam(scalars);
   std::vector<float> power(powers);
   for (bool enabled : {false, true}) {
@@ -121,15 +129,15 @@ TEST_F(DerippleTest, FusedGathersScaleCorrelationBeamAndAntennaPower) {
         d_input, d_power, 2, nullptr, active_gains);
     ASSERT_EQ(cudaSuccess, cudaGetLastError());
     ASSERT_EQ(cudaSuccess, cudaDeviceSynchronize());
-    ASSERT_EQ(cudaSuccess, cudaMemcpy(corr.data(), d_corr,
-                                     corr.size() * sizeof(__half),
-                                     cudaMemcpyDeviceToHost));
-    ASSERT_EQ(cudaSuccess, cudaMemcpy(beam.data(), d_beam,
-                                     beam.size() * sizeof(__half),
-                                     cudaMemcpyDeviceToHost));
-    ASSERT_EQ(cudaSuccess, cudaMemcpy(power.data(), d_power,
-                                     power.size() * sizeof(float),
-                                     cudaMemcpyDeviceToHost));
+    ASSERT_EQ(cudaSuccess,
+              cudaMemcpy(corr.data(), d_corr, corr.size() * sizeof(__half),
+                         cudaMemcpyDeviceToHost));
+    ASSERT_EQ(cudaSuccess,
+              cudaMemcpy(beam.data(), d_beam, beam.size() * sizeof(__half),
+                         cudaMemcpyDeviceToHost));
+    ASSERT_EQ(cudaSuccess,
+              cudaMemcpy(power.data(), d_power, power.size() * sizeof(float),
+                         cudaMemcpyDeviceToHost));
     for (size_t c = 0; c < kCoarse * kRetained; ++c) {
       const size_t coarse = c / kRetained;
       const size_t effective = c % kRetained;
@@ -151,11 +159,12 @@ TEST_F(DerippleTest, FusedGathersScaleCorrelationBeamAndAntennaPower) {
         expected_power *= 0.5f * gain * gain;
         EXPECT_NEAR(power[c * kPols + pol], expected_power, 0.02f);
         // Correlator autocorrelation is a power: its real diagonal scales D².
-        const float measured_re = __half2float(corr[((c * kPols + pol) * 2) * 2]);
+        const float measured_re =
+            __half2float(corr[((c * kPols + pol) * 2) * 2]);
         EXPECT_NEAR(measured_re * measured_re,
                     float(coarse * 20 + fine * 3 + pol * 2 + 1) *
-                        float(coarse * 20 + fine * 3 + pol * 2 + 1) *
-                        gain * gain,
+                        float(coarse * 20 + fine * 3 + pol * 2 + 1) * gain *
+                        gain,
                     2.5f);
       }
     }

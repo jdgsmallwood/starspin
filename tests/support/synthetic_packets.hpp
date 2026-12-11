@@ -8,11 +8,8 @@
 #include <cstring>
 #include <netinet/in.h>
 
-// Builders for synthetic on-the-wire LAMBDA packets (Ethernet + IP + UDP +
-// CustomHeader + payload), consolidating the near-duplicate byte-layout logic
-// that previously lived separately in tests/test_processor.cu
-// (`create_lambda_packet`) and tests/test_packet_formats.cpp
-// (`create_valid_test_packet`).
+// Builders for synthetic wire-format LAMBDA packets (Ethernet + IP + UDP +
+// CustomHeader + payload).
 namespace test_support {
 
 // Writes one wire-format packet for config `T` at `dest`, with sample/scale
@@ -45,8 +42,8 @@ size_t build_lambda_wire_packet(uint8_t *dest, uint64_t sample_count,
   // 10.0.<src_ip_octet3>.1, network byte order -- third octet carries the
   // synthetic FPGA id when the config overwrites it from the IP address.
   uint32_t host_ip = 0x0a000001;
-  host_ip = (host_ip & ~0x0000ff00U) |
-            (static_cast<uint32_t>(src_ip_octet3) << 8);
+  host_ip =
+      (host_ip & ~0x0000ff00U) | (static_cast<uint32_t>(src_ip_octet3) << 8);
   ip->src_ip = htonl(host_ip);
   ip->dst_ip = htonl(0x0a000002);
   data_ptr += sizeof(IPHeader);
@@ -65,14 +62,15 @@ size_t build_lambda_wire_packet(uint8_t *dest, uint64_t sample_count,
   auto *payload = reinterpret_cast<typename T::PacketPayloadType *>(data_ptr);
   for (size_t r = 0; r < T::NR_RECEIVERS_PER_PACKET; ++r) {
     for (size_t p = 0; p < T::NR_POLARIZATIONS; ++p) {
-      payload->scales[r][p] = scale_fn(static_cast<int>(r), static_cast<int>(p));
+      payload->scales[r][p] =
+          scale_fn(static_cast<int>(r), static_cast<int>(p));
     }
   }
   for (size_t t = 0; t < T::NR_TIME_STEPS_PER_PACKET; ++t) {
     for (size_t r = 0; r < T::NR_RECEIVERS_PER_PACKET; ++r) {
       for (size_t p = 0; p < T::NR_POLARIZATIONS; ++p) {
-        payload->data[t][r][p] = sample_fn(static_cast<int>(t), static_cast<int>(r),
-                                            static_cast<int>(p));
+        payload->data[t][r][p] = sample_fn(
+            static_cast<int>(t), static_cast<int>(r), static_cast<int>(p));
       }
     }
   }
@@ -86,7 +84,8 @@ size_t build_lambda_wire_packet(uint8_t *dest, uint64_t sample_count,
 // val` shorthand).
 template <typename T>
 size_t build_constant_lambda_wire_packet(uint8_t *dest, uint64_t sample_count,
-                                         uint32_t fpga_id, uint16_t freq_channel,
+                                         uint32_t fpga_id,
+                                         uint16_t freq_channel,
                                          std::complex<int8_t> sample_value,
                                          int16_t scale_value,
                                          uint8_t src_ip_octet3 = 0) {
@@ -106,7 +105,8 @@ void feed_lambda_packet(ProcessorStateBase &state, uint64_t sample_count,
                         uint32_t fpga_id, uint16_t freq_channel,
                         SampleFn &&sample_fn, ScaleFn &&scale_fn,
                         uint8_t src_ip_octet3 = 0) {
-  uint8_t *data_ptr = reinterpret_cast<uint8_t *>(state.get_current_write_pointer());
+  uint8_t *data_ptr =
+      reinterpret_cast<uint8_t *>(state.get_current_write_pointer());
   size_t total_length = build_lambda_wire_packet<T>(
       data_ptr, sample_count, fpga_id, freq_channel,
       std::forward<SampleFn>(sample_fn), std::forward<ScaleFn>(scale_fn),

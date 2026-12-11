@@ -44,17 +44,17 @@ namespace {
 // 2 FPGAs × 2 receivers/packet = 4 receivers total.  Same sizing as the RC
 // config in test_stream_reorder.cu — smallest layout that exercises a
 // cross-FPGA stream swap.
-using Config = LambdaConfig<1,     // NR_CHANNELS
-                            2,     // NR_FPGA_SOURCES
-                            8,     // NR_TIME_STEPS_PER_PACKET
-                            4,     // NR_RECEIVERS
-                            2,     // NR_POLARIZATIONS
-                            2,     // NR_RECEIVERS_PER_PACKET
-                            1,     // NR_PACKETS_FOR_CORRELATION
-                            1,     // NR_BEAMS
-                            32,    // NR_PADDED_RECEIVERS
-                            32,    // NR_PADDED_RECEIVERS_PER_BLOCK
-                            10000  // NR_CORRELATED_BLOCKS_TO_ACCUMULATE
+using Config = LambdaConfig<1,    // NR_CHANNELS
+                            2,    // NR_FPGA_SOURCES
+                            8,    // NR_TIME_STEPS_PER_PACKET
+                            4,    // NR_RECEIVERS
+                            2,    // NR_POLARIZATIONS
+                            2,    // NR_RECEIVERS_PER_PACKET
+                            1,    // NR_PACKETS_FOR_CORRELATION
+                            1,    // NR_BEAMS
+                            32,   // NR_PADDED_RECEIVERS
+                            32,   // NR_PADDED_RECEIVERS_PER_BLOCK
+                            10000 // NR_CORRELATED_BLOCKS_TO_ACCUMULATE
                             >;
 
 // ---------------------------------------------------------------------------
@@ -107,25 +107,28 @@ static StreamAntennaMap make_test_map() {
 // All other entries are unchanged.
 static StreamAntennaMap make_pol_swap_map() {
   StreamAntennaMap sam = make_test_map();
-  sam.entries[0][2] = {10, 1};  // stream 2: recv 1, hw_pol 0 → antenna 10 pol Y
-  sam.entries[0][3] = {10, 0};  // stream 3: recv 1, hw_pol 1 → antenna 10 pol X
+  sam.entries[0][2] = {10, 1}; // stream 2: recv 1, hw_pol 0 → antenna 10 pol Y
+  sam.entries[0][3] = {10, 0}; // stream 3: recv 1, hw_pol 1 → antenna 10 pol X
   return sam;
 }
 
-static const std::vector<int> kFpgaIds       = {0, 1};
-static const int kRecvPerFpga                = static_cast<int>(Config::NR_RECEIVERS_PER_PACKET);
-static const int kNrPol                      = static_cast<int>(Config::NR_POLARIZATIONS);
-static const std::vector<int> kRecvPerm      = {1, 1, 3, 3, 0, 0, 2, 2};
-static const std::vector<int> kPolPerm       = {0, 1, 0, 1, 0, 1, 0, 1};
-// kPolPermSwap: same as kPolPerm but indices 0/1 (canonical recv 0, ant 10) swapped.
-static const std::vector<int> kPolPermSwap   = {1, 0, 0, 1, 0, 1, 0, 1};
+static const std::vector<int> kFpgaIds = {0, 1};
+static const int kRecvPerFpga =
+    static_cast<int>(Config::NR_RECEIVERS_PER_PACKET);
+static const int kNrPol = static_cast<int>(Config::NR_POLARIZATIONS);
+static const std::vector<int> kRecvPerm = {1, 1, 3, 3, 0, 0, 2, 2};
+static const std::vector<int> kPolPerm = {0, 1, 0, 1, 0, 1, 0, 1};
+// kPolPermSwap: same as kPolPerm but indices 0/1 (canonical recv 0, ant 10)
+// swapped.
+static const std::vector<int> kPolPermSwap = {1, 0, 0, 1, 0, 1, 0, 1};
 
 // Packed lower-triangular baseline index: i <= j.
 static constexpr size_t bl(size_t i, size_t j) { return j * (j + 1) / 2 + i; }
 
 // Integration count for one pipeline run.
-static constexpr float kNT = static_cast<float>(
-    Config::NR_PACKETS_FOR_CORRELATION * Config::NR_TIME_STEPS_PER_PACKET);  // = 8
+static constexpr float kNT =
+    static_cast<float>(Config::NR_PACKETS_FOR_CORRELATION *
+                       Config::NR_TIME_STEPS_PER_PACKET); // = 8
 
 using VisT = SingleHostMemoryOutput<Config>::Visibilities;
 
@@ -137,7 +140,7 @@ static float vis_im(const VisT &v, size_t baseline, size_t p1, size_t p2) {
 }
 
 static bool baseline_near_zero(const VisT &v, size_t baseline,
-                                float tol = 1.0f) {
+                               float tol = 1.0f) {
   for (int p1 = 0; p1 < 2; ++p1)
     for (int p2 = 0; p2 < 2; ++p2)
       if (std::abs(vis_re(v, baseline, p1, p2)) > tol ||
@@ -152,7 +155,8 @@ static bool baseline_near_zero(const VisT &v, size_t baseline,
 
 TEST(AntennaOrderingMapTest, CanonicalMappingIsAscendingByAntennaID) {
   auto sam = make_test_map();
-  auto mapping = sam.build_canonical_antenna_mapping(kFpgaIds, kRecvPerFpga, kNrPol);
+  auto mapping =
+      sam.build_canonical_antenna_mapping(kFpgaIds, kRecvPerFpga, kNrPol);
 
   ASSERT_EQ(mapping.size(), 4u);
   EXPECT_EQ(mapping.at(0), 10);
@@ -163,7 +167,8 @@ TEST(AntennaOrderingMapTest, CanonicalMappingIsAscendingByAntennaID) {
 
 TEST(AntennaOrderingMapTest, PermutationArraysMatchExpectedWiring) {
   auto sam = make_test_map();
-  auto [recv_perm, pol_perm] = sam.build_permutation(kFpgaIds, kRecvPerFpga, kNrPol);
+  auto [recv_perm, pol_perm] =
+      sam.build_permutation(kFpgaIds, kRecvPerFpga, kNrPol);
 
   EXPECT_EQ(recv_perm, kRecvPerm);
   EXPECT_EQ(pol_perm, kPolPerm);
@@ -173,7 +178,8 @@ TEST(AntennaOrderingMapTest, PolSwapChangesOnlyPolPermForSwappedAntenna) {
   // The pol-swap map should produce the same recv_perm (antenna 10 is still on
   // hw_flat 1), but flip pol_perm indices 0 and 1 (canonical recv 0 pols).
   auto sam = make_pol_swap_map();
-  auto [recv_perm, pol_perm] = sam.build_permutation(kFpgaIds, kRecvPerFpga, kNrPol);
+  auto [recv_perm, pol_perm] =
+      sam.build_permutation(kFpgaIds, kRecvPerFpga, kNrPol);
 
   EXPECT_EQ(recv_perm, kRecvPerm);
   EXPECT_EQ(pol_perm, kPolPermSwap);
@@ -193,8 +199,8 @@ protected:
 // Run one correlation buffer with signal on exactly two hw-flat receivers.
 // All other receivers carry zeros.  Returns the filled output.
 static std::shared_ptr<SingleHostMemoryOutput<Config>>
-run_active_pair(int hw_a, std::complex<int8_t> sig_a,
-                int hw_b, std::complex<int8_t> sig_b) {
+run_active_pair(int hw_a, std::complex<int8_t> sig_a, int hw_b,
+                std::complex<int8_t> sig_b) {
   auto output = std::make_shared<SingleHostMemoryOutput<Config>>();
   auto weights = test_support::make_unity_beam_weights<Config>();
   auto pipeline = test_support::pipeline_factories::make_gpu_pipeline<Config>(
@@ -203,14 +209,18 @@ run_active_pair(int hw_a, std::complex<int8_t> sig_a,
   pipeline->set_stream_permutation(kRecvPerm, kPolPerm);
 
   std::unordered_map<uint32_t, int> fpga_map = {{0, 0}, {1, 1}};
-  test_support::SyntheticPipelineRun<Config> driver(*pipeline, output, {}, fpga_map);
+  test_support::SyntheticPipelineRun<Config> driver(*pipeline, output, {},
+                                                    fpga_map);
 
   driver.run(
       [&](size_t /*ch*/, size_t fpga, int /*pkt*/, int /*t*/, int r,
           int /*p*/) -> std::complex<int8_t> {
-        int hw_flat = static_cast<int>(fpga) * Config::NR_RECEIVERS_PER_PACKET + r;
-        if (hw_flat == hw_a) return sig_a;
-        if (hw_flat == hw_b) return sig_b;
+        int hw_flat =
+            static_cast<int>(fpga) * Config::NR_RECEIVERS_PER_PACKET + r;
+        if (hw_flat == hw_a)
+          return sig_a;
+        if (hw_flat == hw_b)
+          return sig_b;
         return {0, 0};
       },
       [](size_t, size_t, int, int, int) -> int16_t { return 1; });
@@ -224,11 +234,11 @@ run_active_pair(int hw_a, std::complex<int8_t> sig_a,
   return output;
 }
 
-// General helper: apply arbitrary perm arrays and a per-(hw_flat, hw_pol) signal.
-static std::shared_ptr<SingleHostMemoryOutput<Config>>
-run_with_perm_and_fn(const std::vector<int> &recv_perm,
-                     const std::vector<int> &pol_perm,
-                     std::function<std::complex<int8_t>(int hw_flat, int hw_pol)> sig_fn) {
+// General helper: apply arbitrary perm arrays and a per-(hw_flat, hw_pol)
+// signal.
+static std::shared_ptr<SingleHostMemoryOutput<Config>> run_with_perm_and_fn(
+    const std::vector<int> &recv_perm, const std::vector<int> &pol_perm,
+    std::function<std::complex<int8_t>(int hw_flat, int hw_pol)> sig_fn) {
   auto output = std::make_shared<SingleHostMemoryOutput<Config>>();
   auto weights = test_support::make_unity_beam_weights<Config>();
   auto pipeline = test_support::pipeline_factories::make_gpu_pipeline<Config>(
@@ -237,11 +247,13 @@ run_with_perm_and_fn(const std::vector<int> &recv_perm,
   pipeline->set_stream_permutation(recv_perm, pol_perm);
 
   std::unordered_map<uint32_t, int> fpga_map = {{0, 0}, {1, 1}};
-  test_support::SyntheticPipelineRun<Config> driver(*pipeline, output, {}, fpga_map);
+  test_support::SyntheticPipelineRun<Config> driver(*pipeline, output, {},
+                                                    fpga_map);
 
   driver.run(
       [&](size_t, size_t fpga, int, int, int r, int p) -> std::complex<int8_t> {
-        int hw_flat = static_cast<int>(fpga) * Config::NR_RECEIVERS_PER_PACKET + r;
+        int hw_flat =
+            static_cast<int>(fpga) * Config::NR_RECEIVERS_PER_PACKET + r;
         return sig_fn(hw_flat, p);
       },
       [](size_t, size_t, int, int, int) -> int16_t { return 1; });
@@ -256,13 +268,13 @@ run_with_perm_and_fn(const std::vector<int> &recv_perm,
 // Expected non-zero baselines: bl(0,0)=0, bl(0,1)=1, bl(1,1)=2.
 // ---------------------------------------------------------------------------
 TEST_F(AntennaOrderingPipelineTest, ActivePair_Ant10_Ant20) {
-  const int8_t sA = 4, sB = 2;  // hw_flat 1 and hw_flat 3 signals
+  const int8_t sA = 4, sB = 2; // hw_flat 1 and hw_flat 3 signals
   auto out = run_active_pair(1, {sA, 0}, 3, {sB, 0});
   const auto &vis = *out->visibilities;
 
-  const float Vaa = kNT * sA * sA;  // autocorr ant 10 = 128
-  const float Vab = kNT * sA * sB;  // cross = 64
-  const float Vbb = kNT * sB * sB;  // autocorr ant 20 = 32
+  const float Vaa = kNT * sA * sA; // autocorr ant 10 = 128
+  const float Vab = kNT * sA * sB; // cross = 64
+  const float Vbb = kNT * sB * sB; // autocorr ant 20 = 32
 
   for (int p1 = 0; p1 < 2; ++p1) {
     for (int p2 = 0; p2 < 2; ++p2) {
@@ -279,7 +291,8 @@ TEST_F(AntennaOrderingPipelineTest, ActivePair_Ant10_Ant20) {
   }
 
   // Baselines touching inactive canonical receivers 2 (ant 30) or 3 (ant 40).
-  for (size_t b : {bl(0,2), bl(1,2), bl(2,2), bl(0,3), bl(1,3), bl(2,3), bl(3,3)})
+  for (size_t b :
+       {bl(0, 2), bl(1, 2), bl(2, 2), bl(0, 3), bl(1, 3), bl(2, 3), bl(3, 3)})
     EXPECT_TRUE(baseline_near_zero(vis, b)) << "inactive baseline " << b;
 }
 
@@ -288,13 +301,13 @@ TEST_F(AntennaOrderingPipelineTest, ActivePair_Ant10_Ant20) {
 // Expected non-zero baselines: bl(2,2)=5, bl(2,3)=8, bl(3,3)=9.
 // ---------------------------------------------------------------------------
 TEST_F(AntennaOrderingPipelineTest, ActivePair_Ant30_Ant40) {
-  const int8_t sA = 3, sB = 2;  // hw_flat 0 and hw_flat 2 signals
+  const int8_t sA = 3, sB = 2; // hw_flat 0 and hw_flat 2 signals
   auto out = run_active_pair(0, {sA, 0}, 2, {sB, 0});
   const auto &vis = *out->visibilities;
 
-  const float Vaa = kNT * sA * sA;  // autocorr ant 30 = 72
-  const float Vab = kNT * sA * sB;  // cross = 48
-  const float Vbb = kNT * sB * sB;  // autocorr ant 40 = 32
+  const float Vaa = kNT * sA * sA; // autocorr ant 30 = 72
+  const float Vab = kNT * sA * sB; // cross = 48
+  const float Vbb = kNT * sB * sB; // autocorr ant 40 = 32
 
   for (int p1 = 0; p1 < 2; ++p1) {
     for (int p2 = 0; p2 < 2; ++p2) {
@@ -307,7 +320,8 @@ TEST_F(AntennaOrderingPipelineTest, ActivePair_Ant30_Ant40) {
     }
   }
 
-  for (size_t b : {bl(0,0), bl(0,1), bl(1,1), bl(0,2), bl(1,2), bl(0,3), bl(1,3)})
+  for (size_t b :
+       {bl(0, 0), bl(0, 1), bl(1, 1), bl(0, 2), bl(1, 2), bl(0, 3), bl(1, 3)})
     EXPECT_TRUE(baseline_near_zero(vis, b)) << "inactive baseline " << b;
 }
 
@@ -317,13 +331,13 @@ TEST_F(AntennaOrderingPipelineTest, ActivePair_Ant30_Ant40) {
 // Expected non-zero baselines: bl(0,0)=0, bl(0,3)=6, bl(3,3)=9.
 // ---------------------------------------------------------------------------
 TEST_F(AntennaOrderingPipelineTest, ActivePair_Ant10_Ant40) {
-  const int8_t sA = 5, sB = 3;  // hw_flat 1 and hw_flat 2 signals
+  const int8_t sA = 5, sB = 3; // hw_flat 1 and hw_flat 2 signals
   auto out = run_active_pair(1, {sA, 0}, 2, {sB, 0});
   const auto &vis = *out->visibilities;
 
-  const float Vaa = kNT * sA * sA;  // autocorr ant 10 = 200
-  const float Vab = kNT * sA * sB;  // cross ant10×ant40 = 120
-  const float Vbb = kNT * sB * sB;  // autocorr ant 40 = 72
+  const float Vaa = kNT * sA * sA; // autocorr ant 10 = 200
+  const float Vab = kNT * sA * sB; // cross ant10×ant40 = 120
+  const float Vbb = kNT * sB * sB; // autocorr ant 40 = 72
 
   for (int p1 = 0; p1 < 2; ++p1) {
     for (int p2 = 0; p2 < 2; ++p2) {
@@ -336,7 +350,8 @@ TEST_F(AntennaOrderingPipelineTest, ActivePair_Ant10_Ant40) {
     }
   }
 
-  for (size_t b : {bl(0,1), bl(1,1), bl(0,2), bl(1,2), bl(2,2), bl(1,3), bl(2,3)})
+  for (size_t b :
+       {bl(0, 1), bl(1, 1), bl(0, 2), bl(1, 2), bl(2, 2), bl(1, 3), bl(2, 3)})
     EXPECT_TRUE(baseline_near_zero(vis, b)) << "inactive baseline " << b;
 }
 
@@ -345,13 +360,13 @@ TEST_F(AntennaOrderingPipelineTest, ActivePair_Ant10_Ant40) {
 // Expected non-zero baselines: bl(1,1)=2, bl(1,2)=4, bl(2,2)=5.
 // ---------------------------------------------------------------------------
 TEST_F(AntennaOrderingPipelineTest, ActivePair_Ant20_Ant30) {
-  const int8_t sA = 2, sB = 4;  // hw_flat 3 and hw_flat 0 signals
+  const int8_t sA = 2, sB = 4; // hw_flat 3 and hw_flat 0 signals
   auto out = run_active_pair(3, {sA, 0}, 0, {sB, 0});
   const auto &vis = *out->visibilities;
 
-  const float Vaa = kNT * sA * sA;  // autocorr ant 20 = 32
-  const float Vab = kNT * sA * sB;  // cross ant20×ant30 = 64
-  const float Vbb = kNT * sB * sB;  // autocorr ant 30 = 128
+  const float Vaa = kNT * sA * sA; // autocorr ant 20 = 32
+  const float Vab = kNT * sA * sB; // cross ant20×ant30 = 64
+  const float Vbb = kNT * sB * sB; // autocorr ant 30 = 128
 
   for (int p1 = 0; p1 < 2; ++p1) {
     for (int p2 = 0; p2 < 2; ++p2) {
@@ -364,7 +379,8 @@ TEST_F(AntennaOrderingPipelineTest, ActivePair_Ant20_Ant30) {
     }
   }
 
-  for (size_t b : {bl(0,0), bl(0,1), bl(0,2), bl(0,3), bl(1,3), bl(2,3), bl(3,3)})
+  for (size_t b :
+       {bl(0, 0), bl(0, 1), bl(0, 2), bl(0, 3), bl(1, 3), bl(2, 3), bl(3, 3)})
     EXPECT_TRUE(baseline_near_zero(vis, b)) << "inactive baseline " << b;
 }
 
@@ -386,26 +402,28 @@ TEST_F(AntennaOrderingPipelineTest, ActivePair_Ant20_Ant30) {
 // ---------------------------------------------------------------------------
 TEST_F(AntennaOrderingPipelineTest, PolSwap_Autocorr_Ant10) {
   const int8_t Sx = 4, Sy = 2;
-  auto [rp, pp] = make_pol_swap_map().build_permutation(kFpgaIds, kRecvPerFpga, kNrPol);
+  auto [rp, pp] =
+      make_pol_swap_map().build_permutation(kFpgaIds, kRecvPerFpga, kNrPol);
 
   auto out = run_with_perm_and_fn(
       rp, pp, [&](int hw_flat, int hw_pol) -> std::complex<int8_t> {
-        if (hw_flat != 1) return {0, 0};
+        if (hw_flat != 1)
+          return {0, 0};
         // hw_pol 1 carries canonical X; hw_pol 0 carries canonical Y.
         return hw_pol == 1 ? std::complex<int8_t>{Sx, 0}
                            : std::complex<int8_t>{Sy, 0};
       });
   const auto &vis = *out->visibilities;
 
-  EXPECT_NEAR(vis_re(vis, bl(0, 0), 0, 0), kNT * Sx * Sx, 1.0f);  // XX = 128
-  EXPECT_NEAR(vis_re(vis, bl(0, 0), 0, 1), kNT * Sx * Sy, 1.0f);  // XY = 64
-  EXPECT_NEAR(vis_re(vis, bl(0, 0), 1, 0), kNT * Sy * Sx, 1.0f);  // YX = 64
-  EXPECT_NEAR(vis_re(vis, bl(0, 0), 1, 1), kNT * Sy * Sy, 1.0f);  // YY = 32
+  EXPECT_NEAR(vis_re(vis, bl(0, 0), 0, 0), kNT * Sx * Sx, 1.0f); // XX = 128
+  EXPECT_NEAR(vis_re(vis, bl(0, 0), 0, 1), kNT * Sx * Sy, 1.0f); // XY = 64
+  EXPECT_NEAR(vis_re(vis, bl(0, 0), 1, 0), kNT * Sy * Sx, 1.0f); // YX = 64
+  EXPECT_NEAR(vis_re(vis, bl(0, 0), 1, 1), kNT * Sy * Sy, 1.0f); // YY = 32
   EXPECT_NEAR(vis_im(vis, bl(0, 0), 0, 0), 0.0f, 1.0f);
   EXPECT_NEAR(vis_im(vis, bl(0, 0), 1, 1), 0.0f, 1.0f);
 
-  for (size_t b : {bl(0,1), bl(1,1), bl(0,2), bl(1,2), bl(2,2),
-                   bl(0,3), bl(1,3), bl(2,3), bl(3,3)})
+  for (size_t b : {bl(0, 1), bl(1, 1), bl(0, 2), bl(1, 2), bl(2, 2), bl(0, 3),
+                   bl(1, 3), bl(2, 3), bl(3, 3)})
     EXPECT_TRUE(baseline_near_zero(vis, b)) << "inactive baseline " << b;
 }
 
@@ -424,9 +442,11 @@ TEST_F(AntennaOrderingPipelineTest, PolSwap_Autocorr_Ant10) {
 // changing [0][0] to 48 and [1][0] to 96 — caught by the EXPECT_NEAR below.
 // ---------------------------------------------------------------------------
 TEST_F(AntennaOrderingPipelineTest, PolSwap_CrossCorr_Ant10_Ant20) {
-  const int8_t Sx = 4, Sy = 2;       // ant 10: canonical X/Y signals
-  const int8_t S2x = 3, S2y = 5;    // ant 20: canonical X/Y signals (normal wiring)
-  auto [rp, pp] = make_pol_swap_map().build_permutation(kFpgaIds, kRecvPerFpga, kNrPol);
+  const int8_t Sx = 4, Sy = 2; // ant 10: canonical X/Y signals
+  const int8_t S2x = 3,
+               S2y = 5; // ant 20: canonical X/Y signals (normal wiring)
+  auto [rp, pp] =
+      make_pol_swap_map().build_permutation(kFpgaIds, kRecvPerFpga, kNrPol);
 
   auto out = run_with_perm_and_fn(
       rp, pp, [&](int hw_flat, int hw_pol) -> std::complex<int8_t> {
@@ -445,20 +465,25 @@ TEST_F(AntennaOrderingPipelineTest, PolSwap_CrossCorr_Ant10_Ant20) {
   const auto &vis = *out->visibilities;
 
   // Autocorrelations — diagonal pols reflect canonical X/Y power.
-  EXPECT_NEAR(vis_re(vis, bl(0, 0), 0, 0), kNT * Sx * Sx, 1.0f);   // ant10 XX = 128
-  EXPECT_NEAR(vis_re(vis, bl(0, 0), 1, 1), kNT * Sy * Sy, 1.0f);   // ant10 YY = 32
-  EXPECT_NEAR(vis_re(vis, bl(1, 1), 0, 0), kNT * S2x * S2x, 1.0f); // ant20 XX = 72
-  EXPECT_NEAR(vis_re(vis, bl(1, 1), 1, 1), kNT * S2y * S2y, 1.0f); // ant20 YY = 200
+  EXPECT_NEAR(vis_re(vis, bl(0, 0), 0, 0), kNT * Sx * Sx,
+              1.0f); // ant10 XX = 128
+  EXPECT_NEAR(vis_re(vis, bl(0, 0), 1, 1), kNT * Sy * Sy,
+              1.0f); // ant10 YY = 32
+  EXPECT_NEAR(vis_re(vis, bl(1, 1), 0, 0), kNT * S2x * S2x,
+              1.0f); // ant20 XX = 72
+  EXPECT_NEAR(vis_re(vis, bl(1, 1), 1, 1), kNT * S2y * S2y,
+              1.0f); // ant20 YY = 200
 
   // Cross-correlation bl(0,1): all four pol combinations.
-  EXPECT_NEAR(vis_re(vis, bl(0, 1), 0, 0), kNT * Sx * S2x, 1.0f);  // XxX = 96
-  EXPECT_NEAR(vis_re(vis, bl(0, 1), 0, 1), kNT * Sx * S2y, 1.0f);  // XxY = 160
-  EXPECT_NEAR(vis_re(vis, bl(0, 1), 1, 0), kNT * Sy * S2x, 1.0f);  // YxX = 48
-  EXPECT_NEAR(vis_re(vis, bl(0, 1), 1, 1), kNT * Sy * S2y, 1.0f);  // YxY = 80
+  EXPECT_NEAR(vis_re(vis, bl(0, 1), 0, 0), kNT * Sx * S2x, 1.0f); // XxX = 96
+  EXPECT_NEAR(vis_re(vis, bl(0, 1), 0, 1), kNT * Sx * S2y, 1.0f); // XxY = 160
+  EXPECT_NEAR(vis_re(vis, bl(0, 1), 1, 0), kNT * Sy * S2x, 1.0f); // YxX = 48
+  EXPECT_NEAR(vis_re(vis, bl(0, 1), 1, 1), kNT * Sy * S2y, 1.0f); // YxY = 80
   EXPECT_NEAR(vis_im(vis, bl(0, 1), 0, 0), 0.0f, 1.0f);
   EXPECT_NEAR(vis_im(vis, bl(0, 1), 1, 0), 0.0f, 1.0f);
 
-  for (size_t b : {bl(0,2), bl(1,2), bl(2,2), bl(0,3), bl(1,3), bl(2,3), bl(3,3)})
+  for (size_t b :
+       {bl(0, 2), bl(1, 2), bl(2, 2), bl(0, 3), bl(1, 3), bl(2, 3), bl(3, 3)})
     EXPECT_TRUE(baseline_near_zero(vis, b)) << "inactive baseline " << b;
 }
 
@@ -469,7 +494,7 @@ TEST_F(AntennaOrderingPipelineTest, PolSwap_CrossCorr_Ant10_Ant20) {
 // ordering regardless of physical wiring.
 // ---------------------------------------------------------------------------
 TEST_F(AntennaOrderingPipelineTest, HDF5MetadataMatchesCanonicalOrdering) {
-  auto out = run_active_pair(1, {2, 0}, 0, {3, 0});  // any two active
+  auto out = run_active_pair(1, {2, 0}, 0, {3, 0}); // any two active
 
   auto mapping = make_test_map().build_canonical_antenna_mapping(
       kFpgaIds, kRecvPerFpga, kNrPol);
@@ -477,82 +502,87 @@ TEST_F(AntennaOrderingPipelineTest, HDF5MetadataMatchesCanonicalOrdering) {
   auto tmp = fs::temp_directory_path() / "test_ant_ord_XXXXXX.h5";
   std::string fname = tmp.string();
   int fd = mkstemps(fname.data(), 3);
-  if (fd >= 0) close(fd);
+  if (fd >= 0)
+    close(fd);
 
   {
     HighFive::File file(fname, HighFive::File::Truncate);
-    HDF5VisibilitiesWriter<Config::VisibilitiesOutputType> writer(
-        file, 0, 0, &mapping);
+    HDF5VisibilitiesWriter<Config::VisibilitiesOutputType> writer(file, 0, 0,
+                                                                  &mapping);
 
     size_t blk = writer.register_block(0, 8, 0, 8);
     void *land = writer.get_visibilities_landing_pointer(blk);
-    std::memcpy(land, out->visibilities, sizeof(Config::VisibilitiesOutputType));
+    std::memcpy(land, out->visibilities,
+                sizeof(Config::VisibilitiesOutputType));
     writer.register_visibilities_transfer_complete(blk);
     writer.drain_ready_blocks();
     writer.flush();
   }
 
-  HighFive::File verify(fname, HighFive::File::ReadOnly);
+  {
+    HighFive::File verify(fname, HighFive::File::ReadOnly);
 
-  // antenna_ids[canonical_idx] must be in ascending antenna-ID order.
-  std::vector<int> antenna_ids;
-  verify.getDataSet("antenna_ids").read(antenna_ids);
-  ASSERT_EQ(antenna_ids.size(), 4u);
-  EXPECT_EQ(antenna_ids[0], 10);
-  EXPECT_EQ(antenna_ids[1], 20);
-  EXPECT_EQ(antenna_ids[2], 30);
-  EXPECT_EQ(antenna_ids[3], 40);
+    // antenna_ids[canonical_idx] must be in ascending antenna-ID order.
+    std::vector<int> antenna_ids;
+    verify.getDataSet("antenna_ids").read(antenna_ids);
+    ASSERT_EQ(antenna_ids.size(), 4u);
+    EXPECT_EQ(antenna_ids[0], 10);
+    EXPECT_EQ(antenna_ids[1], 20);
+    EXPECT_EQ(antenna_ids[2], 30);
+    EXPECT_EQ(antenna_ids[3], 40);
 
-  // baseline_antenna_ids[baseline, 0/1] follow packed-triangular baseline order.
-  constexpr size_t NR_BL = Config::NR_BASELINES_UNPADDED;  // = 10
-  std::vector<int> bl_ants(2 * NR_BL);
-  verify.getDataSet("baseline_antenna_ids").read_raw(bl_ants.data());
+    // baseline_antenna_ids[baseline, 0/1] follow packed-triangular baseline
+    // order.
+    constexpr size_t NR_BL = Config::NR_BASELINES_UNPADDED; // = 10
+    std::vector<int> bl_ants(2 * NR_BL);
+    verify.getDataSet("baseline_antenna_ids").read_raw(bl_ants.data());
 
-  // bl(0,0)=0: [ant10, ant10]
-  EXPECT_EQ(bl_ants[0], 10);
-  EXPECT_EQ(bl_ants[1], 10);
-  // bl(0,1)=1: [ant10, ant20]
-  EXPECT_EQ(bl_ants[2], 10);
-  EXPECT_EQ(bl_ants[3], 20);
-  // bl(1,1)=2: [ant20, ant20]
-  EXPECT_EQ(bl_ants[4], 20);
-  EXPECT_EQ(bl_ants[5], 20);
-  // bl(0,2)=3: [ant10, ant30]
-  EXPECT_EQ(bl_ants[6], 10);
-  EXPECT_EQ(bl_ants[7], 30);
-  // bl(1,2)=4: [ant20, ant30]
-  EXPECT_EQ(bl_ants[8], 20);
-  EXPECT_EQ(bl_ants[9], 30);
-  // bl(2,2)=5: [ant30, ant30]
-  EXPECT_EQ(bl_ants[10], 30);
-  EXPECT_EQ(bl_ants[11], 30);
-  // bl(0,3)=6: [ant10, ant40]
-  EXPECT_EQ(bl_ants[12], 10);
-  EXPECT_EQ(bl_ants[13], 40);
-  // bl(1,3)=7: [ant20, ant40]
-  EXPECT_EQ(bl_ants[14], 20);
-  EXPECT_EQ(bl_ants[15], 40);
-  // bl(2,3)=8: [ant30, ant40]
-  EXPECT_EQ(bl_ants[16], 30);
-  EXPECT_EQ(bl_ants[17], 40);
-  // bl(3,3)=9: [ant40, ant40]
-  EXPECT_EQ(bl_ants[18], 40);
-  EXPECT_EQ(bl_ants[19], 40);
+    // bl(0,0)=0: [ant10, ant10]
+    EXPECT_EQ(bl_ants[0], 10);
+    EXPECT_EQ(bl_ants[1], 10);
+    // bl(0,1)=1: [ant10, ant20]
+    EXPECT_EQ(bl_ants[2], 10);
+    EXPECT_EQ(bl_ants[3], 20);
+    // bl(1,1)=2: [ant20, ant20]
+    EXPECT_EQ(bl_ants[4], 20);
+    EXPECT_EQ(bl_ants[5], 20);
+    // bl(0,2)=3: [ant10, ant30]
+    EXPECT_EQ(bl_ants[6], 10);
+    EXPECT_EQ(bl_ants[7], 30);
+    // bl(1,2)=4: [ant20, ant30]
+    EXPECT_EQ(bl_ants[8], 20);
+    EXPECT_EQ(bl_ants[9], 30);
+    // bl(2,2)=5: [ant30, ant30]
+    EXPECT_EQ(bl_ants[10], 30);
+    EXPECT_EQ(bl_ants[11], 30);
+    // bl(0,3)=6: [ant10, ant40]
+    EXPECT_EQ(bl_ants[12], 10);
+    EXPECT_EQ(bl_ants[13], 40);
+    // bl(1,3)=7: [ant20, ant40]
+    EXPECT_EQ(bl_ants[14], 20);
+    EXPECT_EQ(bl_ants[15], 40);
+    // bl(2,3)=8: [ant30, ant40]
+    EXPECT_EQ(bl_ants[16], 30);
+    EXPECT_EQ(bl_ants[17], 40);
+    // bl(3,3)=9: [ant40, ant40]
+    EXPECT_EQ(bl_ants[18], 40);
+    EXPECT_EQ(bl_ants[19], 40);
 
-  // baseline_ids encoding: ant1*256 + ant2.
-  std::vector<int> baseline_ids;
-  verify.getDataSet("baseline_ids").read(baseline_ids);
-  ASSERT_EQ(baseline_ids.size(), NR_BL);
-  EXPECT_EQ(baseline_ids[0], 10 * 256 + 10);  // bl(0,0)
-  EXPECT_EQ(baseline_ids[1], 10 * 256 + 20);  // bl(0,1)
-  EXPECT_EQ(baseline_ids[2], 20 * 256 + 20);  // bl(1,1)
-  EXPECT_EQ(baseline_ids[3], 10 * 256 + 30);  // bl(0,2)
-  EXPECT_EQ(baseline_ids[4], 20 * 256 + 30);  // bl(1,2)
-  EXPECT_EQ(baseline_ids[5], 30 * 256 + 30);  // bl(2,2)
-  EXPECT_EQ(baseline_ids[6], 10 * 256 + 40);  // bl(0,3)
-  EXPECT_EQ(baseline_ids[7], 20 * 256 + 40);  // bl(1,3)
-  EXPECT_EQ(baseline_ids[8], 30 * 256 + 40);  // bl(2,3)
-  EXPECT_EQ(baseline_ids[9], 40 * 256 + 40);  // bl(3,3)
+    // baseline_ids encoding: ant1*256 + ant2.
+    std::vector<int> baseline_ids;
+    verify.getDataSet("baseline_ids").read(baseline_ids);
+    ASSERT_EQ(baseline_ids.size(), NR_BL);
+    EXPECT_EQ(baseline_ids[0], 10 * 256 + 10); // bl(0,0)
+    EXPECT_EQ(baseline_ids[1], 10 * 256 + 20); // bl(0,1)
+    EXPECT_EQ(baseline_ids[2], 20 * 256 + 20); // bl(1,1)
+    EXPECT_EQ(baseline_ids[3], 10 * 256 + 30); // bl(0,2)
+    EXPECT_EQ(baseline_ids[4], 20 * 256 + 30); // bl(1,2)
+    EXPECT_EQ(baseline_ids[5], 30 * 256 + 30); // bl(2,2)
+    EXPECT_EQ(baseline_ids[6], 10 * 256 + 40); // bl(0,3)
+    EXPECT_EQ(baseline_ids[7], 20 * 256 + 40); // bl(1,3)
+    EXPECT_EQ(baseline_ids[8], 30 * 256 + 40); // bl(2,3)
+    EXPECT_EQ(baseline_ids[9], 40 * 256 + 40); // bl(3,3)
+  }
 
   fs::remove(fname);
 }
@@ -579,7 +609,8 @@ TEST_F(AntennaOrderingPipelineTest, HDF5MetadataMatchesCanonicalOrdering) {
 // value.  The HDF5 output must carry the real antenna IDs in ascending order
 // and report that visibility value correctly.
 // ---------------------------------------------------------------------------
-TEST_F(AntennaOrderingPipelineTest, RealLambdaAntennaIDs_CorrectBaselineAndHDF5) {
+TEST_F(AntennaOrderingPipelineTest,
+       RealLambdaAntennaIDs_CorrectBaselineAndHDF5) {
   StreamAntennaMap sam;
   // FPGA 0: ant 35 at recv 0, ant 1 at recv 1
   sam.entries[0][0] = {35, 0};
@@ -598,7 +629,7 @@ TEST_F(AntennaOrderingPipelineTest, RealLambdaAntennaIDs_CorrectBaselineAndHDF5)
   // Verify canonical ordering is ID-sorted, not hardware-order.
   // canonical 0=ant1  from hw_flat 1, canonical 3=ant35 from hw_flat 0.
   ASSERT_EQ(recv_perm, (std::vector<int>{1, 1, 2, 2, 3, 3, 0, 0}));
-  ASSERT_EQ(pol_perm,  (std::vector<int>{0, 1, 0, 1, 0, 1, 0, 1}));
+  ASSERT_EQ(pol_perm, (std::vector<int>{0, 1, 0, 1, 0, 1, 0, 1}));
 
   // Signal only on hw_flat 0 (ant 35, both pols).
   const int8_t s = 3;
@@ -619,8 +650,8 @@ TEST_F(AntennaOrderingPipelineTest, RealLambdaAntennaIDs_CorrectBaselineAndHDF5)
       EXPECT_NEAR(vis_re(vis, bl(3, 3), p1, p2), Vant35, 1.0f)
           << "bl(3,3) p1=" << p1 << " p2=" << p2;
 
-  for (size_t b : {bl(0,0), bl(0,1), bl(1,1), bl(0,2), bl(1,2), bl(2,2),
-                   bl(0,3), bl(1,3), bl(2,3)})
+  for (size_t b : {bl(0, 0), bl(0, 1), bl(1, 1), bl(0, 2), bl(1, 2), bl(2, 2),
+                   bl(0, 3), bl(1, 3), bl(2, 3)})
     EXPECT_TRUE(baseline_near_zero(vis, b)) << "expected zero baseline " << b;
 
   // HDF5 round-trip: metadata AND visibility values.
@@ -630,63 +661,69 @@ TEST_F(AntennaOrderingPipelineTest, RealLambdaAntennaIDs_CorrectBaselineAndHDF5)
   auto tmp = fs::temp_directory_path() / "test_real_lambda_XXXXXX.h5";
   std::string fname = tmp.string();
   int fd = mkstemps(fname.data(), 3);
-  if (fd >= 0) close(fd);
+  if (fd >= 0)
+    close(fd);
 
   {
     HighFive::File file(fname, HighFive::File::Truncate);
-    HDF5VisibilitiesWriter<Config::VisibilitiesOutputType> writer(
-        file, 0, 0, &mapping);
+    HDF5VisibilitiesWriter<Config::VisibilitiesOutputType> writer(file, 0, 0,
+                                                                  &mapping);
     size_t blk = writer.register_block(0, 8, 0, 8);
     void *land = writer.get_visibilities_landing_pointer(blk);
-    std::memcpy(land, out->visibilities, sizeof(Config::VisibilitiesOutputType));
+    std::memcpy(land, out->visibilities,
+                sizeof(Config::VisibilitiesOutputType));
     writer.register_visibilities_transfer_complete(blk);
     writer.drain_ready_blocks();
     writer.flush();
   }
 
-  HighFive::File verify(fname, HighFive::File::ReadOnly);
+  {
+    HighFive::File verify(fname, HighFive::File::ReadOnly);
 
-  // Antenna IDs must reflect real LAMBDA IDs in ascending order.
-  std::vector<int> antenna_ids;
-  verify.getDataSet("antenna_ids").read(antenna_ids);
-  ASSERT_EQ(antenna_ids.size(), 4u);
-  EXPECT_EQ(antenna_ids[0], 1);
-  EXPECT_EQ(antenna_ids[1], 15);
-  EXPECT_EQ(antenna_ids[2], 16);
-  EXPECT_EQ(antenna_ids[3], 35);
+    // Antenna IDs must reflect real LAMBDA IDs in ascending order.
+    std::vector<int> antenna_ids;
+    verify.getDataSet("antenna_ids").read(antenna_ids);
+    ASSERT_EQ(antenna_ids.size(), 4u);
+    EXPECT_EQ(antenna_ids[0], 1);
+    EXPECT_EQ(antenna_ids[1], 15);
+    EXPECT_EQ(antenna_ids[2], 16);
+    EXPECT_EQ(antenna_ids[3], 35);
 
-  // baseline_ids encoding: 256*ant1 + ant2 in packed-triangular order.
-  constexpr size_t NR_BL = Config::NR_BASELINES_UNPADDED;  // 10
-  std::vector<int> baseline_ids;
-  verify.getDataSet("baseline_ids").read(baseline_ids);
-  ASSERT_EQ(baseline_ids.size(), NR_BL);
-  EXPECT_EQ(baseline_ids[bl(0, 0)], 256 * 1  + 1);   //   257
-  EXPECT_EQ(baseline_ids[bl(0, 1)], 256 * 1  + 15);  //   271
-  EXPECT_EQ(baseline_ids[bl(1, 1)], 256 * 15 + 15);  //  3855
-  EXPECT_EQ(baseline_ids[bl(0, 2)], 256 * 1  + 16);  //   272
-  EXPECT_EQ(baseline_ids[bl(1, 2)], 256 * 15 + 16);  //  3856
-  EXPECT_EQ(baseline_ids[bl(2, 2)], 256 * 16 + 16);  //  4112
-  EXPECT_EQ(baseline_ids[bl(0, 3)], 256 * 1  + 35);  //   291
-  EXPECT_EQ(baseline_ids[bl(1, 3)], 256 * 15 + 35);  //  3875
-  EXPECT_EQ(baseline_ids[bl(2, 3)], 256 * 16 + 35);  //  4131
-  EXPECT_EQ(baseline_ids[bl(3, 3)], 256 * 35 + 35);  //  8995
+    // baseline_ids encoding: 256*ant1 + ant2 in packed-triangular order.
+    constexpr size_t NR_BL = Config::NR_BASELINES_UNPADDED; // 10
+    std::vector<int> baseline_ids;
+    verify.getDataSet("baseline_ids").read(baseline_ids);
+    ASSERT_EQ(baseline_ids.size(), NR_BL);
+    EXPECT_EQ(baseline_ids[bl(0, 0)], 256 * 1 + 1);   //   257
+    EXPECT_EQ(baseline_ids[bl(0, 1)], 256 * 1 + 15);  //   271
+    EXPECT_EQ(baseline_ids[bl(1, 1)], 256 * 15 + 15); //  3855
+    EXPECT_EQ(baseline_ids[bl(0, 2)], 256 * 1 + 16);  //   272
+    EXPECT_EQ(baseline_ids[bl(1, 2)], 256 * 15 + 16); //  3856
+    EXPECT_EQ(baseline_ids[bl(2, 2)], 256 * 16 + 16); //  4112
+    EXPECT_EQ(baseline_ids[bl(0, 3)], 256 * 1 + 35);  //   291
+    EXPECT_EQ(baseline_ids[bl(1, 3)], 256 * 15 + 35); //  3875
+    EXPECT_EQ(baseline_ids[bl(2, 3)], 256 * 16 + 35); //  4131
+    EXPECT_EQ(baseline_ids[bl(3, 3)], 256 * 35 + 35); //  8995
 
-  // Verify the actual visibility value at bl(3,3) survived the HDF5 round-trip.
-  // Layout: float[NR_CHANNELS][NR_BASELINES_UNPADDED][NR_POL][NR_POL][COMPLEX]
-  //       = float[1][10][2][2][2]   →   80 floats per block.
-  constexpr size_t stride_bl = 2 * 2 * 2;  // NR_POL * NR_POL * COMPLEX
-  std::vector<float> stored_vis(NR_BL * stride_bl);
-  verify.getDataSet("visibilities").read_raw(stored_vis.data());
+    // Verify the actual visibility value at bl(3,3) survived the HDF5
+    // round-trip. Layout:
+    // float[NR_CHANNELS][NR_BASELINES_UNPADDED][NR_POL][NR_POL][COMPLEX]
+    //       = float[1][10][2][2][2] -> 80 floats per block.
+    constexpr size_t stride_bl = 2 * 2 * 2; // NR_POL * NR_POL * COMPLEX
+    std::vector<float> stored_vis(NR_BL * stride_bl);
+    verify.getDataSet("visibilities").read_raw(stored_vis.data());
 
-  // bl(3,3) XX re: offset = bl(3,3) * stride_bl = 9 * 8 = 72
-  EXPECT_NEAR(stored_vis[bl(3, 3) * stride_bl], Vant35, 1.0f)
-      << "visibility value at bl(3,3) did not survive HDF5 round-trip";
-  // All other baselines must be near-zero in the stored file.
-  for (size_t b = 0; b < NR_BL; ++b) {
-    if (b == bl(3, 3)) continue;
-    for (size_t k = 0; k < stride_bl; ++k)
-      EXPECT_NEAR(stored_vis[b * stride_bl + k], 0.0f, 1.0f)
-          << "unexpected non-zero at baseline " << b << " component " << k;
+    // bl(3,3) XX re: offset = bl(3,3) * stride_bl = 9 * 8 = 72
+    EXPECT_NEAR(stored_vis[bl(3, 3) * stride_bl], Vant35, 1.0f)
+        << "visibility value at bl(3,3) did not survive HDF5 round-trip";
+    // All other baselines must be near-zero in the stored file.
+    for (size_t b = 0; b < NR_BL; ++b) {
+      if (b == bl(3, 3))
+        continue;
+      for (size_t k = 0; k < stride_bl; ++k)
+        EXPECT_NEAR(stored_vis[b * stride_bl + k], 0.0f, 1.0f)
+            << "unexpected non-zero at baseline " << b << " component " << k;
+    }
   }
 
   fs::remove(fname);

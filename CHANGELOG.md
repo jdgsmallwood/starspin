@@ -7,72 +7,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
-- Isolated kernel-UDP loopback guide and paced synthetic CODIF sender.
-- Reproducible synthetic fixture with no commissioning samples or timestamps.
-- JOSS paper draft and reviewer guide focused on the Starspin correlator used in LAMBDA commissioning.
-- Offline CODIF replay runner using the existing independent NumPy visibility reference.
-- Python/citation checks and paper-generation workflows.
-- Output conventions, dependency provenance, and explicit submission/release gates.
+
+- `starspin_*` correlation-only applications (coarse and fine-channelized variants) writing HDF5 visibilities with embedded run provenance and stream mappings.
+- `adaptive_beam` application supporting weights-only, coarse, and fine covariance decomposition with optional rank-one source protection and paired unfiltered/filtered complex-voltage output.
+- LAMBDA CODIF (`0x03BB` and metadata-ID-0) wire-format ingest alongside legacy LAMBDA packets, with kernel socket, `libibverbs` CPU-ring, and PCAP replay backends.
+- Pre-correlation fine channelization via ASTRON's `gpu-filter` polyphase filterbank across all GPU pipelines, including coarse-PFB amplitude de-ripple validation.
+- Eight-channel fine-voltage HDF5 recorder (`record_voltages_4_8`) and delay capture/correlation diagnostics.
+- Offline numerical verification against an independent NumPy reference (`tests/tools/review_starspin.py`) and DiFX 2.9.0 `zerocorr` (`tests/tools/check_difx_visibility_parity.py`), plus an isolated kernel-UDP loopback guide.
+- Optional Redis/Grafana live monitoring stack (`monitoring/`) and marimo HDF5 visibility and beam viewers (`scripts/`).
+- Reproducible adaptive-beam and component benchmark runners (`benchmarks/`).
+- Automated CI checks for formatting (`clang-format-14`, Black), linting (Pyflakes), Python tests, DiFX compatibility, and `CITATION.cff` validation.
+
+### Changed
+
+- Replaced GPL-licensed CMake find modules with an MIT-licensed `cmake/find_casacore.cmake` module and removed the unused CFITSIO build dependency.
+- Standardized runtime site configuration around external JSON/CSV inputs (`--config-file`, `--stream-antenna-map`, `--gains`, `--delay-file`) with root example/template files.
+- Pinned `extern/tcc` to public upstream commit `13e143301be1059caef7a351c8edb3ff800772c5` and documented the optional conda CUDA-header patch separately.
+- Updated `apptainer.def` to convert the core Docker image directly so both container runtimes share the same dependencies.
 
 ### Fixed
-- Deployment antenna maps and launcher settings now come from external site configuration; private operational records are no longer part of the public tree.
-- Companion beam pipelines copy packet-arrival metadata before releasing the input buffer, with regression tests for all three affected paths.
-- Core Docker environment no longer depends on an untracked conda environment file.
-- Removed an unused C atomic header incompatible with GCC 11 C++ builds.
-- Propagated the JSON dependency required by public headers to all consumers, including tests.
-- Redis dependency tag, installed hiredis discovery, and minimum CMake requirement match the build configuration.
-- Optional LAMBDA sky-model tests report missing integration dependencies explicitly.
-- Citation metadata uses the supplied authors and no placeholder ORCID or unassigned paper DOI.
 
+- Fixed visibility accumulator initialization, writer ring minimum-slot validation, arrival-mask copy ordering prior to input-buffer release, HDF5 eigenmode `DIMENSION_LABELS` formatting, empty-buffer flush safety in `HDF5BeamFFTWriter`, and pipeline/cuTENSOR resource cleanup.
+- Fixed shadowed loop bounds in `tests/test_pipeline.cu`, `print_eigenmode_stats` coarse-mode indexing, and `RFI_MITIGATE` beam-steering refresh in `LambdaPulsarFoldPipeline`.
 
-## 0.1.0 development milestone - 2026-08-12
+## 0.1.0 - 2026-08-12
 
-Historical development milestone of the LAMBDA GPU Signal Processing Pipeline.
-No corresponding public Git tag or GitHub release was present when checked on
-15 October 2026.
+Initial development milestone of the LAMBDA GPU signal-processing pipeline.
 
 ### Added
 
-**Core pipeline**
-- Real-time UDP packet capture from FPGA-based receivers via kernel socket (`KernelSocketPacketCapture`) and PCAP replay (`PCAPPacketCapture`, `PCAPMultiFPGAPacketCapture`)
-- Lock-free ring-buffer packet reassembly with per-channel/FPGA tracking, missing-packet accounting, and FPGA-to-FPGA delay alignment (`ProcessorState`)
-- Ethernet/IP/UDP/custom header parsing for the LAMBDA wire format (`packet_formats.hpp`)
+- Real-time UDP packet capture (`KernelSocketPacketCapture`), PCAP replay (`PCAPPacketCapture`, `PCAPMultiFPGAPacketCapture`), and lock-free ring-buffer packet reassembly (`ProcessorState`) with FPGA delay alignment and missing-packet accounting.
+- Compile-time `LambdaConfig<...>` pipeline parameterization and GPU pipelines (`LambdaGPUPipeline`, `LambdaCorrBeamOnlyGPUPipeline`, `LambdaAdaptiveBeamformedSpectraPipeline`, `LambdaAntennaSpectraPipeline`, `LambdaBeamformedSpectraPipeline`, `LambdaProjectionPipeline`, `LambdaPulsarFoldPipeline`) using TCC, `ccglib`, cuTENSOR, cuSOLVER, and cuFFT.
+- Asynchronous HDF5, PSRDADA, and Redis output writers.
+- Shared pipeline test harness (`tests/support/`) and C++/CUDA GTest suites.
 
-**GPU processing**
-- Tensor Core Correlator (TCC) integration for GPU-accelerated visibility computation (`LambdaGPUPipeline`)
-- Multi-beam beamforming via ccglib GEMM (`LambdaCorrBeamOnlyGPUPipeline`)
-- Adaptive spatial filtering / RFI mitigation via cuSOLVER eigendecomposition (`LambdaAdaptiveBeamformedSpectraPipeline`)
-- Per-antenna spectra via cuFFT (`LambdaAntennaSpectraPipeline`)
-- Pulsar period folding (`LambdaPulsarFoldPipeline`)
-- Eigenvector projection matrix computation (`LambdaProjectionPipeline`)
-
-**Output writers**
-- HDF5 beam, visibility, FFT, and projection-eigenvector writers (HighFive)
-- PSRDADA ring-buffer output for real-time downstream processing
-- Redis streams for live monitoring (`RedisEigendataWriter`, `RedisBeamFFTWriter`)
-- FITS/CasaCore output
-
-**Compile-time configuration**
-- `LambdaConfig<...>` template parameterises the entire pipeline over number of channels, FPGA sources, receivers, packets per correlation, and beams at compile time
-- CMake build options: `NR_OBSERVING_CHANNELS`, `NR_OBSERVING_FPGA_SOURCES`, `NR_OBSERVING_RECEIVERS_PER_PACKET`, `NR_OBSERVING_PADDED_RECEIVERS`, `NR_OBSERVING_PACKETS_FOR_CORRELATION`, `NR_OBSERVING_CORRELATION_BLOCKS_TO_INTEGRATE`, `NUMBER_BEAMS`
-
-**Applications**
-- `observe` — main correlate + beamform + dump-visibilities pipeline
-- `beamformed_bandpass` — beamformed spectra/bandpass output
-- `adaptive_beamformed_bandpass` — RFI-mitigated adaptive beamforming
-- `get_projection_matrix` — eigenvector projection matrix computation
-- `fft_antenna_spectra` — per-antenna spectra
-- `pulsar_fold` — pulsar period folding
-- `gpu_benchmark` — performance characterisation harness
-- `udp_sender` — PCAP-to-UDP replay for live-capture-path testing
-
-**Python/analysis tooling**
-- marimo notebooks for PCAP and HDF5 data analysis (`scripts/`)
-- Textual TUI for setting CMake cache variables and driving builds (`ui/`)
-- Benchmark and profiling tooling with MLflow integration
-
-**Testing**
-- 15 test binaries covering packet parsing, GPU kernels, ring-buffer reassembly, beamforming math, pointing, writers, and pulsar folding
-- Shared pipeline test harness (`tests/support/`) with synthetic packet generation and invariant-based assertions
-
-[Unreleased]: https://github.com/jdgsmallwood/cuda-spatial-filtering/commits/main
+[Unreleased]: https://github.com/jdgsmallwood/starspin/commits/main

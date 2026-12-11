@@ -8,7 +8,6 @@
 #include <iostream>
 #include <libtcc/Correlator.h>
 #include <netinet/in.h>
-// #include <sys/socket.h>
 #include <algorithm>
 #include <atomic>
 #include <barrier>
@@ -38,18 +37,6 @@
 
 #include <cuda_fp16.h>
 
-// template <typename T>
-// void eigendecomposition(float *h_eigenvalues, int n, const std::vector<T>
-// *A); template <typename T> void d_eigendecomposition(float *d_eigenvalues,
-// const int n,
-//                           const int num_channels, const int
-//                           num_polarizations, T *d_A, cudaStream_t stream);
-void ccglib_mma(__half *A, __half *B, float *C, const int n_row,
-                const int n_col, const int batch_size, int n_inner = -1);
-
-void ccglib_mma_opt(__half *A, __half *B, float *C, const int n_row,
-                    const int n_col, const int batch_size, int n_inner,
-                    const int tile_size_x, const int tile_size_y);
 template <size_t NR_CHANNELS, size_t NR_FPGA_SOURCES> struct BufferState {
   bool is_ready;
   std::array<uint64_t, NR_FPGA_SOURCES> start_seq;
@@ -92,7 +79,8 @@ inline void copy_nt(void *__restrict__ dst, const void *__restrict__ src,
           reinterpret_cast<__m512i *>(d + i),
           _mm512_loadu_si512(reinterpret_cast<const __m512i *>(s + i)));
     }
-    if (!defer_fence) _mm_sfence();
+    if (!defer_fence)
+      _mm_sfence();
     return;
   }
 #endif
@@ -105,7 +93,8 @@ inline void copy_nt(void *__restrict__ dst, const void *__restrict__ src,
           reinterpret_cast<__m256i *>(d + i),
           _mm256_loadu_si256(reinterpret_cast<const __m256i *>(s + i)));
     }
-    if (!defer_fence) _mm_sfence();
+    if (!defer_fence)
+      _mm_sfence();
     return;
   }
 #elif defined(__SSE2__) || defined(__x86_64__)
@@ -117,7 +106,8 @@ inline void copy_nt(void *__restrict__ dst, const void *__restrict__ src,
           reinterpret_cast<__m128i *>(d + i),
           _mm_loadu_si128(reinterpret_cast<const __m128i *>(s + i)));
     }
-    if (!defer_fence) _mm_sfence();
+    if (!defer_fence)
+      _mm_sfence();
     return;
   }
 #endif
@@ -172,8 +162,8 @@ public:
   const int completion_poll_us = spatial::completion_poll_interval_us(
       std::getenv("SPATIAL_COMPLETION_POLL_US"));
 #ifdef SPATIAL_COORDINATOR_AFFINITY
-  const int coordinator_cpu = spatial::coordinator_cpu_from_env(
-      std::getenv("SPATIAL_COORDINATOR_CPU"));
+  const int coordinator_cpu =
+      spatial::coordinator_cpu_from_env(std::getenv("SPATIAL_COORDINATOR_CPU"));
 #endif
   // Avoid a member-initializer lambda: NVCC 12.8 crashes on it when this
   // class also contains the timing probes.
@@ -211,7 +201,8 @@ public:
       total_ns.fetch_add(ns, std::memory_order_relaxed);
       uint64_t old = max_ns.load(std::memory_order_relaxed);
       while (old < ns && !max_ns.compare_exchange_weak(
-                             old, ns, std::memory_order_relaxed)) {}
+                             old, ns, std::memory_order_relaxed)) {
+      }
     }
   };
   std::array<TimingProbe, 8> timing_ring_full;
@@ -231,17 +222,20 @@ public:
     };
     std::cout << "TIMING count:total_ms:max_us RingFull=[";
     for (int i = 0; i < nr_capture_threads; ++i) {
-      if (i) std::cout << ',';
+      if (i)
+        std::cout << ',';
       print(timing_ring_full[i]);
     }
     std::cout << "] WorkerBatch=[";
     for (int i = 0; i < nr_capture_threads; ++i) {
-      if (i) std::cout << ',';
+      if (i)
+        std::cout << ',';
       print(timing_worker_batch[i]);
     }
     std::cout << "] CompletionPause=[";
     for (int i = 0; i < nr_capture_threads; ++i) {
-      if (i) std::cout << ',';
+      if (i)
+        std::cout << ',';
       print(timing_worker_completion_pause[i]);
     }
     std::cout << "] CompletionLockWait=";
@@ -296,7 +290,7 @@ public:
   ThreadClaim per_thread_read_linear[MAX_CAPTURE_THREADS];
   // Monotonically increasing read progress for the legacy (non-strided) path.
   std::atomic<uint64_t> read_linear{0};
-  int nr_capture_threads{0};  // 0 = legacy mutex path
+  int nr_capture_threads{0}; // 0 = legacy mutex path
   // ────────────────────────────────────────────────────────────────────────
 
   virtual void *get_next_write_pointer() = 0;
@@ -336,9 +330,8 @@ public:
   // for stub implementations (BenchCaptureState, test fakes) that don't
   // implement the full strided path.
   virtual int reserve_write_batch_strided(int /*thread_id*/,
-                                          uint64_t & /*my_linear*/,
-                                          int max_n, void **slot_ptrs,
-                                          int *slot_indices) {
+                                          uint64_t & /*my_linear*/, int max_n,
+                                          void **slot_ptrs, int *slot_indices) {
     std::lock_guard<std::mutex> lk(producer_mutex);
     return reserve_write_batch(max_n, slot_ptrs, slot_indices);
   }
@@ -352,8 +345,12 @@ public:
   // packet ring rather than staging through a second buffer.
   virtual void *packet_ring_base() const { return nullptr; }
   virtual size_t packet_ring_bytes() const { return 0; }
-  virtual void *packet_ring_base_for_thread(int) const { return packet_ring_base(); }
-  virtual size_t packet_ring_bytes_for_thread(int) const { return packet_ring_bytes(); }
+  virtual void *packet_ring_base_for_thread(int) const {
+    return packet_ring_base();
+  }
+  virtual size_t packet_ring_bytes_for_thread(int) const {
+    return packet_ring_bytes();
+  }
   virtual size_t packet_ring_slot_stride() const { return 0; }
   virtual size_t packet_ring_slot_offset() const { return 0; }
   virtual size_t packet_ring_slot_count() const { return 0; }
@@ -365,29 +362,6 @@ public:
   virtual void process_all_available_packets() = 0;
 
   virtual void handle_buffer_completion(bool force_flush = false) = 0;
-
-  // GPUDirect ingest support (see libibverbs.hpp's
-  // LibibverbsGpuDirectPacketCapture). Resolves where a
-  // packet with the given (sample_count, fpga_id, freq_channel) belongs,
-  // using the same placement arithmetic as the reactive
-  // copy_data_to_input_buffer_if_able path (locate_packet()), and returns the
-  // GPU-resident samples/scales addresses to relocate its payload to.
-  // Returns false for stale/unresolved packets (caller should not relocate)
-  // or when the paired GPUPipeline has no GPU-resident landing buffers.
-  // Default false is safe for every existing ProcessorStateBase subclass
-  // (BenchCaptureState, FakeProcessorState, test fakes) -- only
-  // ProcessorState<T,...> overrides this meaningfully.
-  virtual bool resolve_gpu_slot(uint64_t /*sample_count*/, uint32_t /*fpga_id*/,
-                                uint16_t /*freq_channel*/,
-                                void *& /*out_samples_addr*/,
-                                void *& /*out_scales_addr*/) {
-    return false;
-  }
-  // Byte size of one packet's samples/scales slot in the GPU-resident
-  // landing buffers above -- queried once by LibibverbsGpuDirectPacketCapture::arm().
-  // Default 0 signals "not GPUDirect-capable."
-  virtual size_t gpu_samples_slot_bytes() const { return 0; }
-  virtual size_t gpu_scales_slot_bytes() const { return 0; }
 };
 template <typename T, size_t NR_INPUT_BUFFERS = 2,
           size_t RING_BUFFER_SIZE = 1000, int WORKER_COUNT = 3>
@@ -436,17 +410,20 @@ public:
   size_t NR_BETWEEN_SAMPLES;
   size_t NR_PACKETS_FOR_CORRELATION;
 
-  std::array<BufferState<T::NR_FPGA_CHANNELS, T::NR_FPGA_SOURCES>, NR_INPUT_BUFFERS>
+  std::array<BufferState<T::NR_FPGA_CHANNELS, T::NR_FPGA_SOURCES>,
+             NR_INPUT_BUFFERS>
       buffers;
-  alignas(64) std::atomic<uint64_t>
-      latest_packet_received[T::NR_FPGA_CHANNELS][T::NR_FPGA_SOURCES];
+  alignas(64) std::atomic<uint64_t> latest_packet_received[T::NR_FPGA_CHANNELS]
+                                                          [T::NR_FPGA_SOURCES];
   mutable std::mutex buffer_index_mutex;
   GPUPipeline *pipeline_;
 #ifdef SPATIAL_TIMING_DIAGNOSTICS
   std::array<std::atomic<uint64_t>, NR_INPUT_BUFFERS> timing_handoff_start_ns{};
   static uint64_t timing_now_ns() {
-    return static_cast<uint64_t>(std::chrono::duration_cast<
-        std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
   }
 #endif
 
@@ -497,11 +474,11 @@ public:
 #ifdef SPATIAL_PER_NIC_RING
       constexpr size_t slots_per_nic = RING_BUFFER_SIZE / T::NR_FPGA_SOURCES;
       cpu_set_t original_affinity;
-      const bool have_affinity =
-          sched_getaffinity(0, sizeof(original_affinity), &original_affinity) == 0;
+      const bool have_affinity = sched_getaffinity(0, sizeof(original_affinity),
+                                                   &original_affinity) == 0;
       for (int nic = 0; nic < T::NR_FPGA_SOURCES; ++nic) {
-        const int node = nth_cpu_from_list(
-            std::getenv("SPATIAL_RING_NUMA_NODES"), nic);
+        const int node =
+            nth_cpu_from_list(std::getenv("SPATIAL_RING_NUMA_NODES"), nic);
         if (node >= 0) {
           std::ifstream cpulist("/sys/devices/system/node/node" +
                                 std::to_string(node) + "/cpulist");
@@ -512,17 +489,20 @@ public:
           CPU_ZERO(&node_affinity);
           CPU_SET(std::stoi(first_cpu), &node_affinity);
           if (sched_setaffinity(0, sizeof(node_affinity), &node_affinity) != 0)
-            throw std::runtime_error("cannot pin ring initialization to NIC NUMA node");
+            throw std::runtime_error(
+                "cannot pin ring initialization to NIC NUMA node");
         }
         void *raw = nullptr;
         if (posix_memalign(&raw, 2 * 1024 * 1024,
-                           sizeof(typename T::PacketEntryType) * slots_per_nic) != 0)
+                           sizeof(typename T::PacketEntryType) *
+                               slots_per_nic) != 0)
           throw std::bad_alloc();
         // First-touch every page while pinned to the NIC's NUMA node.
-        std::memset(raw, 0, sizeof(typename T::PacketEntryType) * slots_per_nic);
+        std::memset(raw, 0,
+                    sizeof(typename T::PacketEntryType) * slots_per_nic);
 #ifdef MADV_HUGEPAGE
         madvise(raw, sizeof(typename T::PacketEntryType) * slots_per_nic,
-               MADV_HUGEPAGE);
+                MADV_HUGEPAGE);
 #endif
         auto *pool = static_cast<typename T::PacketEntryType *>(raw);
         d_packet_data_nic_pools[nic] = pool;
@@ -606,9 +586,8 @@ public:
       }
     }
     write_index.store(next_write_index, std::memory_order_release);
-    //  DEBUG_LOG("Next write index is...{}", next_write_index);
     return true;
-  };
+  }
 
   // Rate-limited (at most once/sec) snapshot of why the ring buffer is full,
   // logged from get_next_write_index() right before it starts spinning. If
@@ -654,126 +633,28 @@ public:
     }
   }
 
-  // Core placement formula for one candidate buffer window: which packet
-  // slot (relative to that buffer's start_seq[fpga_index]) this sample_count
-  // maps to. Single source of truth -- copy_data_to_input_buffer_if_able's
-  // scan loop below and locate_packet() (used by the GPUDirect ingest path,
-  // see docs/architecture.md) both call this instead of duplicating the
-  // arithmetic.
+  // Maps sample_count to its signed packet offset relative to
+  // buffers[buffer_index].start_seq[fpga_index]. Subtracts in signed 64-bit
+  // arithmetic and clamps before narrowing to int so packets before window
+  // start or with large inter-FPGA delays never wrap into a valid slot index.
   int packet_index_for_buffer(uint64_t sample_count, size_t fpga_index,
                               int buffer_index) const {
     const uint64_t buffer_start = buffers[buffer_index].start_seq[fpga_index];
-    // sample_count < buffer_start is the *normal* case this function must
-    // detect correctly (every packet before its buffer's window opens hits
-    // it, and callers rely on a properly negative result to discard/defer
-    // it) -- computing the difference in uint64_t underflows and wraps to a
-    // huge positive value instead, which the final `int` cast then
-    // truncates essentially arbitrarily (sometimes staying visibly out of
-    // range, sometimes wrapping back into what looks like a small, "valid"
-    // in-buffer index). This was latent for small FPGA delays (tens of
-    // millions, per alveo_delays.json) but became a serious problem with a
-    // FPGA-restart-sized delay (~-80.8 billion, 2026-09-20 32-channel test):
-    // sample_count and buffer_start differ by roughly that much, so nearly
-    // every packet from that source hit the underflow. Do the subtraction
-    // in signed 64-bit (both operands are always well within int64_t's
-    // range, so this cannot itself overflow) and clamp before the final
-    // narrowing cast, so a legitimately huge mismatch clamps to an
-    // unambiguous "very out of range" sentinel instead of wrapping.
-    const int64_t diff = static_cast<int64_t>(sample_count) -
-                         static_cast<int64_t>(buffer_start);
+    const int64_t diff =
+        static_cast<int64_t>(sample_count) - static_cast<int64_t>(buffer_start);
     const int64_t index64 = diff / static_cast<int64_t>(NR_BETWEEN_SAMPLES);
-    constexpr int64_t kClampBound = 1'000'000'000; // far beyond any real buffer size
-    if (index64 < -kClampBound) return static_cast<int>(-kClampBound);
-    if (index64 > kClampBound) return static_cast<int>(kClampBound);
+    constexpr int64_t kClampBound =
+        1'000'000'000; // far beyond any real buffer size
+    if (index64 < -kClampBound)
+      return static_cast<int>(-kClampBound);
+    if (index64 > kClampBound)
+      return static_cast<int>(kClampBound);
     return static_cast<int>(index64);
   }
 
-  enum class PacketLocationStatus {
-    kValid,      // packet_index/buffer_index below are where this packet belongs
-    kStale,      // older than the lowest possible start token -- discard
-    kUnresolved  // didn't land in any of the NR_INPUT_BUFFERS windows scanned
-  };
-  struct PacketLocation {
-    PacketLocationStatus status;
-    int buffer_index = -1;
-    int packet_index = 0;
-  };
-
-  // Resolves the (buffer_index, packet_index) a packet maps to, scanning the
-  // NR_INPUT_BUFFERS windows starting at current_buffer exactly as
-  // copy_data_to_input_buffer_if_able does. Used by the GPUDirect ingest
-  // path's proactive placement (see libibverbs.hpp) instead of duplicating
-  // this scan.
-  //
-  // Known limitation vs. the reactive path below: guard/boundary packets
-  // whose packet_index falls in the overlap between two adjacent buffer
-  // windows are copied into BOTH buffers by the reactive path (see
-  // is_extended/num_copied below) -- this returns only the first (lowest
-  // buffer_num) match. Acceptable for the GPUDirect path's first cut since
-  // it affects only the ~2 guard packets per buffer rotation, not steady
-  // state; revisit if boundary-packet correctness matters for a given
-  // consumer.
-  PacketLocation locate_packet(uint64_t sample_count, size_t fpga_index) const {
-    const int current_buf = current_buffer;
-    for (int buffer_num = 0; buffer_num < NR_INPUT_BUFFERS; ++buffer_num) {
-      const int buffer_index = (current_buf + buffer_num) % NR_INPUT_BUFFERS;
-      const int packet_index =
-          packet_index_for_buffer(sample_count, fpga_index, buffer_index);
-      if (buffer_num == 0 && packet_index < -1) [[unlikely]] {
-        return {PacketLocationStatus::kStale, -1, packet_index};
-      }
-      if (packet_index >= -1 &&
-          packet_index < static_cast<int>(NR_PACKETS_FOR_CORRELATION) + 1) {
-        return {PacketLocationStatus::kValid, buffer_index, packet_index};
-      }
-    }
-    return {PacketLocationStatus::kUnresolved, -1, 0};
-  }
-
-  // GPUDirect ingest support (see ProcessorStateBase::resolve_gpu_slot's doc
-  // comment). Reuses fpga_index_lut/fpga_ids and locate_packet() exactly as
-  // the reactive path does -- this is the second consumer of
-  // initialize_buffers()'s output the plan describes, proactive instead of
-  // reactive.
-  bool resolve_gpu_slot(uint64_t sample_count, uint32_t fpga_id, uint16_t freq_channel,
-                        void *&out_samples_addr, void *&out_scales_addr) override {
-    int fpga_index_i =
-        fpga_id < fpga_index_lut.size() ? fpga_index_lut[fpga_id] : -1;
-    if (fpga_index_i < 0) [[unlikely]] {
-      const auto it = fpga_ids.find(fpga_id);
-      if (it == fpga_ids.end()) return false;
-      fpga_index_i = it->second;
-    }
-    const size_t fpga_index = static_cast<size_t>(fpga_index_i);
-
-    const int channel = static_cast<int>(freq_channel) - static_cast<int>(MIN_FREQ_CHANNEL);
-    if (channel < 0 || channel >= static_cast<int>(T::NR_FPGA_CHANNELS)) return false;
-
-    const auto loc = locate_packet(sample_count, fpga_index);
-    if (loc.status != PacketLocationStatus::kValid) return false;
-    if (!pipeline_) return false;
-
-    auto *samples_base = static_cast<typename T::InputPacketSamplesType *>(
-        pipeline_->gpu_landing_samples_ptr(loc.buffer_index));
-    auto *scales_base = static_cast<typename T::PacketScalesType *>(
-        pipeline_->gpu_landing_scales_ptr(loc.buffer_index));
-    if (!samples_base || !scales_base) return false; // CPU-memory pipeline, not GPUDirect
-
-    out_samples_addr = &(*samples_base)[channel][loc.packet_index + 1][fpga_index];
-    const size_t receiver_index = fpga_index * T::NR_RECEIVERS_PER_PACKET;
-    out_scales_addr = &(*scales_base)[channel][loc.packet_index + 1][receiver_index];
-    return true;
-  }
-  size_t gpu_samples_slot_bytes() const override {
-    return sizeof(typename T::PacketDataStructure);
-  }
-  size_t gpu_scales_slot_bytes() const override {
-    return sizeof(typename T::PacketScaleStructure);
-  }
-
   struct BatchWatermarks {
-    std::array<std::array<uint64_t, T::NR_FPGA_SOURCES>,
-               T::NR_FPGA_CHANNELS> latest{};
+    std::array<std::array<uint64_t, T::NR_FPGA_SOURCES>, T::NR_FPGA_CHANNELS>
+        latest{};
     std::array<bool, T::NR_FPGA_CHANNELS> modified{};
 #ifdef SPATIAL_TOUCHED_WATERMARKS
     std::array<uint16_t, T::NR_FPGA_CHANNELS> touched{};
@@ -863,30 +744,25 @@ public:
         return;
       }
 
-      // we extend here to allow for buffer packets
+      // Extend by one guard packet at each end for sub-packet delay alignment.
       if (packet_index >= -1 &&
           packet_index < static_cast<int>(NR_PACKETS_FOR_CORRELATION) + 1) {
         const int receiver_index = fpga_index * T::NR_RECEIVERS_PER_PACKET;
-        // DEBUG_LOG("Copying data to packet_index {} and channel index {} and "
-        //           "receiver_index {} of buffer {}",
-        //           packet_index, freq_channel, receiver_index, buffer_index);
-
         auto &buffer = d_samples[buffer_index];
-        // we need to add 1 to the packet index to allow for the
-        // packet at the front which is technically not part of the
-        // correlation block.
+        // Offset by +1 to account for the leading guard packet at index -1.
         auto &samples =
             (*buffer->samples)[freq_channel][packet_index + 1][fpga_index];
         auto &scales =
             (*buffer->scales)[freq_channel][packet_index + 1][receiver_index];
         auto &arrival =
             buffer->arrivals[0][freq_channel][packet_index + 1][fpga_index];
-        // Samples (2.5 KB for the default shape, always 64 B-aligned dest):
-        // streamed past the cache — the CPU never reads this buffer, the GPU
-        // DMAs it.  Scales are 40 B and stride-unaligned; plain memcpy.
+        // Samples (64 B-aligned destination): stream past CPU cache since the
+        // GPU DMAs them out. Scales are 40 B and stride-unaligned.
         copy_nt(&samples, pkt.sample_data(),
                 sizeof(typename T::PacketDataStructure), defer_nt_fence);
         pkt.copy_scales(&scales);
+        buffer->record_packet_time(freq_channel, packet_index + 1, fpga_index,
+                                   pkt);
         arrival = true;
         num_copied += 1;
 
@@ -896,15 +772,9 @@ public:
             packet_index == NR_PACKETS_FOR_CORRELATION) {
           is_extended = true;
         }
-        // DEBUG_LOG("Setting original_packet_processed as true...");
-        // DEBUG_LOG("original_packet_processed_before={}",
-        //           *pkt.original_packet_processed);
 
         if (num_copied >= 1 + is_extended) {
           pkt.original_packet_processed->store(true, std::memory_order_release);
-          // DEBUG_LOG("DEBUG: original_packet_processed_after={}",
-          //           *pkt.original_packet_processed);
-
           return;
         }
       }
@@ -952,7 +822,8 @@ public:
     // Initialization is a one-time operation. Clearing defensively prevents
     // stale/duplicate ordering entries if a test or future recovery path
     // explicitly invokes it again before any buffer has been released.
-    while (!buffer_ordering_queue.empty()) buffer_ordering_queue.pop();
+    while (!buffer_ordering_queue.empty())
+      buffer_ordering_queue.pop();
 
     for (auto i = 0; i < NR_INPUT_BUFFERS; ++i) {
       for (auto j = 0; j < T::NR_FPGA_SOURCES; ++j) {
@@ -996,29 +867,20 @@ public:
 #endif
   };
 
-  // `processed_accum`, when non-null, receives the processed-packet count in a
-  // thread-local so concurrent workers don't each do a per-packet fetch_add on
-  // the single global `packets_processed` atomic (that cacheline ping-ponging
-  // across workers was capping useful worker scaling).  Workers pass a local
-  // and flush it to the atomic once per dispatched slice; the single-threaded
-  // callers (future-queue drain, process_all_available_packets) pass null and
-  // increment the atomic directly, keeping the exact counts the tests assert.
+  // When `processed_accum` is non-null, workers accumulate their processed
+  // packet count locally and flush once per batch to avoid atomic contention
+  // on `packets_processed`. Single-threaded callers pass nullptr.
   __attribute__((hot)) void process_packet_data(
       typename T::PacketEntryType *pkt, const int current_read_index,
       const std::array<uint64_t, T::NR_FPGA_SOURCES> &global_max,
       uint64_t *processed_accum = nullptr,
       BatchWatermarks *batch_watermarks = nullptr,
       bool defer_nt_fence = false) {
-
-    // This is where you'd do your actual processing
-    // For now, just print the info and simulate some work
-
     if (pkt->processed.load(std::memory_order_relaxed)) [[unlikely]] {
       return;
     }
 
-    // Non-virtual call — allows the compiler to inline parse() which carries
-    // __attribute__((flatten)) and eliminates the vtable dispatch overhead.
+    // Non-virtual call allows inlining parse() without vtable dispatch.
     using ConcreteEntry = typename T::PacketEntryType;
     ProcessedPacket parsed =
         static_cast<ConcreteEntry *>(pkt)->ConcreteEntry::parse(packet_format);
@@ -1026,15 +888,6 @@ public:
       packets_discarded.fetch_add(1, std::memory_order_relaxed);
       return;
     }
-    // DEBUG_LOG(
-    //     "Processing packet: sample_count={}, freq_channel={}, fpga_id={}, "
-    //     "payload={} bytes",
-    //     parsed.sample_count, parsed.freq_channel, parsed.fpga_id,
-    //     parsed.payload_size);
-
-    // DEBUG_LOG("First data point...{} + {} i",
-    //           parsed.payload->data[0][0][0].real(),
-    //           parsed.payload->data[0][0][0].imag());
     if (parsed.sample_count == 0 && !parsed.codif_header) [[unlikely]] {
       throw std::runtime_error(
           "parsed sample count was zero - something has gone wrong!");
@@ -1056,14 +909,15 @@ public:
     // channel number, which must lie in [min, min+NR_CHANNELS).
     const int freq_channel = static_cast<int>(parsed.freq_channel) -
                              static_cast<int>(MIN_FREQ_CHANNEL);
-    if (freq_channel < 0 || freq_channel >= static_cast<int>(T::NR_FPGA_CHANNELS))
-        [[unlikely]] {
+    if (freq_channel < 0 ||
+        freq_channel >= static_cast<int>(T::NR_FPGA_CHANNELS)) [[unlikely]] {
       if (!channel_discard_warned.exchange(true, std::memory_order_relaxed)) {
-        WARN_LOG("Discarding packets: freq_channel={} is outside the configured "
-                 "window [{}, {}). Buffer initialization will never happen while "
-                 "all packets are out of range. Check --min_freq_channel.",
-                 parsed.freq_channel, MIN_FREQ_CHANNEL,
-                 MIN_FREQ_CHANNEL + T::NR_FPGA_CHANNELS);
+        WARN_LOG(
+            "Discarding packets: freq_channel={} is outside the configured "
+            "window [{}, {}). Buffer initialization will never happen while "
+            "all packets are out of range. Check --min_freq_channel.",
+            parsed.freq_channel, MIN_FREQ_CHANNEL,
+            MIN_FREQ_CHANNEL + T::NR_FPGA_CHANNELS);
         std::cout << "[ProcessorState] WARNING: freq_channel="
                   << parsed.freq_channel << " outside window ["
                   << MIN_FREQ_CHANNEL << ", "
@@ -1124,31 +978,35 @@ public:
     std::lock_guard<std::mutex> lock(future_packet_queue_mutex);
     std::cout << "DIAG FutureQueue=[";
     for (int i = 0; i < T::NR_FPGA_SOURCES; ++i) {
-      if (i) std::cout << ',';
-      const auto horizon = global_max_end_seq[i].load(std::memory_order_relaxed);
+      if (i)
+        std::cout << ',';
+      const auto horizon =
+          global_max_end_seq[i].load(std::memory_order_relaxed);
       const auto &queue = future_packet_queue[i];
       std::cout << "fpga" << i << ":size=" << queue.size()
                 << ":head_minus_horizon="
-                << (queue.empty() ? 0 : static_cast<int64_t>(queue.top().packet_num)
-                                          - static_cast<int64_t>(horizon));
+                << (queue.empty()
+                        ? 0
+                        : static_cast<int64_t>(queue.top().packet_num) -
+                              static_cast<int64_t>(horizon));
     }
     std::cout << "] ReserveProcessedWaits=[";
     for (int i = 0; i < nr_capture_threads; ++i) {
-      if (i) std::cout << ',';
+      if (i)
+        std::cout << ',';
       std::cout << diagnostic_reserve_processed_waits[i].load(
           std::memory_order_relaxed);
     }
     std::cout << "] ReserveReadWaits=[";
     for (int i = 0; i < nr_capture_threads; ++i) {
-      if (i) std::cout << ',';
+      if (i)
+        std::cout << ',';
       std::cout << diagnostic_reserve_read_waits[i].load(
           std::memory_order_relaxed);
     }
     std::cout << "]" << std::endl;
 #endif
   }
-
-  void execute_processing_pipeline_on_buffer(const int buffer_index) {};
 
   __attribute__((hot)) void release_buffer(const int buffer_index) {
 #ifdef SPATIAL_TIMING_DIAGNOSTICS
@@ -1193,17 +1051,9 @@ public:
     diagnostic_buffer_releases.fetch_add(1, std::memory_order_relaxed);
 #endif
     buffer_available_cv.notify_one();
-    // INFO_LOG("[ProcessorState] added buffer index {} back to queue with "
-    //          "start_seq {}",
-    //          buffer_index, buffers[buffer_index].start_seq);
-  };
+  }
   __attribute__((hot)) int advance_to_next_buffer() {
-
-    // Move to next buffer
-    // This is not necessarily the next buffer as the buffers can be
-    // updated in any order. This will be the buffer that has the next
-    // highest start_seq.
-    // INFO_LOG("advancing to next buffer...");
+    // Select the ready buffer with the lowest start_seq (next in time).
     BufferOrder b;
     std::unique_lock<std::mutex> lock(buffer_index_mutex);
 #ifdef SPATIAL_DIAGNOSTICS
@@ -1219,31 +1069,13 @@ public:
     b = buffer_ordering_queue.top();
     buffer_ordering_queue.pop();
     lock.unlock();
-    // INFO_LOG("Current buffer start seq is {}", current_buffer_start_seq);
     current_buffer = b.index;
 
-    // INFO_LOG(
-    //     "next current_buffer is {} and has start_seq {} and is it ready? {}",
-    //     current_buffer, buffers[current_buffer].start_seq,
-    //     buffers[current_buffer].is_ready);
-
-    // this is kinda assuming there's an async callback that will
-    // ready the buffer after the data has been transferred out.
-    // This async callback will come from the GPUPipeline class.
-    // Reset new current buffer
-    // This is just NR_CHANNELS_DEF booleans that tell us if the current
-    // buffer has all the data it needs.
+    // Reset channel-completion flags and recheck all channels on the next
+    // completion pass in case packets for this window have already arrived.
     buffers[b.index].is_populated.reset();
-    // Set modified to true so that all channels get checked on next
-    // completion check in case there are packets that went ahead.
     for (auto &f : modified_since_last_completion_check)
       f.store(true, std::memory_order_relaxed);
-    //  INFO_LOG(
-    //      "Current buffer is all complete. Moving to next buffer which is
-    //      #{}", current_buffer);
-    //  INFO_LOG("New buffer starts at packet {} and ends at {}",
-    //           buffers[current_buffer].start_seq,
-    //           buffers[current_buffer].end_seq);
     return b.index;
   }
 
@@ -1251,8 +1083,7 @@ public:
 
     const int current_buf = current_buffer;
     for (int i = 0; i < NR_INPUT_BUFFERS; ++i) {
-      // i want current buffer to be the first one in the list to preserve
-      // ordering.
+      // Check current_buffer first to preserve chronological ordering.
       const int buf_idx = (current_buf + i) % NR_INPUT_BUFFERS;
       auto &buffer = buffers[buf_idx];
       if (!buffer.is_ready) {
@@ -1267,8 +1098,8 @@ public:
         }
         bool all_fpgas_complete = true;
         for (int fpga = 0; fpga < T::NR_FPGA_SOURCES; ++fpga) {
-          // we wait for halfway through the next buffer to be complete to avoid
-          // missing out of order packets.
+          // Wait until packet arrival advances past end_seq by half a packet
+          // interval to tolerate minor packet reordering.
           const uint64_t latest = latest_packet_received[channel][fpga].load(
               std::memory_order_acquire);
           const uint64_t threshold = end_seq[fpga] + NR_BETWEEN_SAMPLES / 2;
@@ -1293,27 +1124,18 @@ public:
       modified_since_last_completion_check[channel].store(
           false, std::memory_order_relaxed);
     }
-  };
+  }
 
-  // How long a stream's future-queued packets may sit stuck beyond the buffer
-  // horizon before the stall safety net force-completes (see
-  // handle_future_stall).  The delay is the hysteresis that distinguishes a
-  // genuine stream jump (sustained packet loss -- buffers stop completing, the
-  // queue stays undrainable) from benign bounded skew between capture threads,
-  // which resolves within microseconds as buffers release and the horizon
-  // advances.  Default ~6 production buffer periods (16.5 ms each).  Runtime
-  // member (not constexpr) so tests can shrink it to exercise the recovery
-  // path without real sleeps.
+  // How long a stream's future-queued packets may sit beyond the buffer
+  // horizon before handle_future_stall() force-completes the stalled buffers.
+  // Distinguishes sustained packet loss from bounded inter-thread skew.
   std::chrono::milliseconds future_stall_force_threshold{100};
 
-  // Stall safety net.  Requires future_packet_queue_mutex to be held.
-  // First sighting of a stuck-beyond-horizon queue arms a timer; if the queue
-  // is still stuck past future_stall_force_threshold, bump the completion
-  // watermark for every queued packet's (channel, fpga) so the stalled
-  // buffers complete (holes zero-filled), release, and the horizon chases the
-  // jumped stream until the queue becomes drainable -- the same loss-recovery
-  // outcome the old parse-time watermark bump provided, but gated so it can
-  // never race a benignly-skewed packet out of its buffer.
+  // Stall safety net (caller must hold future_packet_queue_mutex).
+  // Once a stream remains stuck beyond the buffer horizon longer than
+  // future_stall_force_threshold, advance completion watermarks for its
+  // queued packets so stalled buffers complete (missing slots zero-filled)
+  // and the horizon catches up.
   void handle_future_stall(const int fpga_index) {
     const auto now = std::chrono::steady_clock::now();
     if (!future_stuck_since_valid[fpga_index]) {
@@ -1388,14 +1210,11 @@ public:
         shutdown();
         return;
       }
-      std::cout << "Completion coordinator pinned to CPU "
-                << coordinator_cpu << '\n';
+      std::cout << "Completion coordinator pinned to CPU " << coordinator_cpu
+                << '\n';
     }
 #endif
 
-    // using clock = std::chrono::high_resolution_clock;
-    // auto cpu_start = clock::now();
-    // auto cpu_end = clock::now();
     INFO_LOG("Processor thread started");
     INFO_LOG("Listening for freq_channels [{}, {}), NR_FPGA_SOURCES={}",
              MIN_FREQ_CHANNEL, MIN_FREQ_CHANNEL + T::NR_FPGA_CHANNELS,
@@ -1407,11 +1226,14 @@ public:
 #ifdef SPATIAL_DIRECT_NIC_WORKERS
     if (nr_capture_threads > 0) {
       if (nr_capture_threads != WORKER_COUNT)
-        throw std::logic_error("direct NIC workers require one worker per capture NIC");
+        throw std::logic_error(
+            "direct NIC workers require one worker per capture NIC");
       start_processing_threads();
-      std::cout << "Completion polling interval: " << completion_poll_us << " us\n";
+      std::cout << "Completion polling interval: " << completion_poll_us
+                << " us\n";
 #ifdef SPATIAL_DECOUPLED_COMPLETION
-      std::cout << "Decoupled per-buffer completion enabled (no global worker gate)\n";
+      std::cout << "Decoupled per-buffer completion enabled (no global worker "
+                   "gate)\n";
 #endif
       while (running.load(std::memory_order_acquire)) {
 #ifdef SPATIAL_DECOUPLED_COMPLETION
@@ -1421,8 +1243,9 @@ public:
           // Prevent a stream of new shared locks from starving the window
           // switch. In-flight copies finish before the exclusive lock lands.
 #ifdef SPATIAL_INGEST_TRACE
-          const uint64_t trace_cpu_start = ingest_trace.enabled()
-              ? spatial::IngestTrace::thread_cpu_ns() : 0;
+          const uint64_t trace_cpu_start =
+              ingest_trace.enabled() ? spatial::IngestTrace::thread_cpu_ns()
+                                     : 0;
           const uint64_t missing_before = packets_missing;
           uint64_t trace_acquired = 0;
           const uint64_t trace_start = spatial::IngestTrace::now_ns();
@@ -1437,8 +1260,8 @@ public:
             trace_acquired = spatial::IngestTrace::now_ns();
 #endif
 #ifdef SPATIAL_TIMING_DIAGNOSTICS
-            timing_completion_lock_wait.record(
-                timing_now_ns() - completion_lock_start);
+            timing_completion_lock_wait.record(timing_now_ns() -
+                                               completion_lock_start);
 #endif
             handle_buffer_completion();
           }
@@ -1447,11 +1270,15 @@ public:
           ingest_trace.record(0, spatial::IngestTrace::CompletionCycle,
                               trace_start, spatial::IngestTrace::now_ns(),
                               trace_acquired, packets_missing - missing_before,
-                              trace_cpu_start ? spatial::IngestTrace::thread_cpu_ns() - trace_cpu_start : 0);
+                              trace_cpu_start
+                                  ? spatial::IngestTrace::thread_cpu_ns() -
+                                        trace_cpu_start
+                                  : 0);
 #endif
         }
 #endif
-        std::this_thread::sleep_for(std::chrono::microseconds(completion_poll_us));
+        std::this_thread::sleep_for(
+            std::chrono::microseconds(completion_poll_us));
       }
       completion_requested.store(false, std::memory_order_release);
       stop_processing_threads();
@@ -1489,38 +1316,9 @@ public:
       per_thread_my_read[tid] = static_cast<uint64_t>(tid);
 
     std::array<uint64_t, T::NR_FPGA_SOURCES> global_max{};
-    // Upper bound on how many slots a single dispatch_and_wait() call below
-    // may be asked to process for one capture thread's turn in the
-    // round-robin `for (tid...)` loop. dispatch_and_wait() blocks until
-    // every slot in its batch is committed, and per_thread_read_linear[tid]
-    // (this thread's published *progress*, as opposed to per_thread_claim,
-    // its published *reservation* watermark) only advances once the whole
-    // call returns -- so a large cap here does not just risk one slow
-    // thread starving the other three of a turn (the case the surrounding
-    // per-thread loop's own comment already calls out), it means progress
-    // is only ever visible in large, infrequent jumps.
-    // For KernelSocketPacketCapture this was rarely the limiting factor:
-    // reservation there happens synchronously with the recvmmsg batch that
-    // fills it (capped at BATCH_SIZE=256 packets), so per_thread_claim
-    // naturally tracks real arrival and rarely approaches this cap.
-    // LibibverbsPacketCapture's zero-copy path reserves active_frames_
-    // (~1024) receive buffers up front to keep the RDMA pipeline fed, and
-    // then continuously reserves one replacement per completion regardless
-    // of how far ahead of actual processing that puts it -- confirmed by
-    // direct measurement (2026-09-20) that with the 6000 cap, a single
-    // dispatch_and_wait() call for one thread's ~1500-slot backlog was
-    // still not complete after 30+ seconds, during which the other three
-    // threads' already-committed data went completely unprocessed and
-    // per_thread_read_linear (hence Stats' "Processed" counter) never
-    // advanced from zero. Reducing the cap to match KernelSocketPacketCapture's
-    // own natural batch granularity fixes this for zero-copy while being a
-    // no-op for the kernel-socket path (whose batches essentially never
-    // reach this size in the first place).
-    // The default 48+ path uses a 64-slot handoff matching the ibverbs CQ
-    // poll batch; lower channel counts use 256. The four-FPGA 48-channel
-    // Starspin target overrides this to 256 after a live CPU-worker A/B test.
-    // Both paths check the committed prefix before dispatching below, since a
-    // claimed but uncommitted receive can deadlock at 40 channels too.
+    // Maximum slots handed to dispatch_and_wait() per capture thread turn.
+    // Bounded so one thread's backlog cannot starve other threads and
+    // per_thread_read_linear advances at regular intervals.
     constexpr int REGULAR_BATCH_SIZE =
 #ifdef SPATIAL_PROCESSOR_BATCH_SIZE
         SPATIAL_PROCESSOR_BATCH_SIZE;
@@ -1532,41 +1330,39 @@ public:
     uint64_t dispatch_generation = 0;
     int idle_iterations = 0;
 
-    // Distribute `slots` items (each `stride` ring-index steps apart, starting
-    // at `base_ring`) across the processor thread plus WORKER_COUNT helpers.
-    // The processor used to spin while every byte was copied by the helpers;
-    // making it process one slice adds useful copy bandwidth without adding a
-    // thread or another task-completion synchronization.
-    // Write all task ranges before any release store so workers see consistent
-    // state from their acquire load on worker_has_task.
+    // Distribute `slots` items (spaced by `stride` ring slots from
+    // `base_ring`) across the processor thread and WORKER_COUNT helpers.
+    // All task ranges are written before the release stores so workers read
+    // consistent state.
     auto dispatch_and_wait = [&](int base_ring, int slots, int stride) {
       using DispatchClock = std::chrono::steady_clock;
-      const auto dispatch_start = profile_worker_dispatch ? DispatchClock::now()
-                                                          : DispatchClock::time_point{};
+      const auto dispatch_start = profile_worker_dispatch
+                                      ? DispatchClock::now()
+                                      : DispatchClock::time_point{};
       const uint64_t generation = ++dispatch_generation;
       const int lane_count = WORKER_COUNT + 1;
       const int per_lane = (slots + lane_count - 1) / lane_count;
       const int main_items = std::min(per_lane, slots);
       const WorkRange main_task = {
-          base_ring,
-          (base_ring + main_items * stride) % (int)RING_BUFFER_SIZE,
+          base_ring, (base_ring + main_items * stride) % (int)RING_BUFFER_SIZE,
           stride};
       int items_done = main_items;
       int workers_with_tasks = 0;
       for (int i = 0; i < WORKER_COUNT; ++i) {
         const int items = std::min(per_lane, slots - items_done);
-        if (items == 0) break;
-        const int w_start =
-            (base_ring + items_done * stride) % (int)RING_BUFFER_SIZE;
-        const int w_end =
-            (base_ring + (items_done + items) * stride) % (int)RING_BUFFER_SIZE;
-        worker_tasks[i] = {w_start, w_end, stride};
+        if (items == 0)
+          break;
+        worker_tasks[i] = {
+            (base_ring + items_done * stride) % (int)RING_BUFFER_SIZE,
+            (base_ring + (items_done + items) * stride) % (int)RING_BUFFER_SIZE,
+            stride};
         ++workers_with_tasks;
         items_done += items;
       }
       if (use_worker_mailboxes) {
         for (int i = 0; i < workers_with_tasks; ++i)
-          worker_mailboxes[i].requested.store(generation, std::memory_order_release);
+          worker_mailboxes[i].requested.store(generation,
+                                              std::memory_order_release);
       } else {
         num_workers_with_tasks.store(workers_with_tasks,
                                      std::memory_order_relaxed);
@@ -1576,21 +1372,15 @@ public:
       const uint64_t main_processed = process_work_range(main_task);
       if (main_processed)
         packets_processed.fetch_add(main_processed, std::memory_order_relaxed);
-      const auto wait_start = profile_worker_dispatch ? DispatchClock::now()
-                                                      : DispatchClock::time_point{};
-      // Wait for the workers to actually FINISH the dispatched slices.
-      // Breaking out early on !running (the old behaviour) let the
-      // completion check below run concurrently with in-flight worker
-      // copies at shutdown, so a buffer could complete off one worker's
-      // watermark while another worker's arrival flags weren't written yet
-      // -- real arrivals then counted missing and zero-filled.  Workers are
-      // guaranteed to terminate their slices even at shutdown (their
-      // committed-spin bails on !running), so only stop waiting once every
-      // worker has exited (workers_alive == 0) and its pending decrements
-      // can no longer come.
+      const auto wait_start = profile_worker_dispatch
+                                  ? DispatchClock::now()
+                                  : DispatchClock::time_point{};
+      // Wait for all workers to finish their dispatched slices before running
+      // completion checks, exiting early only once every worker has exited.
       if (use_worker_mailboxes) {
         for (int i = 0; i < workers_with_tasks; ++i) {
-          while (worker_mailboxes[i].completed.load(std::memory_order_acquire) != generation) {
+          while (worker_mailboxes[i].completed.load(
+                     std::memory_order_acquire) != generation) {
             // A worker may exit just before a shutdown-time dispatch. An
             // exited worker cannot have an in-flight copy; active workers
             // must still finish before completion checks run.
@@ -1611,174 +1401,196 @@ public:
         const auto end = DispatchClock::now();
         ++dispatch_batches;
         dispatch_slots += slots;
-        dispatch_wait_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(end - wait_start).count();
-        dispatch_total_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(end - dispatch_start).count();
+        dispatch_wait_ns +=
+            std::chrono::duration_cast<std::chrono::nanoseconds>(end -
+                                                                 wait_start)
+                .count();
+        dispatch_total_ns +=
+            std::chrono::duration_cast<std::chrono::nanoseconds>(end -
+                                                                 dispatch_start)
+                .count();
       }
     };
 
-    while (running.load(std::memory_order_acquire)) [[likely]] {
-      if (nr_capture_threads > 0) {
+    while (running.load(std::memory_order_acquire))
+      [[likely]] {
+        if (nr_capture_threads > 0) {
 #ifdef SPATIAL_PER_NIC_RING
-        // One worker owns each NIC's contiguous, local ring. Publish all
-        // committed prefixes together and wait for every copy before buffer
-        // completion, preserving the existing completion barrier.
-        if (nr_capture_threads != WORKER_COUNT)
-          throw std::logic_error("per-NIC workers require one worker per capture NIC");
-        std::array<int, ProcessorStateBase::MAX_CAPTURE_THREADS> slots_by_nic{};
-        bool any_processed = false;
-        for (int tid = 0; tid < nr_capture_threads; ++tid) {
-          const uint64_t claim =
-              per_thread_claim[tid].linear.load(std::memory_order_acquire);
-          if (claim <= per_thread_my_read[tid]) continue;
-          const int stride = nr_capture_threads;
-          int slots = static_cast<int>(std::min(
-              (claim - per_thread_my_read[tid]) / static_cast<uint64_t>(stride),
-              static_cast<uint64_t>(REGULAR_BATCH_SIZE)));
-          int idx = static_cast<int>(per_thread_my_read[tid] % RING_BUFFER_SIZE);
-          int committed = 0;
-          while (committed < slots &&
-                 d_packet_data[idx]->committed.load(std::memory_order_acquire)) {
-            ++committed;
-            idx = (idx + stride) % RING_BUFFER_SIZE;
+          // One worker owns each NIC's contiguous, local ring. Publish all
+          // committed prefixes together and wait for every copy before buffer
+          // completion, preserving the existing completion barrier.
+          if (nr_capture_threads != WORKER_COUNT)
+            throw std::logic_error(
+                "per-NIC workers require one worker per capture NIC");
+          std::array<int, ProcessorStateBase::MAX_CAPTURE_THREADS>
+              slots_by_nic{};
+          bool any_processed = false;
+          for (int tid = 0; tid < nr_capture_threads; ++tid) {
+            const uint64_t claim =
+                per_thread_claim[tid].linear.load(std::memory_order_acquire);
+            if (claim <= per_thread_my_read[tid])
+              continue;
+            const int stride = nr_capture_threads;
+            int slots = static_cast<int>(
+                std::min((claim - per_thread_my_read[tid]) /
+                             static_cast<uint64_t>(stride),
+                         static_cast<uint64_t>(REGULAR_BATCH_SIZE)));
+            int idx =
+                static_cast<int>(per_thread_my_read[tid] % RING_BUFFER_SIZE);
+            int committed = 0;
+            while (committed < slots && d_packet_data[idx]->committed.load(
+                                            std::memory_order_acquire)) {
+              ++committed;
+              idx = (idx + stride) % RING_BUFFER_SIZE;
+            }
+            slots_by_nic[tid] = committed;
+            if (!committed)
+              continue;
+            const int start =
+                static_cast<int>(per_thread_my_read[tid] % RING_BUFFER_SIZE);
+            worker_tasks[tid] = {start,
+                                 (start + committed * stride) %
+                                     static_cast<int>(RING_BUFFER_SIZE),
+                                 stride};
+            any_processed = true;
           }
-          slots_by_nic[tid] = committed;
-          if (!committed) continue;
-          const int start = static_cast<int>(per_thread_my_read[tid] % RING_BUFFER_SIZE);
-          worker_tasks[tid] = {start,
-                               (start + committed * stride) % static_cast<int>(RING_BUFFER_SIZE),
-                               stride};
-          any_processed = true;
-        }
-        if (!any_processed) [[unlikely]] {
-          if (++idle_iterations == 1024) {
-            handle_buffer_completion();
-            idle_iterations = 0;
-          }
-          _mm_pause();
-          continue;
-        }
-        idle_iterations = 0;
-        const uint64_t generation = ++dispatch_generation;
-        for (int tid = 0; tid < nr_capture_threads; ++tid)
-          if (slots_by_nic[tid])
-            worker_mailboxes[tid].requested.store(generation,
-                                                  std::memory_order_release);
-        for (int tid = 0; tid < nr_capture_threads; ++tid) {
-          if (!slots_by_nic[tid]) continue;
-          while (worker_mailboxes[tid].completed.load(std::memory_order_acquire) !=
-                 generation) {
-            if (worker_mailboxes[tid].exited.load(std::memory_order_acquire))
-              break;
+          if (!any_processed) [[unlikely]] {
+            if (++idle_iterations == 1024) {
+              handle_buffer_completion();
+              idle_iterations = 0;
+            }
             _mm_pause();
+            continue;
           }
-          per_thread_my_read[tid] +=
-              static_cast<uint64_t>(slots_by_nic[tid]) * nr_capture_threads;
-          per_thread_read_linear[tid].linear.store(per_thread_my_read[tid],
-                                                   std::memory_order_release);
-        }
+          idle_iterations = 0;
+          const uint64_t generation = ++dispatch_generation;
+          for (int tid = 0; tid < nr_capture_threads; ++tid)
+            if (slots_by_nic[tid])
+              worker_mailboxes[tid].requested.store(generation,
+                                                    std::memory_order_release);
+          for (int tid = 0; tid < nr_capture_threads; ++tid) {
+            if (!slots_by_nic[tid])
+              continue;
+            while (worker_mailboxes[tid].completed.load(
+                       std::memory_order_acquire) != generation) {
+              if (worker_mailboxes[tid].exited.load(std::memory_order_acquire))
+                break;
+              _mm_pause();
+            }
+            per_thread_my_read[tid] +=
+                static_cast<uint64_t>(slots_by_nic[tid]) * nr_capture_threads;
+            per_thread_read_linear[tid].linear.store(per_thread_my_read[tid],
+                                                     std::memory_order_release);
+          }
 #ifdef SPATIAL_DIAGNOSTICS
-        diagnostic_processor_dispatches.fetch_add(1, std::memory_order_relaxed);
+          diagnostic_processor_dispatches.fetch_add(1,
+                                                    std::memory_order_relaxed);
 #endif
 #else
-        // Strided mode: each capture thread owns slots tid, tid+N, tid+2N, ...
-        // Process each thread's claimed range independently so a slow or idle
-        // thread never stalls the others.
-        const int stride = nr_capture_threads;
-        bool any_processed = false;
+          // Strided mode: each capture thread owns slots tid, tid+N, tid+2N,
+          // ... Process each thread's claimed range independently so a slow or
+          // idle thread never stalls the others.
+          const int stride = nr_capture_threads;
+          bool any_processed = false;
 
-        for (int tid = 0; tid < nr_capture_threads; ++tid) {
-          const uint64_t claim =
-              per_thread_claim[tid].linear.load(std::memory_order_acquire);
-          if (claim <= per_thread_my_read[tid]) continue;
+          for (int tid = 0; tid < nr_capture_threads; ++tid) {
+            const uint64_t claim =
+                per_thread_claim[tid].linear.load(std::memory_order_acquire);
+            if (claim <= per_thread_my_read[tid])
+              continue;
 
-          int slots = static_cast<int>(
-              std::min((claim - per_thread_my_read[tid]) / (uint64_t)stride,
-                       (uint64_t)REGULAR_BATCH_SIZE));
+            int slots = static_cast<int>(
+                std::min((claim - per_thread_my_read[tid]) / (uint64_t)stride,
+                         (uint64_t)REGULAR_BATCH_SIZE));
 
-          // ibverbs publishes reservations in per_thread_claim before the NIC
-          // has completed DMA into every slot. Dispatching an uncommitted slot
-          // can park a worker while its capture thread is waiting to reserve a
-          // replacement and is therefore unable to retire later CQ entries.
-          // Only hand workers the contiguous committed prefix. The same
-          // circular wait occurs at 40 channels, not just at 48+ channels.
-          // Slots cannot be reused until per_thread_read_linear advances.
-          int committed_slots = 0;
-          int ring_index = static_cast<int>(
-              per_thread_my_read[tid] % RING_BUFFER_SIZE);
-          while (committed_slots < slots &&
-                 d_packet_data[ring_index]->committed.load(
-                     std::memory_order_acquire)) {
-            ++committed_slots;
-            ring_index = (ring_index + stride) % RING_BUFFER_SIZE;
-          }
-          slots = committed_slots;
-          if (slots == 0) continue;
+            // ibverbs publishes reservations in per_thread_claim before the NIC
+            // has completed DMA into every slot. Dispatching an uncommitted
+            // slot can park a worker while its capture thread is waiting to
+            // reserve a replacement and is therefore unable to retire later CQ
+            // entries. Only hand workers the contiguous committed prefix. The
+            // same circular wait occurs at 40 channels, not just at 48+
+            // channels. Slots cannot be reused until per_thread_read_linear
+            // advances.
+            int committed_slots = 0;
+            int ring_index =
+                static_cast<int>(per_thread_my_read[tid] % RING_BUFFER_SIZE);
+            while (committed_slots < slots &&
+                   d_packet_data[ring_index]->committed.load(
+                       std::memory_order_acquire)) {
+              ++committed_slots;
+              ring_index = (ring_index + stride) % RING_BUFFER_SIZE;
+            }
+            slots = committed_slots;
+            if (slots == 0)
+              continue;
 
-          dispatch_and_wait(
-              static_cast<int>(per_thread_my_read[tid] % RING_BUFFER_SIZE),
-              slots, stride);
+            dispatch_and_wait(
+                static_cast<int>(per_thread_my_read[tid] % RING_BUFFER_SIZE),
+                slots, stride);
 #ifdef SPATIAL_DIAGNOSTICS
-          diagnostic_processor_dispatches.fetch_add(1, std::memory_order_relaxed);
+            diagnostic_processor_dispatches.fetch_add(
+                1, std::memory_order_relaxed);
 #endif
 
-          per_thread_my_read[tid] += (uint64_t)slots * stride;
-          per_thread_read_linear[tid].linear.store(per_thread_my_read[tid],
-                                                   std::memory_order_release);
-          any_processed = true;
-        }
-
-        if (!any_processed) [[unlikely]] {
-          // Future-queued packets keep their ring slots unprocessed until the
-          // buffer horizon catches up. If every capture thread is waiting to
-          // reuse one of those slots, no new batch arrives to trigger the
-          // usual drain below. Service the queue while idle so this circular
-          // wait cannot stop the stream. Throttle the check to keep the idle
-          // spin path cheap when there is no queued work.
-          if (++idle_iterations == 1024) {
-            handle_buffer_completion();
-            idle_iterations = 0;
+            per_thread_my_read[tid] += (uint64_t)slots * stride;
+            per_thread_read_linear[tid].linear.store(per_thread_my_read[tid],
+                                                     std::memory_order_release);
+            any_processed = true;
           }
-          _mm_pause();
-          continue;
-        }
-        idle_iterations = 0;
+
+          if (!any_processed) [[unlikely]] {
+            // Future-queued packets keep their ring slots unprocessed until the
+            // buffer horizon catches up. If every capture thread is waiting to
+            // reuse one of those slots, no new batch arrives to trigger the
+            // usual drain below. Service the queue while idle so this circular
+            // wait cannot stop the stream. Throttle the check to keep the idle
+            // spin path cheap when there is no queued work.
+            if (++idle_iterations == 1024) {
+              handle_buffer_completion();
+              idle_iterations = 0;
+            }
+            _mm_pause();
+            continue;
+          }
+          idle_iterations = 0;
 #endif
-      } else {
-        // Legacy mode: single producer advances write_index under mutex.
-        const int current_write_index =
-            write_index.load(std::memory_order_acquire);
-        const int available =
-            (current_write_index - current_read_index + (int)RING_BUFFER_SIZE) %
-            (int)RING_BUFFER_SIZE;
+        } else {
+          // Legacy mode: single producer advances write_index under mutex.
+          const int current_write_index =
+              write_index.load(std::memory_order_acquire);
+          const int available = (current_write_index - current_read_index +
+                                 (int)RING_BUFFER_SIZE) %
+                                (int)RING_BUFFER_SIZE;
 
-        if (available <= 0) [[unlikely]] {
-          if (++idle_iterations == 1024) {
-            handle_buffer_completion();
-            idle_iterations = 0;
+          if (available <= 0) [[unlikely]] {
+            if (++idle_iterations == 1024) {
+              handle_buffer_completion();
+              idle_iterations = 0;
+            }
+            _mm_pause();
+            continue;
           }
-          _mm_pause();
-          continue;
-        }
-        idle_iterations = 0;
+          idle_iterations = 0;
 
-        const int to_process = std::min(available, REGULAR_BATCH_SIZE);
-        const int slice_end =
-            (current_read_index + to_process) % (int)RING_BUFFER_SIZE;
+          const int to_process = std::min(available, REGULAR_BATCH_SIZE);
+          const int slice_end =
+              (current_read_index + to_process) % (int)RING_BUFFER_SIZE;
 
-        dispatch_and_wait(current_read_index, to_process, 1);
+          dispatch_and_wait(current_read_index, to_process, 1);
 #ifdef SPATIAL_DIAGNOSTICS
-        diagnostic_processor_dispatches.fetch_add(1, std::memory_order_relaxed);
+          diagnostic_processor_dispatches.fetch_add(1,
+                                                    std::memory_order_relaxed);
 #endif
 
-        current_read_index = slice_end;
-        read_index.store(current_read_index, std::memory_order_release);
-      }
+          current_read_index = slice_end;
+          read_index.store(current_read_index, std::memory_order_release);
+        }
 
-      if (--packets_until_completion_check == 0) {
-        handle_buffer_completion();
-        packets_until_completion_check = num_loops_before_completion_check;
+        if (--packets_until_completion_check == 0) {
+          handle_buffer_completion();
+          packets_until_completion_check = num_loops_before_completion_check;
+        }
       }
-    }
     std::cout << "Main processor thread is shutting down.";
     std::cout << " Waiting for sub-threads." << std::endl;
     stop_processing_threads();
@@ -1798,7 +1610,8 @@ public:
     // A zero horizon disables future-packet deferral. With asynchronous H2D
     // recycling, producers can outrun the available windows: those packets
     // would otherwise advance completion watermarks without landing anywhere.
-    // A stale, smaller snapshot is safe: the future queue retries after release.
+    // A stale, smaller snapshot is safe: the future queue retries after
+    // release.
     get_global_max_packet_array(global_max);
     auto [start, end, stride] = task;
     int idx = start;
@@ -1818,13 +1631,14 @@ public:
       __builtin_prefetch(pre_entry->data + 1536, 0, 1);
 
       bool bailed = false;
-      while (!entry->committed.load(std::memory_order_acquire)) [[unlikely]] {
-        if (!running.load(std::memory_order_relaxed)) {
-          bailed = true;
-          break;
+      while (!entry->committed.load(std::memory_order_acquire))
+        [[unlikely]] {
+          if (!running.load(std::memory_order_relaxed)) {
+            bailed = true;
+            break;
+          }
+          _mm_pause();
         }
-        _mm_pause();
-      }
       if (bailed)
         break;
       if (entry->length > 0 &&
@@ -1835,8 +1649,7 @@ public:
 #else
                             nullptr,
 #endif
-                            defer_nt_fence
-        );
+                            defer_nt_fence);
       }
       idx = (idx + stride) % RING_BUFFER_SIZE;
     }
@@ -1874,9 +1687,8 @@ public:
 
   __attribute__((hot)) void worker_thread_fn(int worker_id) {
     std::cout << "Starting worker with id " << worker_id << std::endl;
-    // Affinity is opt-in via SPATIAL_WORKER_CPUS="4,5,6" (one entry per
-    // worker).  Unset means no pinning — the previous hard pin to cores
-    // 0..N-1 landed workers on the cores NIC IRQs typically use.
+    // Optional CPU affinity via SPATIAL_WORKER_CPUS="4,5,6" (one CPU per
+    // worker). Leave unset to let the OS scheduler place workers freely.
     const int cpu =
         nth_cpu_from_list(std::getenv("SPATIAL_WORKER_CPUS"), worker_id);
     if (cpu >= 0) {
@@ -1912,8 +1724,8 @@ public:
         const int start = static_cast<int>(my_read % RING_BUFFER_SIZE);
         int committed = 0;
         int index = start;
-        while (committed < available &&
-               d_packet_data[index]->committed.load(std::memory_order_acquire)) {
+        while (committed < available && d_packet_data[index]->committed.load(
+                                            std::memory_order_acquire)) {
           ++committed;
           index = (index + stride) % RING_BUFFER_SIZE;
         }
@@ -1926,7 +1738,8 @@ public:
         // turning a nominal 256-packet task into millions of tiny tasks. Let
         // committed packets accumulate, bounded so a quiet NIC cannot hold up
         // buffer completion or shutdown. Do not take completion_mutex here.
-        const auto batch_deadline = std::chrono::steady_clock::now() +
+        const auto batch_deadline =
+            std::chrono::steady_clock::now() +
             std::chrono::microseconds(SPATIAL_DIRECT_BATCH_WAIT_US);
         while (committed < SPATIAL_DIRECT_BATCH_TARGET &&
                running.load(std::memory_order_acquire) &&
@@ -1938,8 +1751,9 @@ public:
               (next_claim - my_read) / static_cast<uint64_t>(stride),
               static_cast<uint64_t>(std::min(
                   256, static_cast<int>(RING_BUFFER_SIZE / stride) - 1))));
-          while (committed < next_available &&
-                 d_packet_data[index]->committed.load(std::memory_order_acquire)) {
+          while (
+              committed < next_available &&
+              d_packet_data[index]->committed.load(std::memory_order_acquire)) {
             ++committed;
             index = (index + stride) % RING_BUFFER_SIZE;
           }
@@ -1949,7 +1763,8 @@ public:
 #ifdef SPATIAL_TIMING_DIAGNOSTICS
         const uint64_t completion_pause_start =
             completion_requested.load(std::memory_order_acquire)
-                ? timing_now_ns() : 0;
+                ? timing_now_ns()
+                : 0;
 #endif
         while (completion_requested.load(std::memory_order_acquire) &&
                running.load(std::memory_order_acquire))
@@ -1961,12 +1776,14 @@ public:
               pause_end - completion_pause_start);
 #ifdef SPATIAL_INGEST_TRACE
           if (pause_end - completion_pause_start >= 100000)
-            ingest_trace.record(1 + worker_id, spatial::IngestTrace::WorkerPause,
+            ingest_trace.record(1 + worker_id,
+                                spatial::IngestTrace::WorkerPause,
                                 completion_pause_start, pause_end, committed);
 #endif
         }
 #endif
-        if (!running.load(std::memory_order_acquire)) break;
+        if (!running.load(std::memory_order_acquire))
+          break;
         const WorkRange task{start,
                              (start + committed * stride) %
                                  static_cast<int>(RING_BUFFER_SIZE),
@@ -2006,7 +1823,8 @@ public:
       auto &mailbox = worker_mailboxes[worker_id];
       uint64_t completed = 0;
       while (true) {
-        const uint64_t requested = mailbox.requested.load(std::memory_order_acquire);
+        const uint64_t requested =
+            mailbox.requested.load(std::memory_order_acquire);
         if (requested == completed) {
           if (!running.load(std::memory_order_relaxed)) {
             mailbox.exited.store(true, std::memory_order_release);
@@ -2063,16 +1881,10 @@ public:
           "Pipeline has not been set. Ensure that set_pipeline has been "
           "called on ProcessorState class.");
     }
-    // A GPU H2D completion may have released a host buffer and extended the
-    // packet horizon since the last batch. Place every newly eligible queued
-    // packet before deciding whether that buffer is complete.
+    // Place newly eligible queued packets before checking buffer completion.
     std::array<uint64_t, T::NR_FPGA_SOURCES> global_max{};
     get_global_max_packet_array(global_max);
     drain_future_packets(global_max);
-    using clock = std::chrono::high_resolution_clock;
-    auto cpu_start = clock::now();
-    auto cpu_end = clock::now();
-    // INFO_LOG("Checking buffer completion...");
     std::vector<int> buffers_complete;
     check_buffer_completion(buffers_complete);
 #ifdef SPATIAL_TIMING_DIAGNOSTICS
@@ -2101,16 +1913,11 @@ public:
                     current_buf) == buffers_complete.end()) [[unlikely]] {
         return;
       }
-      // INFO_LOG("Buffer is complete - passing to output pipeline...");
-      //  Send off data to be processed by CUDA pipeline.
-      //  Then advance to next buffer and keep iterating.
 
       buffer.is_ready = false;
 #ifdef SPATIAL_DIAGNOSTICS
       diagnostic_buffer_handoffs.fetch_add(1, std::memory_order_relaxed);
 #endif
-      cpu_start = clock::now();
-      // INFO_LOG("Zeroing missing packets...");
 #ifdef SPATIAL_TIMING_DIAGNOSTICS
       const uint64_t zero_missing_start = timing_now_ns();
 #endif
@@ -2120,8 +1927,7 @@ public:
 #endif
 #ifdef SPATIAL_DIAGNOSTICS
       for (size_t channel = 0; channel < T::NR_FPGA_CHANNELS; ++channel) {
-        for (size_t packet = 0; packet < NR_PACKETS_FOR_CORRELATION;
-             ++packet) {
+        for (size_t packet = 0; packet < NR_PACKETS_FOR_CORRELATION; ++packet) {
           for (size_t fpga = 0; fpga < T::NR_FPGA_SOURCES; ++fpga) {
             if (!d_samples[current_buf]
                      ->arrivals[0][channel][packet + 1][fpga]) {
@@ -2133,29 +1939,14 @@ public:
       }
 #endif
       packets_missing += d_samples[current_buf]->get_num_missing_packets();
-      cpu_end = clock::now();
-      // DEBUG_LOG("CPU time for zeroing packets: {} us",
-      //           std::chrono::duration_cast<std::chrono::microseconds>(cpu_end
-      //           -
-      //                                                                 cpu_start)
-      //               .count());
-      // Use FPGA-0's window boundaries as the canonical block identifier.
-      // release_buffer() will overwrite buffer.start_seq/end_seq for the next
-      // cycle, so capture them now before handing off to the pipeline.
+      // Capture FPGA 0's window boundaries before handing the buffer to the
+      // pipeline, since release_buffer() will overwrite them on reuse.
       d_samples[current_buf]->start_seq_id = buffer.start_seq[0];
       d_samples[current_buf]->end_seq_id = buffer.end_seq[0];
-      //  order here is important. As the pipeline can async update
-      //  the start/end seqs we need to capture the
-      //  start_seq, then execute the pipeline, then advance using
-      //  the saved copy of the start_seq.
-      // INFO_LOG("Enqueueing buffer {} for pipeline...", current_buffer);
       {
         if (!synchronous_pipeline) [[likely]] {
-          // Lock-free SPSC push: producer is always this thread (processor),
-          // consumer is pipeline_feeder.  Spin on full only in the extremely
-          // rare case that the GPU falls behind by PIPELINE_Q_CAP buffers.
-          const uint64_t t =
-              pipeline_q_tail_.v.load(std::memory_order_relaxed);
+          // Lock-free SPSC push to pipeline_feeder.
+          const uint64_t t = pipeline_q_tail_.v.load(std::memory_order_relaxed);
           while (t - pipeline_q_head_.v.load(std::memory_order_acquire) >=
                  PIPELINE_Q_CAP) {
             if (!running.load(std::memory_order_acquire))
@@ -2169,9 +1960,7 @@ public:
           pipeline_runs_queued += 1;
         }
       }
-      cpu_start = clock::now();
       current_buf = advance_to_next_buffer();
-      cpu_end = clock::now();
       if (current_buf < 0) {
 #ifdef SPATIAL_TIMING_DIAGNOSTICS
         timing_buffer_handoff.record(timing_now_ns() - handoff_start);
@@ -2182,13 +1971,7 @@ public:
       timing_buffer_handoff.record(timing_now_ns() - handoff_start);
 #endif
     }
-    // DEBUG_LOG("CPU time for advancing to next buffer: {} us",
-    //           std::chrono::duration_cast<std::chrono::microseconds>(cpu_end
-    //           -
-    //                                                                 cpu_start)
-    //               .count());
-    // INFO_LOG("Done!");
-  };
+  }
 
   void shutdown() {
     // Workers and pipeline_feeder both spin-check running and exit naturally.
@@ -2214,16 +1997,15 @@ public:
         continue;
       }
       spin_count = 0;
-      const int buffer_index =
-          pipeline_q_buf_[h % PIPELINE_Q_CAP];
+      const int buffer_index = pipeline_q_buf_[h % PIPELINE_Q_CAP];
       pipeline_q_head_.v.store(h + 1, std::memory_order_release);
 #ifdef SPATIAL_INGEST_TRACE
       const uint64_t submit_start = spatial::IngestTrace::now_ns();
 #endif
       pipeline_->execute_pipeline(d_samples[buffer_index]);
 #ifdef SPATIAL_INGEST_TRACE
-      ingest_trace.record(9, spatial::IngestTrace::PipelineSubmit,
-                          submit_start, spatial::IngestTrace::now_ns(), buffer_index);
+      ingest_trace.record(9, spatial::IngestTrace::PipelineSubmit, submit_start,
+                          spatial::IngestTrace::now_ns(), buffer_index);
 #endif
       pipeline_runs_queued += 1;
     }
@@ -2371,8 +2153,8 @@ public:
   // my_linear is the caller's monotonic counter (local to the capture thread).
   // per_thread_claim[thread_id] is published so the consumer can independently
   // track each thread's claimed slots without taking any lock.
-  int reserve_write_batch_strided(int thread_id, uint64_t &my_linear,
-                                  int max_n, void **slot_ptrs,
+  int reserve_write_batch_strided(int thread_id, uint64_t &my_linear, int max_n,
+                                  void **slot_ptrs,
                                   int *slot_indices) override {
     const int stride = (nr_capture_threads > 0) ? nr_capture_threads : 1;
     int reserved = 0;
@@ -2381,7 +2163,8 @@ public:
       // per_thread_read_linear far enough to free this slot for reuse.
       const auto read_is_full = [&] {
         return my_linear - per_thread_read_linear[thread_id].linear.load(
-                               std::memory_order_acquire) >= RING_BUFFER_SIZE;
+                               std::memory_order_acquire) >=
+               RING_BUFFER_SIZE;
       };
       const bool full_at_entry = read_is_full();
 #ifdef SPATIAL_DIAGNOSTICS
@@ -2396,7 +2179,8 @@ public:
         if (!running.load(std::memory_order_acquire)) {
 #ifdef SPATIAL_TIMING_DIAGNOSTICS
           if (ring_wait_start)
-            timing_ring_full[thread_id].record(timing_now_ns() - ring_wait_start);
+            timing_ring_full[thread_id].record(timing_now_ns() -
+                                               ring_wait_start);
 #endif
           return reserved;
         }
@@ -2408,8 +2192,9 @@ public:
         timing_ring_full[thread_id].record(wait_end - ring_wait_start);
 #ifdef SPATIAL_INGEST_TRACE
         if (wait_end - ring_wait_start >= 100000)
-          ingest_trace.record(5 + thread_id, spatial::IngestTrace::ReceiveRingWait,
-                              ring_wait_start, wait_end, RING_BUFFER_SIZE / stride);
+          ingest_trace.record(
+              5 + thread_id, spatial::IngestTrace::ReceiveRingWait,
+              ring_wait_start, wait_end, RING_BUFFER_SIZE / stride);
 #endif
       }
 #endif
@@ -2444,7 +2229,8 @@ private:
   void cleanup() {
 #ifdef SPATIAL_PER_NIC_RING
     for (auto *pool : d_packet_data_nic_pools) {
-      if (!pool) continue;
+      if (!pool)
+        continue;
       using EntryT = typename T::PacketEntryType;
       for (size_t i = 0; i < RING_BUFFER_SIZE / T::NR_FPGA_SOURCES; ++i)
         pool[i].~EntryT();
@@ -2495,10 +2281,13 @@ private:
   // Producer: handle_buffer_completion (processor thread).
   // Consumer: pipeline_feeder (feeder thread).
   // Tail and head live on separate cache lines to prevent false sharing.
-  static constexpr size_t PIPELINE_Q_CAP = 64;  // power of two, >> NR_INPUT_BUFFERS
-  struct alignas(64) PipelineQPtr { std::atomic<uint64_t> v{0}; };
-  PipelineQPtr pipeline_q_tail_;  // written by producer
-  PipelineQPtr pipeline_q_head_;  // written by consumer
+  static constexpr size_t PIPELINE_Q_CAP =
+      64; // power of two, >> NR_INPUT_BUFFERS
+  struct alignas(64) PipelineQPtr {
+    std::atomic<uint64_t> v{0};
+  };
+  PipelineQPtr pipeline_q_tail_; // written by producer
+  PipelineQPtr pipeline_q_head_; // written by consumer
   int pipeline_q_buf_[PIPELINE_Q_CAP]{};
   // This is for packets that arrive but their buffer is not yet created.
   // The read pointer moves on but keep these as things to process.
@@ -2516,7 +2305,8 @@ private:
   std::array<std::chrono::steady_clock::time_point, T::NR_FPGA_SOURCES>
       future_stuck_since{};
   std::array<bool, T::NR_FPGA_SOURCES> future_stuck_since_valid{};
-  std::array<std::atomic<bool>, T::NR_FPGA_CHANNELS> modified_since_last_completion_check;
+  std::array<std::atomic<bool>, T::NR_FPGA_CHANNELS>
+      modified_since_last_completion_check;
   std::priority_queue<BufferOrder, std::vector<BufferOrder>,
                       std::greater<BufferOrder>>
       buffer_ordering_queue;
@@ -2595,8 +2385,7 @@ public:
   // of CPU spin.  Leave at 0 on shared/virtual machines.
   KernelSocketPacketCapture(std::string &ifname, int port, int buffer_size,
                             int recv_buffer_size = 64 * 1024 * 1024,
-                            int busy_poll_us = 0,
-                            int thread_id = 0,
+                            int busy_poll_us = 0, int thread_id = 0,
                             int nr_threads = 1);
   ~KernelSocketPacketCapture();
 
@@ -2617,7 +2406,8 @@ public:
         if (pthread_setaffinity_np(pthread_self(), sizeof(cs), &cs) == 0)
           INFO_LOG("Capture thread {} pinned to CPU {}", thread_id_, cpu);
         else
-          INFO_LOG("Capture thread {}: failed to pin to CPU {}", thread_id_, cpu);
+          INFO_LOG("Capture thread {}: failed to pin to CPU {}", thread_id_,
+                   cpu);
       }
     }
 
@@ -2637,13 +2427,8 @@ public:
     //   4. commit the filled slots; abandon the rest as empty so neither
     //      side ever waits on them.
     static constexpr int BATCH_SIZE = 256;
-    // Plain stack locals, not `static thread_local`: get_packets is this
-    // receiver thread's entire body (called once, loops internally for the
-    // thread's lifetime), so a stack array already has the right lifetime
-    // and is inherently per-thread. `thread_local` here can hit glibc's
-    // __tls_get_addr, which has a known race with concurrent dlopen() (e.g.
-    // CUDA driver/NVRTC/cuSOLVER lazy-loading during pipeline construction)
-    // -- intermittent SIGSEGV in __tls_get_addr on a freshly started thread.
+    // Stack-allocated per-thread receive descriptors (avoids glibc
+    // thread_local TLS initialization races with concurrent CUDA dlopen).
     struct mmsghdr msgs[BATCH_SIZE];
     struct iovec iovecs[BATCH_SIZE];
     struct sockaddr_in client_addrs[BATCH_SIZE];
@@ -2661,25 +2446,14 @@ public:
       msgs[i].msg_hdr.msg_namelen = sizeof(client_addrs[i]);
     }
 
-    // Opt-in local-staging path (SPATIAL_CAPTURE_STAGE_LOCAL): on this box the
-    // ring buffer is first-touch-allocated on the GPU's NUMA node (see
-    // ProcessorState's constructor), but two of the three live NICs are on
-    // the *other* socket -- every recvmmsg into a ring slot directly is a
-    // small, kernel-mediated cross-socket copy_to_user for those threads'
-    // capture. Staging into a buffer this thread first-touches itself (so
-    // it lands node-local, same node this thread is pinned to via
-    // SPATIAL_CAPTURE_CPUS) keeps recvmmsg's own copy local/cheap, and moves
-    // the unavoidable cross-socket traffic into one bulk streaming-store
-    // copy per batch instead of many small per-datagram ones. Off by
-    // default: it's an extra copy, and whether bulking the cross-socket
-    // traffic actually wins depends on the interconnect/traffic pattern --
-    // measure before enabling.
+    // Opt-in local staging (SPATIAL_CAPTURE_STAGE_LOCAL): receives into a
+    // NUMA-local buffer first-touched by this capture thread, then copies the
+    // batch to the packet ring with streaming stores. Useful on multi-socket
+    // hosts when a NIC sits on a different NUMA node from the packet ring.
     const bool use_local_stage =
         std::getenv("SPATIAL_CAPTURE_STAGE_LOCAL") != nullptr;
     std::vector<char> local_stage;
     if (use_local_stage) {
-      // First touch (the zero-init below) happens on this thread, so the
-      // pages land on whatever NUMA node this thread is currently pinned to.
       local_stage.assign(static_cast<size_t>(BATCH_SIZE) * slot_cap, 0);
       INFO_LOG("Capture thread {}: local-staging enabled ({} KB)", thread_id_,
                local_stage.size() / 1024);
@@ -2692,10 +2466,7 @@ public:
     int lens_buf[BATCH_SIZE];
     sockaddr_in addr_buf[BATCH_SIZE];
 
-    // Adaptive batch: tracks the recent drain size so light traffic doesn't
-    // burn (and immediately abandon) 256 ring slots per datagram, while
-    // sustained load quickly ramps back to full batches.
-    int reserve_target = BATCH_SIZE;
+    const int reserve_target = BATCH_SIZE;
 
     while (state.running) {
       // Wait for data before claiming any slots.  100 ms timeout keeps the
@@ -2704,11 +2475,12 @@ public:
       const int pret = poll(&pfd, 1, 100);
       if (pret <= 0) {
         if (pret < 0 && errno != EINTR && errno != EAGAIN) {
-          std::cerr << "poll error on ifname " << ifname
-                    << ": " << strerror(errno)
-                    << " (errno=" << errno << ") revents=" << pfd.revents
+          std::cerr << "poll error on ifname " << ifname << ": "
+                    << strerror(errno) << " (errno=" << errno
+                    << ") revents=" << pfd.revents
                     << " — receiver thread exiting\n";
-          ERROR_LOG("poll error on ifname {}: {} (errno={}) — receiver thread exiting",
+          ERROR_LOG("poll error on ifname {}: {} (errno={}) — receiver thread "
+                    "exiting",
                     ifname, strerror(errno), errno);
           break;
         }
@@ -2718,15 +2490,13 @@ public:
       // Lock-free strided reservation: each capture thread claims its own
       // non-overlapping slots (thread_id_, thread_id_+N, ...), so no mutex
       // is needed and there is no ring-full spin inside a critical section.
-      const int reserved =
-          state.reserve_write_batch_strided(thread_id_, my_linear,
-                                            reserve_target, slot_ptrs,
-                                            slot_indices);
+      const int reserved = state.reserve_write_batch_strided(
+          thread_id_, my_linear, reserve_target, slot_ptrs, slot_indices);
       for (int i = 0; i < reserved; ++i) {
-        iovecs[i].iov_base = use_local_stage
-                                 ? static_cast<void *>(local_stage.data() +
-                                                        i * slot_cap)
-                                 : slot_ptrs[i];
+        iovecs[i].iov_base =
+            use_local_stage
+                ? static_cast<void *>(local_stage.data() + i * slot_cap)
+                : slot_ptrs[i];
         iovecs[i].iov_len = slot_cap;
         msgs[i].msg_hdr.msg_namelen = sizeof(client_addrs[i]);
         msgs[i].msg_hdr.msg_control = nullptr;
@@ -2770,8 +2540,7 @@ public:
       // batch instead of recvmmsg's own per-datagram cross-socket copy.
       if (use_local_stage) {
         for (int i = 0; i < ret_val; ++i) {
-          copy_nt(slot_ptrs[i], local_stage.data() + i * slot_cap,
-                  slot_cap);
+          copy_nt(slot_ptrs[i], local_stage.data() + i * slot_cap, slot_cap);
         }
       }
 
@@ -2802,8 +2571,8 @@ private:
   int buffer_size;
   int recv_buffer_size;
   std::string ifname;
-  int thread_id_{0};   // index of this capture thread (0..nr_threads_-1)
-  int nr_threads_{1};  // total number of concurrent capture threads
+  int thread_id_{0};  // index of this capture thread (0..nr_threads_-1)
+  int nr_threads_{1}; // total number of concurrent capture threads
 };
 
 class PCAPPacketCapture : public PacketInput {
@@ -2856,7 +2625,6 @@ public:
 
       while ((res = pcap_next_ex(handle, &header, &data)) >= 0 &&
              state.running) {
-        // Get pointer to write location
         void *write_pointer = state.get_current_write_pointer();
 
         if (header->caplen <= header->len &&
@@ -2865,8 +2633,9 @@ public:
 
           uint64_t original_sample = 0;
           if (prepare_replay_packet(static_cast<uint8_t *>(write_pointer),
-                                    header->caplen, sample_offset, original_sample,
-                                    -1, state.packet_format) && first_loop) {
+                                    header->caplen, sample_offset,
+                                    original_sample, -1, state.packet_format) &&
+              first_loop) {
             min_sample_in_loop = std::min(min_sample_in_loop, original_sample);
             max_sample_in_loop = std::max(max_sample_in_loop, original_sample);
           }
@@ -2880,10 +2649,8 @@ public:
           client_addr.sin_family = AF_INET;
           constexpr size_t IP_SRC_OFFSET = 26;
           if (header->caplen > IP_SRC_OFFSET + 4) {
-            client_addr.sin_addr.s_addr =
-                *reinterpret_cast<const uint32_t *>(
-                    static_cast<const uint8_t *>(write_pointer) +
-                    IP_SRC_OFFSET);
+            client_addr.sin_addr.s_addr = *reinterpret_cast<const uint32_t *>(
+                static_cast<const uint8_t *>(write_pointer) + IP_SRC_OFFSET);
           } else {
             client_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
           }
@@ -2896,7 +2663,6 @@ public:
           total_packets++;
           total_bytes += header->caplen;
 
-          // Get next write pointer for next iteration
           state.get_next_write_pointer();
 
           // Periodic statistics (every 5 seconds)
@@ -3031,7 +2797,6 @@ public:
 
       while ((res = pcap_next_ex(handle, &header, &data)) >= 0 &&
              state.running) {
-        // Get pointer to write location
         for (int i = 0; i < num_fpgas; ++i) {
           void *write_pointer = state.get_current_write_pointer();
 
@@ -3040,11 +2805,14 @@ public:
             std::memcpy(write_pointer, data, header->caplen);
 
             uint64_t original_sample = 0;
-            if (prepare_replay_packet(static_cast<uint8_t *>(write_pointer),
-                                      header->caplen, sample_offset, original_sample,
-                                      i, state.packet_format) && first_loop) {
-              min_sample_in_loop = std::min(min_sample_in_loop, original_sample);
-              max_sample_in_loop = std::max(max_sample_in_loop, original_sample);
+            if (prepare_replay_packet(
+                    static_cast<uint8_t *>(write_pointer), header->caplen,
+                    sample_offset, original_sample, i, state.packet_format) &&
+                first_loop) {
+              min_sample_in_loop =
+                  std::min(min_sample_in_loop, original_sample);
+              max_sample_in_loop =
+                  std::max(max_sample_in_loop, original_sample);
             }
 
             // Extract IP source address from the raw Ethernet frame so that
@@ -3056,10 +2824,8 @@ public:
             client_addr.sin_family = AF_INET;
             constexpr size_t IP_SRC_OFFSET = 26;
             if (header->caplen > IP_SRC_OFFSET + 4) {
-              client_addr.sin_addr.s_addr =
-                  *reinterpret_cast<const uint32_t *>(
-                      static_cast<const uint8_t *>(write_pointer) +
-                      IP_SRC_OFFSET);
+              client_addr.sin_addr.s_addr = *reinterpret_cast<const uint32_t *>(
+                  static_cast<const uint8_t *>(write_pointer) + IP_SRC_OFFSET);
             } else {
               client_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
             }
@@ -3072,7 +2838,6 @@ public:
             total_packets++;
             total_bytes += header->caplen;
 
-            // Get next write pointer for next iteration
             state.get_next_write_pointer();
           } else {
             WARN_LOG("Packet truncated: caplen={} < len={}", header->caplen,

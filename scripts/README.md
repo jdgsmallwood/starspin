@@ -1,39 +1,31 @@
+# HDF5 viewers
 
-## Running marimo
-
-```
-bash
-source .venv/bin/activate
-marimo edit
-```
-
-Take note of the port it's running on - somewhere around 2718
-
-ssh to example-host and forward that port to your computer
-ssh -L <port>:localhost<port>  example-host
-
-for example:
-```
-ssh -L 2718:localhost:2718 example-host
-```
-
-## Running four-FPGA Starspin
-
-Load a trusted external deployment profile and supply delays verified for the
-current boot:
+Install the optional viewer dependencies in a Python virtual environment:
 
 ```bash
-STARSPIN_SITE_PROFILE=/path/to/site.sh scripts/run_starspin.sh \
-  --delay-file /path/to/current-delays.json --duration 600
+python3 -m venv .venv
+.venv/bin/pip install -r requirements-viewer.txt
+.venv/bin/marimo run scripts/visibilities_explorer.py
+# Or inspect complex-voltage beam output:
+.venv/bin/marimo run scripts/beams_explorer.py
 ```
 
-See [deployment configuration](../docs/deployment.md). Use `--dry-run` to inspect
-the command. The public repository does not contain production NIC assignments,
-CPU affinities, antenna wiring, calibration, or operational runbooks.
+The visibility explorer displays the HDF5 schema, capture metadata, receiver
+mapping, packet loss, and selected visibility amplitudes and phases for `.h5`
+and `.hdf5` files (including replay output named `visibilities.hdf5`).
 
-For local socket-path testing, follow [kernel loopback](../docs/kernel-loopback.md).
-For reproducible coarse-only comparison against DiFX's `zerocorr`, use
-`check_difx_visibility_parity.py` following [DiFX verification](../docs/difx-validation.md).
-For a validated coarse-PFB amplitude table, pass `--deripple-config` and the
-external JSON path after the launcher's `--` separator. This corrects voltages
-before correlation and does not modify firmware.
+The beam explorer reads a selected block, polarization, beam, and sample window
+from `beam_data`, decoding `uint16` half-precision bit patterns to plot native
+power against channel and sample index. Detected bandpass and pulsar-fold
+products use different schemas.
+
+Run the viewer cell-graph regression tests with
+`python3 -m pytest tests/test_viewer_apps.py` after installing both
+`requirements-test.txt` and `requirements-viewer.txt`.
+
+For a remote host, forward marimo's port (default 2718), for example
+`ssh -L 2718:localhost:2718 your-host`, and open the local URL.
+
+Reproducible fixtures and numerical checks are in
+[`tests/tools/`](../tests/tools/README.md). See
+[docs/deployment.md](../docs/deployment.md) for external site configuration.

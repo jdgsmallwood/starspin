@@ -1,149 +1,155 @@
-# Testing strategy: the shared pipeline-test harness
+# Testing strategy and shared pipeline harness
 
-## The problem this solves
+## Overview
 
-Of the 7 `Lambda*Pipeline` GPU pipeline variants (see `include/spatial/pipeline.hpp`), only one
-(`LambdaGPUPipeline`) had any test coverage, via `test_pipeline.cu`'s ~1,300-line `Ex1` and
-friends. Most of that file is reusable setup boilerplate — building synthetic wire-format packets,
-constructing the pipeline, wiring up output buffers, driving the buffer-fill/flush sequence,
-syncing the GPU — repeated across its cases. Writing a test for any of the other 6 variants meant
-copy-pasting most of it and editing the parts that differ.
+`tests/support/` provides shared fixtures, synthetic packet builders, pipeline
+factories, and numerical assertions used across all eight `Lambda*Pipeline`
+variants (`include/spatial/pipeline/*.hpp`). Adding a test for a pipeline
+variant consists of constructing it through a factory, running synthetic packets
+through `SyntheticPipelineRun::run(...)`, and asserting physical and
+mathematical invariants on the output.
 
-`tests/support/` is the shared 80%: it turns "test pipeline variant N" into "construct it, call
-`.run(...)`, assert invariants on the `Output`."
+## Test physical and mathematical invariants
 
-## Test at a high level, not against implementation details
+Pipeline tests verify physical and mathematical properties of the output data
+(finiteness, diagonal polarization Hermitian symmetry, non-negative
+autocorrelations, eigenvalue ordering, known-tone bin concentration, and
+nulling/protection behavior) so tests remain decoupled from internal kernel
+staging.
 
-The guiding principle: tests should encode **physical and mathematical invariants of the data**
-(finite-ness, Hermitian symmetry where it's actually stored, eigenvalue ordering, "a known tone
-shows up at the expected FFT bin", ...) rather than asserting on specific intermediate computation
-paths or magic constants. That makes them survive refactors of the pipeline internals — including
-the LOC-reduction refactor of `pipeline.hpp` this test-coverage push exists to enable — instead of
-breaking in lockstep with them.
+Where analytical output values can be derived directly (such as constant inputs
+with unity weights in `PipelineTests` and `PipelineHarnessSelfTest`, or
+synthetic CODIF visibility parity against NumPy and DiFX), exact numerical
+checks complement the invariant tests.
 
-The one deliberate exception: where the math is simple enough to hand-derive exact expected
-values (as `Ex1` does for `LambdaGPUPipeline` with unity weights and constant input), exact-value
-golden checks are kept/reused, because they're strictly stronger than invariant checks *and* cheap
-to write correctly. They are not generalized to the more complex variants (adaptive/eigen-projection
-/FFT/folding) — there, hand-deriving correct goldens is impractical and the result would be brittle;
-invariant checks are the right tool.
+## End-to-end execution path
 
-## What drives the tests: the real production seam, end to end
-
-`tests/support/pipeline_harness.hpp`'s `SyntheticPipelineRun<Config>` wires a real
-`ProcessorState<Config>` to a real `Lambda*Pipeline<Config>` and a real `Output`, via the exact
-seam production code uses:
+`SyntheticPipelineRun<Config>` (`tests/support/pipeline_harness.hpp`) connects a
+real `ProcessorState<Config>`, a real `Lambda*Pipeline<Config>`, and a real
+`SingleHostMemoryOutput<Config>` along the production data path:
 
 ```
-PacketInput → ProcessorState → GPUPipeline → Output
+PacketInput -> ProcessorState -> GPUPipeline -> Output
 ```
 
-Concretely: it feeds synthetic on-the-wire packets through `ProcessorState`'s normal ingestion
-path (`get_current_write_pointer` / `add_received_packet_metadata` / `get_next_write_pointer`,
-the same calls `KernelSocketPacketCapture`/`PCAPPacketCapture` make), sets
-`synchronous_pipeline = true` so `ProcessorState::handle_buffer_completion()` calls
-`pipeline_->execute_pipeline(...)` directly on the calling thread (no background threads/queues —
-see `include/spatial/spatial.hpp`), and lets the result land in a real `SingleHostMemoryOutput<Config>`
-for assertions to inspect.
+It feeds synthetic wire-format packets through `ProcessorState`'s normal
+write-pointer protocol (`get_current_write_pointer`,
+`add_received_packet_metadata`, `get_next_write_pointer`), sets
+`synchronous_pipeline = true` so `handle_buffer_completion()` executes the
+pipeline deterministically on the calling thread, and inspects the resulting
+host output arrays. (`test_pipeline.cu` additionally includes lower-level
+isolated kernel tests using `DummyFinalPacketData`.)
 
-This is intentionally *not* the same as `test_pipeline.cu`'s `DummyFinalPacketData`, which pokes
-values directly into `LambdaConfig` array layouts, bypassing `ProcessorState` ingestion entirely —
-that's a lower-level, more implementation-coupled shortcut. Driving the full real seam is what
-"test at a high level" means here: it's the same path production traffic takes, so a test failure
-means something that matters to a real run broke.
+## Components (`tests/support/`)
 
-## The pieces (`tests/support/`)
+- **`test_configs.hpp`** — small `LambdaConfig` instantiations shared across
+  pipeline tests (`SmallSingleFPGAConfig`, `SmallMultiFPGAConfig`,
+  `SmallTwoChannelConfig`, `SmallTwoPacketConfig`, and fine-channelized variants).
+- **`synthetic_packets.hpp`** — `build_lambda_wire_packet<Config>(...)` and
+  `feed_lambda_packet<Config>(...)`, constructing Ethernet + IP + UDP +
+  `CustomHeader` + payload frames parameterized by sample and scale callbacks.
+- **`pipeline_harness.hpp`** — `SyntheticPipelineRun<Config>`,
+  `make_unity_beam_weights<Config>()`, `make_unity_antenna_gains<Config>()`, and
+  per-variant `pipeline_factories::make_*_pipeline<Config>(...)` helpers matching
+  each pipeline's constructor signature.
+- **`assertions.hpp`** — `assert_all_finite` and
+  `assert_autocorrelation_invariants`.
+- **`test_harness_selftest.cu`** — `PipelineHarnessSelfTest`, verifying the
+  harness against analytical beam/visibility outputs, physical invariants,
+  arrival-flag ordering, and repeated multi-buffer construction/destruction.
 
-- **`test_configs.hpp`** — canonical small `LambdaConfig` instantiations shared across tests,
-  replacing the ad-hoc `Config`/`MultiFPGAConfig`/`TestConfig`/`MockT` aliases that different test
-  files previously each defined for themselves:
-  - `SmallSingleFPGAConfig` — 1 channel, 1 FPGA, 4 receivers: the minimal layout that exercises
-    the full Tensor Core Correlator + ccglib GEMM path.
-  - `SmallMultiFPGAConfig` — 1 channel, 3 FPGAs (2 receivers/packet each): exercises FPGA-to-FPGA
-    delay alignment and multi-source reassembly.
-  - `SmallTwoChannelConfig` — 2 channels, 1 FPGA: exercises multi-channel output independence (feed
-    distinct data per channel, assert no cross-channel contamination).
-  - `SmallTwoPacketConfig` — 1 channel, 2 packets for correlation: exercises accumulation over
-    multiple packets (autocorrelation power doubles relative to single-packet).
-- **`synthetic_packets.hpp`** — `build_lambda_wire_packet<Config>(...)` /
-  `feed_lambda_packet<Config>(...)`: builds a correctly-laid-out Ethernet+IP+UDP+Custom+Payload
-  wire packet (and, for the latter, pushes it through a real `ProcessorStateBase`'s write-pointer
-  protocol), parameterized by `sample_fn(time, receiver, pol)` / `scale_fn(receiver, pol)`
-  generator callbacks so callers can inject whatever data pattern they need (constant, tone, ramp,
-  ...) without duplicating wire-format byte-layout logic. Consolidates what used to be two
-  near-duplicate builders in `test_processor.cu` and `test_packet_formats.cpp`.
-- **`pipeline_harness.hpp`** — `SyntheticPipelineRun<Config>` (described above), plus
-  `make_unity_beam_weights<Config>()` / `make_unity_antenna_gains<Config>()` ("do nothing to the
-  signal" baselines), plus `pipeline_factories::make_*_pipeline<Config>(...)` — small per-variant
-  construction helpers. A single generic factory isn't realistic because the pipeline classes
-  take genuinely different constructor arguments (e.g. `LambdaGPUPipeline(int, BeamWeightsT<T>*)`
-  vs `LambdaAntennaSpectraPipeline(int)` vs `LambdaProjectionPipeline<T, NR_EIG, NR_RUNS>(int)`).
-  Factories cover the pipeline variants, including Starspin and the pulsar and spectra paths;
-  reuse the matching factory when adding tests.
-- **`assertions.hpp`** — the property/invariant checks themselves:
-  `assert_all_finite` (catches NaN/Inf from uninitialized memory, bad FFT plans, eigendecomposition
-  blowups, ...), `assert_autocorrelation_invariants` (same-polarization autocorrelations are real
-  and non-negative; each receiver's polarization covariance matrix is Hermitian — see the note
-  below on why this isn't full baseline-level Hermitian symmetry), `assert_eigenvalues_ascending_nonnegative`
-  (cuSOLVER's `cusolverDnXsyevBatched` contract), `assert_tone_detected` (feed a known-frequency
-  tone, assert the FFT peak lands at the expected bin — robust to scaling/normalization changes).
-- **`test_harness_selftest.cu`** — `PipelineHarnessSelfTest`, proving the harness is wired
-  correctly by reproducing `test_pipeline.cu::Ex1`'s hand-derived exact values
-  (`beam_data == (8, -8)`, `visibilities == (64, 0)`) end to end through the harness, *and*
-  demonstrating the invariant-based style on the same run.
+## Packed triangular baseline storage
 
-## A gotcha this surfaced: packed triangular baseline storage
+TCC stores visibilities in packed lower-triangular form:
+`baseline_index(i, j) = j * (j + 1) / 2 + i` for `i <= j` (see
+`extern/tcc/libtcc/kernel/TCCorrelator.cu`). Because conjugate cross-baseline
+pairs `(j, i)` for `j > i` are not stored separately,
+`assert_autocorrelation_invariants` checks each receiver's diagonal polarization
+covariance block `V[baseline(r, r)][p][q]`, verifying real, non-negative
+diagonal powers and Hermitian off-diagonal entries.
 
-The plan originally called for a generic `assert_hermitian_symmetric(visibilities)` checking
-`V[baseline(i,j)] ≈ conj(V[baseline(j,i)])`. That's not directly testable: the Tensor Core
-Correlator stores visibilities in **packed lower-triangular** form —
-`baseline_index(i, j) = j*(j+1)/2 + i`, valid only for `i <= j` (see `storeVisibility` in
-`extern/tcc/libtcc/kernel/TCCorrelator.cu`) — so there is no stored slot for the conjugate pair
-`(j, i)` when `j > i` to compare against. `assert_autocorrelation_invariants` checks the subset of
-"Hermitian visibilities" that *does* survive this storage scheme: every receiver's own
-per-polarization covariance block `V[baseline(r,r)][p][q]` is square and must still be Hermitian
-PSD, regardless of how the correlator lays out cross-baseline pairs.
+## Capture, CUDA graphs, and GPU resource lifetime
+
+`RuntimeTests` verifies CUDA graph capture, graph replay, failed-capture
+cleanup, and eager fallback on the same stream, along with `ObservingRun`
+startup/shutdown ordering and error handling across `ProcessorState` threads.
+
+`PipelineHarnessSelfTest.RepeatedMultiBufferResourceLifetime` repeatedly
+constructs and destroys the six `std::deque`-backed pipelines
+(`LambdaGPUPipeline`, `LambdaStarspinPipeline`,
+`LambdaAdaptiveBeamformedSpectraPipeline`, `LambdaBeamformedSpectraPipeline`,
+`LambdaProjectionPipeline`, and `LambdaPulsarFoldPipeline`) using dimensions
+that exercise their output paths.
+
+Run GPU suites on a CUDA-capable host via `ctest --test-dir build --output-on-failure`.
+Set `ADAPTIVE_PARITY_OUTPUT` to a writable HDF5 path to run the standalone
+fixture-generation case in `AdaptivePipelineTests`; `AdaptiveDetectionParityPythonCheck`
+generates and checks its own fixture automatically.
+
+## Beam steering and output transfers
+
+`SteeringSetupTests` verifies coarse/fine frequency grids, hardware and
+canonical receiver ordering, tracked/untracked beams, calibration gain loading,
+and immutable calibration ownership across moves.
+
+`OutputTransferTests` holds a CUDA stream before queued copies to confirm that
+`BufferedOutput` writers wait for GPU copy completion across ring wraps, that
+adaptive eigenmode counts complete separately before beam publication, and that
+null writers skip copies cleanly.
 
 ## Arrival-mask ownership
 
 `LambdaGPUPipeline`, `LambdaCorrBeamOnlyGPUPipeline`, and
-`LambdaAdaptiveBeamformedSpectraPipeline` reserve their beam output and copy
-arrival flags through `Output::register_beam_data_block_with_arrivals` before
-ingest can schedule input-buffer release. Output writers still wait for the
-beam transfer and any required eigenmode counts before publishing the block.
-No beam writer means no arrival copy; constructor warmup also skips output.
+`LambdaAdaptiveBeamformedSpectraPipeline` reserve their beam output block and
+copy arrival flags via `Output::register_beam_data_block_with_arrivals` before
+ingest schedules input-buffer release. Tests in `PipelineHarnessSelfTest` and
+`AdaptivePipelineTests` synchronize the GPU before returning the arrival landing
+pointer so any prematurely queued buffer release would zero the flags before
+copying.
 
-The previous ordering copied flags after scheduling release, which clears the
-input array. Regression tests in `PipelineHarnessSelfTest` and
-`AdaptivePipelineTests` synchronize the GPU before obtaining the arrival
-landing pointer, forcing any previously queued release to complete. Both tests
-failed on the old code. Keep these checks when changing buffer ownership.
+`LambdaStarspinPipeline` reads sequence ranges and missing-packet counts before
+ingest and reclaims host buffers via event-polled completion.
 
-Starspin reads sequence ranges and missing counts before ingest and uses
-event-polled reclamation. Numerical tests and short replay exercise that path,
-but sustained live-capture and GPUDirect checks still require hardware.
+## Pinned memory initialization
 
-## A gotcha this surfaced: uninitialized pinned memory across test lifecycles
-
-`LambdaFinalPacketData`'s constructor allocates pinned host memory via `cudaHostAlloc`, which does
-**not** zero-initialize. The constructor explicitly clears samples, scales, and arrival
-flags so missing or padding slots cannot inherit stale data. This also matters in tests,
-where the CUDA pinned-memory pool can reuse addresses across `ProcessorState` instances.
-
-The symptom: `MultipleFPGAPlacementWithDifferentIDTest` failed non-deterministically when two
-other processor tests ran before it, leaving non-zero values in `samples` slots that should have
-been zero (delay-alignment padding). The fix — `memset(samples/scales/arrivals, 0, sizeof(...))` in
-the constructor (`include/spatial/packet_formats.hpp`) — makes the constructor's post-condition
-match production assumptions and eliminates the cross-test dependency.
+`LambdaFinalPacketData` allocates pinned host memory via `cudaHostAlloc` (which
+does not zero-initialize) and clears `samples`, `scales`, and `arrivals` in its
+constructor so delay-alignment padding and missing slots start at zero even when
+CUDA reuses pinned-memory allocations across test instances.
 
 ## Adding a test for a new pipeline variant
 
-1. If needed, add a `pipeline_factories::make_<variant>_pipeline<Config>(...)` to
-   `pipeline_harness.hpp` (the variant's constructor signature dictates the shape).
-2. Pick (or add) a `Config` from `test_configs.hpp` sized for the variant under test.
-3. `SyntheticPipelineRun<Config> driver(*pipeline, output, ...);` then
-   `driver.run(sample_fn, scale_fn)` (or `run_uniform` if the data pattern doesn't depend on
-   channel/FPGA/packet index).
-4. Assert on `*output-><field>` using the helpers in `assertions.hpp` — reach for invariant checks
-   first; only write exact-value goldens if the variant's math is genuinely hand-derivable (as
-   `LambdaGPUPipeline`'s is).
+1. Add a factory helper in `tests/support/pipeline_harness.hpp` if needed.
+2. Select or add a small `LambdaConfig` in `tests/support/test_configs.hpp`.
+3. Drive the pipeline with `SyntheticPipelineRun<Config>` using `run(...)` or
+   `run_uniform(...)`.
+4. Assert invariants with `tests/support/assertions.hpp`, adding analytical
+   exact-value checks where simple closed-form expectations exist.
+
+## Monitoring and ephemeris prerequisites
+
+The CPU monitor tests in `tests/test_monitor.py` require `g++`,
+`libhiredis-dev`, and `nlohmann-json3-dev` (installed by `Dockerfile` and CI).
+Run them in strict mode with:
+
+```bash
+SPATIAL_REQUIRE_MONITOR_TESTS=1 python3 -m pytest -q -ra tests/test_monitor.py
+```
+
+Without `SPATIAL_REQUIRE_MONITOR_TESTS=1`, missing compiler or header
+prerequisites report explicit pytest skips.
+
+For CasaCore ephemeris lookups (`PointingTests` and solar steering), ensure
+`DE200` and `DE405` are reachable under `/var/lib/casacore/data/ephemerides`
+(the repository `Dockerfile` symlinks them from
+`/usr/share/casacore/data/ephemerides`).
+
+## Voltage recorder checks
+
+In a CUDA build with `BUILD_TESTING=ON`, run
+`cmake --build build --target check_voltage_recorder`. This builds
+`record_voltages_4_8` and `VoltageQuantizationTests`, checks exact GPU quantizer
+bytes, replays four synthetic FPGA streams to HDF5 against a NumPy PFB/FFT
+reference, and verifies committed data after a write stall, queue overflow, and
+a failed scale write. It requires pytest, NumPy, h5py, a C compiler, and HDF5
+development headers discoverable via `pkg-config`.

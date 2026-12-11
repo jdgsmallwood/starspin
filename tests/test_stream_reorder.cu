@@ -1,22 +1,17 @@
 // Tests for stream-reorder + gains + fine-delay integration.
 //
-// These tests verify that the reorder_streams_kernel (inserted after apply_delays
-// in enqueue_alignment) correctly places every antenna's data at its canonical
-// receiver slot regardless of which FPGA hardware stream it actually arrived on,
-// and that downstream steps (fine delay correction, beamforming) then operate in
-// that canonical order.
+// These tests verify that the reorder_streams_kernel (inserted after
+// apply_delays in enqueue_alignment) correctly places every antenna's data at
+// its canonical receiver slot regardless of which FPGA hardware stream it
+// actually arrived on, and that downstream steps (fine delay correction,
+// beamforming) then operate in that canonical order.
 //
-// Strategy: run a "reference" pipeline where hardware streams already match
-// canonical antenna order (identity permutation), and a "permuted" pipeline
-// where antennas are wired to shuffled streams including a cross-FPGA swap and
-// one X/Y polarisation swap.  With a correctly configured stream permutation,
-// both pipelines must produce byte-identical beam output.
-//
-// Three test dimensions are covered independently and together:
-//   1. ReorderOnly           -- non-trivial stream perm, identity delays/gains
-//   2. ReorderWithFineDelay  -- non-trivial stream perm + per-antenna fine delays
-//   3. ReorderWithGains      -- non-trivial stream perm + per-antenna d_gains
-//   4. ExactBeamValue        -- identity perm, analytical expected beam value
+// Strategy: run a reference pipeline where hardware streams already match
+// canonical antenna order (identity permutation) and a permuted pipeline where
+// antennas arrive on shuffled streams (including a cross-FPGA swap and one X/Y
+// polarization swap). With a matching stream permutation, both pipelines must
+// produce matching beam output across reorder-only, fine-delay, and
+// antenna-gain combinations.
 
 #include "spatial/output.hpp"
 #include "spatial/packet_formats.hpp"
@@ -36,17 +31,17 @@ namespace {
 
 // 2 FPGA sources, 2 receivers per packet = 4 total receivers.  This is the
 // smallest config that exercises a cross-FPGA stream swap.
-using RC = LambdaConfig<1,     // NR_CHANNELS
-                        2,     // NR_FPGA_SOURCES
-                        8,     // NR_TIME_STEPS_PER_PACKET
-                        4,     // NR_RECEIVERS (= 2 FPGAs * 2 recv/pkt)
-                        2,     // NR_POLARIZATIONS
-                        2,     // NR_RECEIVERS_PER_PACKET
-                        1,     // NR_PACKETS_FOR_CORRELATION
-                        1,     // NR_BEAMS
-                        32,    // NR_PADDED_RECEIVERS
-                        32,    // NR_PADDED_RECEIVERS_PER_BLOCK
-                        10000  // NR_CORRELATED_BLOCKS_TO_ACCUMULATE
+using RC = LambdaConfig<1,    // NR_CHANNELS
+                        2,    // NR_FPGA_SOURCES
+                        8,    // NR_TIME_STEPS_PER_PACKET
+                        4,    // NR_RECEIVERS (= 2 FPGAs * 2 recv/pkt)
+                        2,    // NR_POLARIZATIONS
+                        2,    // NR_RECEIVERS_PER_PACKET
+                        1,    // NR_PACKETS_FOR_CORRELATION
+                        1,    // NR_BEAMS
+                        32,   // NR_PADDED_RECEIVERS
+                        32,   // NR_PADDED_RECEIVERS_PER_BLOCK
+                        10000 // NR_CORRELATED_BLOCKS_TO_ACCUMULATE
                         >;
 
 // ---------------------------------------------------------------------------
@@ -63,21 +58,23 @@ using RC = LambdaConfig<1,     // NR_CHANNELS
 //   hw_flat 0  FPGA 0 recv 0:  pol 0 = ant 2 X,  pol 1 = ant 2 Y
 //   hw_flat 1  FPGA 0 recv 1:  pol 0 = ant 0 X,  pol 1 = ant 0 Y
 //   hw_flat 2  FPGA 1 recv 0:  pol 0 = ant 3 X,  pol 1 = ant 3 Y
-//   hw_flat 3  FPGA 1 recv 1:  pol 0 = ant 1 Y,  pol 1 = ant 1 X  <-- Y/X SWAPPED
+//   hw_flat 3  FPGA 1 recv 1:  pol 0 = ant 1 Y,  pol 1 = ant 1 X  <-- Y/X
+//   SWAPPED
 //
 // Perm arrays indexed by (canonical_recv_flat * NR_POL + canonical_pol):
 //   canonical recv 0 (ant 0), pol 0 (X) <- hw_flat=1, hw_pol=0
 //   canonical recv 0 (ant 0), pol 1 (Y) <- hw_flat=1, hw_pol=1
-//   canonical recv 1 (ant 1), pol 0 (X) <- hw_flat=3, hw_pol=1  (X is at hw pol 1)
-//   canonical recv 1 (ant 1), pol 1 (Y) <- hw_flat=3, hw_pol=0  (Y is at hw pol 0)
+//   canonical recv 1 (ant 1), pol 0 (X) <- hw_flat=3, hw_pol=1 (X at hw pol 1)
+//   canonical recv 1 (ant 1), pol 1 (Y) <- hw_flat=3, hw_pol=0 (Y at hw pol 0)
 //   canonical recv 2 (ant 2), pol 0 (X) <- hw_flat=0, hw_pol=0
 //   canonical recv 2 (ant 2), pol 1 (Y) <- hw_flat=0, hw_pol=1
 //   canonical recv 3 (ant 3), pol 0 (X) <- hw_flat=2, hw_pol=0
 //   canonical recv 3 (ant 3), pol 1 (Y) <- hw_flat=2, hw_pol=1
 
-static constexpr int NR_RECV = RC::NR_FPGA_SOURCES * RC::NR_RECEIVERS_PER_PACKET;
+static constexpr int NR_RECV =
+    RC::NR_FPGA_SOURCES * RC::NR_RECEIVERS_PER_PACKET;
 static const std::vector<int> kPermRecv = {1, 1, 3, 3, 0, 0, 2, 2};
-static const std::vector<int> kPermPol  = {0, 1, 1, 0, 0, 1, 0, 1};
+static const std::vector<int> kPermPol = {0, 1, 1, 0, 0, 1, 0, 1};
 
 // Antenna 'a' always carries int8 signal (a+1, -(a+1)) on both polarisations
 // and all time steps.
@@ -89,8 +86,8 @@ static std::complex<int8_t> ant_sig(int ant) {
 static constexpr int kPermHwToAnt[4] = {2, 0, 3, 1};
 
 // sample_fn for the reference pipeline (antenna id = hw_flat).
-static std::complex<int8_t>
-ref_sample(size_t /*ch*/, size_t fpga, int /*pkt*/, int /*t*/, int r, int /*p*/) {
+static std::complex<int8_t> ref_sample(size_t /*ch*/, size_t fpga, int /*pkt*/,
+                                       int /*t*/, int r, int /*p*/) {
   int hw = (int)fpga * RC::NR_RECEIVERS_PER_PACKET + r;
   return ant_sig(hw);
 }
@@ -100,8 +97,8 @@ ref_sample(size_t /*ch*/, size_t fpga, int /*pkt*/, int /*t*/, int r, int /*p*/)
 // Both pol slots carry the same signal magnitude for simplicity; the reorder
 // kernel reads each pol slot independently via kPermPol to place them at the
 // correct canonical position.
-static std::complex<int8_t>
-perm_sample(size_t /*ch*/, size_t fpga, int /*pkt*/, int /*t*/, int r, int /*p*/) {
+static std::complex<int8_t> perm_sample(size_t /*ch*/, size_t fpga, int /*pkt*/,
+                                        int /*t*/, int r, int /*p*/) {
   int hw = (int)fpga * RC::NR_RECEIVERS_PER_PACKET + r;
   return ant_sig(kPermHwToAnt[hw]);
 }
@@ -127,9 +124,10 @@ TEST(FourFpgaSubpacketDelayTest, SignedOffsetsPreserveEverySampleAxis) {
   CUDA_CHECK(cudaMalloc(&ddelay, sizeof(delays)));
   CUDA_CHECK(cudaMemcpy(din, input.data(), input.size() * sizeof(uint16_t),
                         cudaMemcpyHostToDevice));
-  CUDA_CHECK(cudaMemcpy(ddelay, delays, sizeof(delays), cudaMemcpyHostToDevice));
+  CUDA_CHECK(
+      cudaMemcpy(ddelay, delays, sizeof(delays), cudaMemcpyHostToDevice));
   apply_delays_launch(din, dout, ddelay, receivers, fpgas, packets, pols,
-                       channels, ticks, nullptr);
+                      channels, ticks, nullptr);
   CUDA_CHECK(cudaGetLastError());
   CUDA_CHECK(cudaMemcpy(output.data(), dout, output.size() * sizeof(uint16_t),
                         cudaMemcpyDeviceToHost));
@@ -139,8 +137,8 @@ TEST(FourFpgaSubpacketDelayTest, SignedOffsetsPreserveEverySampleAxis) {
 
   for (size_t f = 0; f < fpgas; ++f)
     for (size_t t = 0; t < packets * ticks; ++t) {
-      const size_t source_time = static_cast<size_t>(
-          static_cast<int>(t + ticks) + delays[f]);
+      const size_t source_time =
+          static_cast<size_t>(static_cast<int>(t + ticks) + delays[f]);
       for (size_t k = 0; k < cell; ++k)
         ASSERT_EQ(output[(f * packets * ticks + t) * cell + k],
                   input[(f * (packets + 2) * ticks + source_time) * cell + k])
@@ -152,14 +150,16 @@ TEST(FourFpgaUnpackTest, PacketScalesAndComplexGainsFollowHardwareStream) {
   constexpr size_t channels = 3, packets = 4, fpgas = 4, ticks = 64;
   constexpr size_t local_receivers = 10, receivers = fpgas * local_receivers;
   constexpr size_t pols = 2;
-  const size_t count = channels * packets * fpgas * ticks * local_receivers * pols;
+  const size_t count =
+      channels * packets * fpgas * ticks * local_receivers * pols;
   std::vector<char2> input(count);
   std::vector<int16_t> scales(channels * packets * receivers * pols);
   std::vector<float2> gains(channels * pols * receivers);
   std::vector<__half2> output(count);
   for (size_t i = 0; i < input.size(); ++i)
-    input[i] = make_char2(static_cast<signed char>(static_cast<int>(i % 101) - 50),
-                         static_cast<signed char>(static_cast<int>((i / 7) % 97) - 48));
+    input[i] = make_char2(
+        static_cast<signed char>(static_cast<int>(i % 101) - 50),
+        static_cast<signed char>(static_cast<int>((i / 7) % 97) - 48));
   for (size_t i = 0; i < scales.size(); ++i)
     scales[i] = static_cast<int16_t>(1 + i % 13);
   for (size_t i = 0; i < gains.size(); ++i)
@@ -172,13 +172,17 @@ TEST(FourFpgaUnpackTest, PacketScalesAndComplexGainsFollowHardwareStream) {
   CUDA_CHECK(cudaMalloc(&ds, scales.size() * sizeof(int16_t)));
   CUDA_CHECK(cudaMalloc(&dg, gains.size() * sizeof(float2)));
   CUDA_CHECK(cudaMalloc(&dout, output.size() * sizeof(__half2)));
-  CUDA_CHECK(cudaMemcpy(din, input.data(), input.size() * sizeof(char2), cudaMemcpyHostToDevice));
-  CUDA_CHECK(cudaMemcpy(ds, scales.data(), scales.size() * sizeof(int16_t), cudaMemcpyHostToDevice));
-  CUDA_CHECK(cudaMemcpy(dg, gains.data(), gains.size() * sizeof(float2), cudaMemcpyHostToDevice));
-  scale_and_convert_to_half<channels, pols, receivers, local_receivers, ticks, packets>(
-      din, ds, dg, dout, nullptr);
+  CUDA_CHECK(cudaMemcpy(din, input.data(), input.size() * sizeof(char2),
+                        cudaMemcpyHostToDevice));
+  CUDA_CHECK(cudaMemcpy(ds, scales.data(), scales.size() * sizeof(int16_t),
+                        cudaMemcpyHostToDevice));
+  CUDA_CHECK(cudaMemcpy(dg, gains.data(), gains.size() * sizeof(float2),
+                        cudaMemcpyHostToDevice));
+  scale_and_convert_to_half<channels, pols, receivers, local_receivers, ticks,
+                            packets>(din, ds, dg, dout, nullptr);
   CUDA_CHECK(cudaGetLastError());
-  CUDA_CHECK(cudaMemcpy(output.data(), dout, output.size() * sizeof(__half2), cudaMemcpyDeviceToHost));
+  CUDA_CHECK(cudaMemcpy(output.data(), dout, output.size() * sizeof(__half2),
+                        cudaMemcpyDeviceToHost));
   CUDA_CHECK(cudaFree(din));
   CUDA_CHECK(cudaFree(ds));
   CUDA_CHECK(cudaFree(dg));
@@ -192,14 +196,19 @@ TEST(FourFpgaUnpackTest, PacketScalesAndComplexGainsFollowHardwareStream) {
           for (size_t r = 0; r < local_receivers; ++r)
             for (size_t p = 0; p < pols; ++p, ++i) {
               const size_t receiver = f * local_receivers + r;
-              const float scale = scales[((c * packets + packet) * receivers + receiver) * pols + p];
+              const float scale =
+                  scales[((c * packets + packet) * receivers + receiver) *
+                             pols +
+                         p];
               const float2 gain = gains[(c * pols + p) * receivers + receiver];
               const std::complex<float> expected =
                   std::complex<float>(input[i].x, input[i].y) * scale *
                   std::complex<float>(gain.x, gain.y);
               const float2 actual = __half22float2(output[i]);
-              ASSERT_EQ(actual.x, __half2float(__float2half(expected.real()))) << "sample=" << i;
-              ASSERT_EQ(actual.y, __half2float(__float2half(expected.imag()))) << "sample=" << i;
+              ASSERT_EQ(actual.x, __half2float(__float2half(expected.real())))
+                  << "sample=" << i;
+              ASSERT_EQ(actual.y, __half2float(__float2half(expected.imag())))
+                  << "sample=" << i;
             }
 }
 
@@ -215,14 +224,15 @@ struct Run {
 // Builds the pipeline, optionally applies stream permutation / fine delays /
 // d_gains, feeds one correlation buffer, synchronises.
 template <typename SampleFn, typename ScaleFn>
-Run do_run(BeamWeightsT<RC> weights,
-           SampleFn sample_fn, ScaleFn scale_fn,
-           const std::vector<int> &recv_perm = {},
-           const std::vector<int> &pol_perm  = {},
-           const float *delays_ns = nullptr,       // length NR_RECEIVERS; nullptr = identity
-           const std::complex<float> *d_gains_flat = nullptr) { // [chan][pol][hw_recv]; nullptr = identity
+Run do_run(
+    BeamWeightsT<RC> weights, SampleFn sample_fn, ScaleFn scale_fn,
+    const std::vector<int> &recv_perm = {},
+    const std::vector<int> &pol_perm = {},
+    const float *delays_ns = nullptr, // length NR_RECEIVERS; nullptr = identity
+    const std::complex<float> *d_gains_flat =
+        nullptr) { // [chan][pol][hw_recv]; nullptr = identity
   Run r;
-  r.output  = std::make_shared<SingleHostMemoryOutput<RC>>();
+  r.output = std::make_shared<SingleHostMemoryOutput<RC>>();
   r.weights = std::move(weights);
 
   r.pipeline = test_support::pipeline_factories::make_gpu_pipeline<RC>(
@@ -234,13 +244,13 @@ Run do_run(BeamWeightsT<RC> weights,
   // d_gains_flat is in the kernel's expected layout: [chan][pol][hw_recv].
   // set_antenna_gains() accepts a raw pointer and memcpys it verbatim.
   if (d_gains_flat)
-    r.pipeline->set_antenna_gains(
-        reinterpret_cast<std::complex<float> *>(
-            const_cast<std::complex<float> *>(d_gains_flat)));
+    r.pipeline->set_antenna_gains(reinterpret_cast<std::complex<float> *>(
+        const_cast<std::complex<float> *>(d_gains_flat)));
 
   // FPGA IDs 0..1 map to buffer slots 0..1.
   std::unordered_map<uint32_t, int> fpga_map = {{0, 0}, {1, 1}};
-  test_support::SyntheticPipelineRun<RC> driver(*r.pipeline, r.output, {}, fpga_map);
+  test_support::SyntheticPipelineRun<RC> driver(*r.pipeline, r.output, {},
+                                                fpga_map);
 
   // Fine delays must be set after graph capture (which happens in the
   // pipeline constructor) but before the data run.
@@ -296,12 +306,14 @@ protected:
 //   beam[t] = Σ_{a=0}^3 (a+1, -(a+1)) = (10, -10) for every time step.
 // ---------------------------------------------------------------------------
 TEST_F(StreamReorderTest, IdentityPermExactBeamValue) {
-  auto r = do_run(test_support::make_unity_beam_weights<RC>(), ref_sample, unity_scale);
+  auto r = do_run(test_support::make_unity_beam_weights<RC>(), ref_sample,
+                  unity_scale);
   const auto &beam = *r.output->beam_data;
 
   for (size_t t = 0; t < NR_SAMPLES; ++t) {
-    EXPECT_NEAR(__half2float(beam[0][0][0][t][0]),  10.0f, 0.6f) << "re t=" << t;
-    EXPECT_NEAR(__half2float(beam[0][0][0][t][1]), -10.0f, 0.6f) << "im t=" << t;
+    EXPECT_NEAR(__half2float(beam[0][0][0][t][0]), 10.0f, 0.6f) << "re t=" << t;
+    EXPECT_NEAR(__half2float(beam[0][0][0][t][1]), -10.0f, 0.6f)
+        << "im t=" << t;
   }
 }
 
@@ -317,8 +329,8 @@ TEST_F(StreamReorderTest, PacketScalesUseFpgaReceiverOffset) {
     return static_cast<int16_t>(1 + 10 * fpga + 2 * receiver + pol);
   };
 
-  auto r = do_run(test_support::make_unity_beam_weights<RC>(),
-                  constant_sample, distinct_scale);
+  auto r = do_run(test_support::make_unity_beam_weights<RC>(), constant_sample,
+                  distinct_scale);
   const auto &beam = *r.output->beam_data;
 
   // pol 0: 1 + 3 + 11 + 13 = 28
@@ -326,8 +338,7 @@ TEST_F(StreamReorderTest, PacketScalesUseFpgaReceiverOffset) {
   constexpr float expected_real[RC::NR_POLARIZATIONS] = {28.0f, 32.0f};
   for (size_t pol = 0; pol < RC::NR_POLARIZATIONS; ++pol) {
     for (size_t t = 0; t < NR_SAMPLES; ++t) {
-      EXPECT_NEAR(__half2float(beam[0][pol][0][t][0]), expected_real[pol],
-                  0.6f)
+      EXPECT_NEAR(__half2float(beam[0][pol][0][t][0]), expected_real[pol], 0.6f)
           << "pol=" << pol << " t=" << t;
       EXPECT_NEAR(__half2float(beam[0][pol][0][t][1]), 0.0f, 0.6f)
           << "pol=" << pol << " t=" << t;
@@ -343,7 +354,7 @@ TEST_F(StreamReorderTest, PacketScalesUseFpgaReceiverOffset) {
 // ---------------------------------------------------------------------------
 TEST_F(StreamReorderTest, ReorderOnlyMatchesCanonical) {
   auto weights = test_support::make_unity_beam_weights<RC>();
-  auto ref  = do_run(weights, ref_sample,  unity_scale);
+  auto ref = do_run(weights, ref_sample, unity_scale);
   auto perm = do_run(weights, perm_sample, unity_scale, kPermRecv, kPermPol);
 
   expect_beams_near(*ref.output->beam_data, *perm.output->beam_data);
@@ -353,9 +364,10 @@ TEST_F(StreamReorderTest, ReorderOnlyMatchesCanonical) {
 // Test 3: cross-FPGA permutation + fine delays applied in canonical order
 //
 // Each antenna gets a distinct non-zero delay (10*k ns for antenna k).
-// The reference pipeline receives data in canonical order; the permuted pipeline
-// receives the same signals via shuffled streams.  After reorder, both pipelines
-// apply fine_delay[canonical_k] to canonical slot k, so both outputs match.
+// The reference pipeline receives data in canonical order; the permuted
+// pipeline receives the same signals via shuffled streams.  After reorder, both
+// pipelines apply fine_delay[canonical_k] to canonical slot k, so both outputs
+// match.
 // ---------------------------------------------------------------------------
 TEST_F(StreamReorderTest, ReorderWithFineDelayMatchesCanonical) {
   // Delay for canonical slot k = (k+1)*10 ns.  This array is indexed by
@@ -363,8 +375,9 @@ TEST_F(StreamReorderTest, ReorderWithFineDelayMatchesCanonical) {
   float delays_ns[RC::NR_RECEIVERS] = {10.f, 20.f, 30.f, 40.f};
 
   auto weights = test_support::make_unity_beam_weights<RC>();
-  auto ref  = do_run(weights, ref_sample,  unity_scale, {}, {}, delays_ns);
-  auto perm = do_run(weights, perm_sample, unity_scale, kPermRecv, kPermPol, delays_ns);
+  auto ref = do_run(weights, ref_sample, unity_scale, {}, {}, delays_ns);
+  auto perm =
+      do_run(weights, perm_sample, unity_scale, kPermRecv, kPermPol, delays_ns);
 
   expect_beams_near(*ref.output->beam_data, *perm.output->beam_data);
 }
@@ -374,16 +387,16 @@ TEST_F(StreamReorderTest, ReorderWithFineDelayMatchesCanonical) {
 //
 // Each antenna gets a distinct real gain factor:  antenna k → gain (k+1)*0.5.
 //
-// The reference pipeline has d_gains in canonical order (antenna k at hw slot k).
-// The permuted pipeline has d_gains in HARDWARE order (the gain for the antenna
-// that physically occupies each hw slot).
+// The reference pipeline has d_gains in canonical order (antenna k at hw slot
+// k). The permuted pipeline has d_gains in HARDWARE order (the gain for the
+// antenna that physically occupies each hw slot).
 //
 // d_gains are uploaded in the kernel's expected layout: [chan][pol][hw_recv].
 // set_antenna_gains() takes a raw std::complex<float>* and memcpys it verbatim
 // so this bypasses the AntennaGains struct layout.
 //
-// After scale_and_convert_to_half applies hw-order gains, and the reorder kernel
-// puts the scaled data in canonical order, both pipelines should produce
+// After scale_and_convert_to_half applies hw-order gains, and the reorder
+// kernel puts the scaled data in canonical order, both pipelines should produce
 // identical beam output.
 // ---------------------------------------------------------------------------
 TEST_F(StreamReorderTest, ReorderWithGainsMatchesCanonical) {
@@ -394,26 +407,28 @@ TEST_F(StreamReorderTest, ReorderWithGainsMatchesCanonical) {
 
   // Reference gains: hw_flat k = antenna k → gain for antenna k.
   // Layout: [chan][pol][hw_recv].  NR_CHANNELS=1, NR_RECV=4, NR_POL=2.
-  std::vector<std::complex<float>> ref_gains(RC::NR_CHANNELS * NR_RECV * RC::NR_POLARIZATIONS);
+  std::vector<std::complex<float>> ref_gains(RC::NR_CHANNELS * NR_RECV *
+                                             RC::NR_POLARIZATIONS);
   for (int c = 0; c < (int)RC::NR_CHANNELS; ++c)
     for (int hw = 0; hw < NR_RECV; ++hw)
       for (int p = 0; p < (int)RC::NR_POLARIZATIONS; ++p)
-        ref_gains[c * RC::NR_POLARIZATIONS * NR_RECV + p * NR_RECV + hw]
-            = gain_for_ant(hw); // hw == antenna in reference case
+        ref_gains[c * RC::NR_POLARIZATIONS * NR_RECV + p * NR_RECV + hw] =
+            gain_for_ant(hw); // hw == antenna in reference case
 
   // Permuted gains: hw_flat k carries antenna kPermHwToAnt[k].
-  std::vector<std::complex<float>> perm_gains(RC::NR_CHANNELS * NR_RECV * RC::NR_POLARIZATIONS);
+  std::vector<std::complex<float>> perm_gains(RC::NR_CHANNELS * NR_RECV *
+                                              RC::NR_POLARIZATIONS);
   for (int c = 0; c < (int)RC::NR_CHANNELS; ++c)
     for (int hw = 0; hw < NR_RECV; ++hw)
       for (int p = 0; p < (int)RC::NR_POLARIZATIONS; ++p)
-        perm_gains[c * RC::NR_POLARIZATIONS * NR_RECV + p * NR_RECV + hw]
-            = gain_for_ant(kPermHwToAnt[hw]);
+        perm_gains[c * RC::NR_POLARIZATIONS * NR_RECV + p * NR_RECV + hw] =
+            gain_for_ant(kPermHwToAnt[hw]);
 
   auto weights = test_support::make_unity_beam_weights<RC>();
-  auto ref  = do_run(weights, ref_sample,  unity_scale, {}, {}, nullptr,
-                     ref_gains.data());
-  auto perm = do_run(weights, perm_sample, unity_scale, kPermRecv, kPermPol, nullptr,
-                     perm_gains.data());
+  auto ref = do_run(weights, ref_sample, unity_scale, {}, {}, nullptr,
+                    ref_gains.data());
+  auto perm = do_run(weights, perm_sample, unity_scale, kPermRecv, kPermPol,
+                     nullptr, perm_gains.data());
 
   expect_beams_near(*ref.output->beam_data, *perm.output->beam_data);
 }
@@ -428,19 +443,21 @@ TEST_F(StreamReorderTest, ReorderGainsAndFineDelayTogetherMatchCanonical) {
     return {(ant + 1) * 0.5f, 0.0f};
   };
 
-  std::vector<std::complex<float>> ref_gains(RC::NR_CHANNELS * NR_RECV * RC::NR_POLARIZATIONS);
-  std::vector<std::complex<float>> perm_gains(RC::NR_CHANNELS * NR_RECV * RC::NR_POLARIZATIONS);
+  std::vector<std::complex<float>> ref_gains(RC::NR_CHANNELS * NR_RECV *
+                                             RC::NR_POLARIZATIONS);
+  std::vector<std::complex<float>> perm_gains(RC::NR_CHANNELS * NR_RECV *
+                                              RC::NR_POLARIZATIONS);
   for (int c = 0; c < (int)RC::NR_CHANNELS; ++c)
     for (int hw = 0; hw < NR_RECV; ++hw)
       for (int p = 0; p < (int)RC::NR_POLARIZATIONS; ++p) {
         int idx = c * RC::NR_POLARIZATIONS * NR_RECV + p * NR_RECV + hw;
-        ref_gains[idx]  = gain_for_ant(hw);
+        ref_gains[idx] = gain_for_ant(hw);
         perm_gains[idx] = gain_for_ant(kPermHwToAnt[hw]);
       }
 
   auto weights = test_support::make_unity_beam_weights<RC>();
-  auto ref  = do_run(weights, ref_sample,  unity_scale, {}, {},
-                     delays_ns, ref_gains.data());
+  auto ref = do_run(weights, ref_sample, unity_scale, {}, {}, delays_ns,
+                    ref_gains.data());
   auto perm = do_run(weights, perm_sample, unity_scale, kPermRecv, kPermPol,
                      delays_ns, perm_gains.data());
 

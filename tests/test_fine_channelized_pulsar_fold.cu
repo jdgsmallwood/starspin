@@ -1,9 +1,6 @@
-// Exercises pre-correlation fine channelization wired into LambdaPulsarFoldPipeline. The
-// non-RFI-mitigate path reuses channelizer_output_to_col_maj_cons (same as
-// LambdaBeamformedSpectraPipeline); the RFI-mitigate path additionally reuses
-// channelizer_output_to_corr_input (same as LambdaGPUPipeline) for correlation/eigendecomposition,
-// then beamforms from the same channelizer-sourced samples_consolidated_col_maj. No FFT existed
-// here to delete -- folding is external (DSPSR reads the PSRDADA ring buffer).
+// Tests fine-channelized and non-channelized LambdaPulsarFoldPipeline paths
+// (with and without RFI mitigation), runtime coarse-PFB de-ripple, DADA
+// boundary compaction, multi-FPGA delay alignment, and dynamic-range scaling.
 #include "spatial/output.hpp"
 #include "spatial/deripple.hpp"
 #include "spatial/packet_formats.hpp"
@@ -34,9 +31,10 @@ using Config = test_support::SmallFineChannelizedPulsarFoldConfig;
 
 static_assert(Config::NR_FPGA_CHANNELS == 1, "test assumes 1 coarse channel");
 static_assert(Config::NR_FINE_CHANNELS == 8, "test assumes 8 fine channels");
-static_assert(Config::NR_FINE_CHANNEL_EDGE_TRIM == 1, "test assumes a 1-per-side edge trim");
+static_assert(Config::NR_FINE_CHANNEL_EDGE_TRIM == 1,
+              "test assumes a 1-per-side edge trim");
 static_assert(Config::NR_CHANNELS == 6,
-             "widened channel count should be coarse * (fine - 2*edge_trim)");
+              "widened channel count should be coarse * (fine - 2*edge_trim)");
 
 class FineChannelizedPulsarFoldTest : public ::testing::Test {
 protected:
@@ -48,7 +46,8 @@ protected:
   }
 };
 
-std::complex<int8_t> constant_sample(int /*time*/, int /*receiver*/, int /*polarization*/) {
+std::complex<int8_t> constant_sample(int /*time*/, int /*receiver*/,
+                                     int /*polarization*/) {
   return std::complex<int8_t>(2, -2);
 }
 int16_t unit_scale(int /*receiver*/, int /*polarization*/) { return 1; }
@@ -62,9 +61,11 @@ std::vector<float> run_and_capture_beams(BeamWeightsT<ConfigT> &weights) {
         make_pulsar_fold_pipeline_rfi_mitigate<ConfigT>(&weights);
   } else {
     pipeline =
-        test_support::pipeline_factories::make_pulsar_fold_pipeline<ConfigT>(&weights);
+        test_support::pipeline_factories::make_pulsar_fold_pipeline<ConfigT>(
+            &weights);
   }
-  test_support::SyntheticPipelineRun<ConfigT> driver(*pipeline, /*output=*/nullptr);
+  test_support::SyntheticPipelineRun<ConfigT> driver(*pipeline,
+                                                     /*output=*/nullptr);
   driver.run_uniform(constant_sample, unit_scale);
 
   std::vector<float> beams(Pipeline::beam_output_size_bytes() / sizeof(float));
@@ -89,9 +90,11 @@ bool all_finite(const std::vector<float> &v) {
   return true;
 }
 
-template <typename ConfigT, bool RFI_MITIGATE> void run_and_check_physical_invariants() {
+template <typename ConfigT, bool RFI_MITIGATE>
+void run_and_check_physical_invariants() {
   auto weights = test_support::make_unity_beam_weights<ConfigT>();
-  std::vector<float> beams = run_and_capture_beams<ConfigT, RFI_MITIGATE>(weights);
+  std::vector<float> beams =
+      run_and_capture_beams<ConfigT, RFI_MITIGATE>(weights);
 
   EXPECT_TRUE(all_finite(beams)) << "beam_output contains NaN/Inf";
   EXPECT_TRUE(any_nonzero(beams)) << "beam_output is entirely zero";
@@ -99,23 +102,26 @@ template <typename ConfigT, bool RFI_MITIGATE> void run_and_check_physical_invar
 
 } // namespace
 
-TEST_F(FineChannelizedPulsarFoldTest, SatisfiesPhysicalInvariantsWithoutRFIMitigate) {
+TEST_F(FineChannelizedPulsarFoldTest,
+       SatisfiesPhysicalInvariantsWithoutRFIMitigate) {
   run_and_check_physical_invariants<Config, false>();
 }
 
 TEST_F(FineChannelizedPulsarFoldTest, RuntimeDerippleProducesFiniteBeam) {
   const auto path = std::filesystem::temp_directory_path() /
-      ("pulsar-deripple-" + std::to_string(getpid()) + ".json");
+                    ("pulsar-deripple-" + std::to_string(getpid()) + ".json");
   const std::array<float, Config::NR_EFFECTIVE_FINE_CHANNELS> gains{
       1.0f, 1.02f, 1.04f, 1.1f, 1.06f, 0.98f};
-  { std::ofstream out(path);
+  {
+    std::ofstream out(path);
     out << nlohmann::json{{"schema_version", 1},
                           {"kind", "coarse_pfb_amplitude_deripple"},
                           {"fine_channels", Config::NR_FINE_CHANNELS},
                           {"edge_trim", Config::NR_FINE_CHANNEL_EDGE_TRIM},
                           {"normalization", "coarse_bin_centre"},
                           {"response_id", "synthetic-pulsar"},
-                          {"voltage_gains", gains}}; }
+                          {"voltage_gains", gains}};
+  }
   auto weights = test_support::make_unity_beam_weights<Config>();
   coarse_pfb_deripple_config_path() = path.string();
   const auto corrected = run_and_capture_beams<Config, false>(weights);
@@ -124,13 +130,14 @@ TEST_F(FineChannelizedPulsarFoldTest, RuntimeDerippleProducesFiniteBeam) {
   std::filesystem::remove(path);
 }
 
-TEST_F(FineChannelizedPulsarFoldTest, SatisfiesPhysicalInvariantsWithRFIMitigate) {
+TEST_F(FineChannelizedPulsarFoldTest,
+       SatisfiesPhysicalInvariantsWithRFIMitigate) {
   run_and_check_physical_invariants<Config, true>();
 }
 
-// Regression guard: the original (non-channelized) delay/reorder -> beamform path must keep
-// working unmodified alongside the new channelizer wiring added in the same pipeline.
-TEST_F(FineChannelizedPulsarFoldTest, DisabledConfigSatisfiesPhysicalInvariants) {
+// Verify the non-channelized delay/reorder -> beamform path.
+TEST_F(FineChannelizedPulsarFoldTest,
+       DisabledConfigSatisfiesPhysicalInvariants) {
   using UnchannelizedConfig = test_support::SmallSingleFPGAConfig;
   static_assert(UnchannelizedConfig::NR_FINE_CHANNELS == 1);
   run_and_check_physical_invariants<UnchannelizedConfig, false>();
@@ -153,13 +160,13 @@ TEST_F(FineChannelizedPulsarFoldTest,
   float *device_output = nullptr;
   CUDA_CHECK(cudaMalloc(&device_input, input.size() * sizeof(float)));
   CUDA_CHECK(cudaMalloc(&device_output, output.size() * sizeof(float)));
-  CUDA_CHECK(cudaMemcpy(device_input, input.data(), input.size() * sizeof(float),
-                        cudaMemcpyHostToDevice));
+  CUDA_CHECK(cudaMemcpy(device_input, input.data(),
+                        input.size() * sizeof(float), cudaMemcpyHostToDevice));
 
   compact_shared_fine_boundaries_kernel<
       input_channels, output_channels, effective_fine,
-      /*NR_TIMES=*/1, /*NR_POLS=*/1, /*NR_BEAMS=*/1><<<1, 32>>>(
-      device_input, device_output);
+      /*NR_TIMES=*/1, /*NR_POLS=*/1, /*NR_BEAMS=*/1>
+      <<<1, 32>>>(device_input, device_output);
   CUDA_CHECK(cudaGetLastError());
   CUDA_CHECK(cudaMemcpy(output.data(), device_output,
                         output.size() * sizeof(float), cudaMemcpyDeviceToHost));
@@ -197,13 +204,13 @@ TEST_F(FineChannelizedPulsarFoldTest,
   float *device_output = nullptr;
   CUDA_CHECK(cudaMalloc(&device_input, input.size() * sizeof(float)));
   CUDA_CHECK(cudaMalloc(&device_output, output.size() * sizeof(float)));
-  CUDA_CHECK(cudaMemcpy(device_input, input.data(), input.size() * sizeof(float),
-                        cudaMemcpyHostToDevice));
+  CUDA_CHECK(cudaMemcpy(device_input, input.data(),
+                        input.size() * sizeof(float), cudaMemcpyHostToDevice));
 
   detect_intensity_and_compact_shared_fine_boundaries_kernel<
       input_channels, output_channels, effective_fine,
-      /*NR_TIMES=*/1, polarizations, /*NR_BEAMS=*/1><<<1, 32>>>(
-      device_input, device_output);
+      /*NR_TIMES=*/1, polarizations, /*NR_BEAMS=*/1>
+      <<<1, 32>>>(device_input, device_output);
   CUDA_CHECK(cudaGetLastError());
   CUDA_CHECK(cudaMemcpy(output.data(), device_output,
                         output.size() * sizeof(float), cudaMemcpyDeviceToHost));
@@ -263,8 +270,11 @@ TEST_F(FineChannelizedPulsarFoldTest,
           float power = 0;
           for (size_t p = 0; p < pols; ++p)
             for (size_t iq = 0; iq < 2; ++iq) {
-              const float expected = input[
-                  ((((b * times + t) * channels + c * fine + f) * pols + p) * 2) + iq];
+              const float expected =
+                  input[((((b * times + t) * channels + c * fine + f) * pols +
+                          p) *
+                         2) +
+                        iq];
               EXPECT_EQ(voltage[(out * pols + p) * 2 + iq], expected)
                   << "beam=" << b << " time=" << t << " coarse=" << c
                   << " fine=" << f << " pol=" << p << " component=" << iq;
@@ -277,14 +287,15 @@ TEST_F(FineChannelizedPulsarFoldTest,
 
 TEST_F(FineChannelizedPulsarFoldTest,
        FourFpgaBroadbandDelayCorrectionMatchesUndelayedReference) {
-  using FC = LambdaConfig<2, 4, 64, 8, 2, 2, 4, 1, 32, 32, 1,
-                          false, 128, 8, 1>;
+  using FC = LambdaConfig<2, 4, 64, 8, 2, 2, 4, 1, 32, 32, 1, false, 128, 8, 1>;
   constexpr std::array<int64_t, 4> offsets{-23, 0, -16, 31};
   const std::array<int64_t, 4> zero{};
   auto run = [&](const std::array<int64_t, 4> &injected,
                  const std::array<int64_t, 4> &configured) {
     auto weights = test_support::make_unity_beam_weights<FC>();
-    auto pipeline = test_support::pipeline_factories::make_pulsar_fold_pipeline<FC>(&weights);
+    auto pipeline =
+        test_support::pipeline_factories::make_pulsar_fold_pipeline<FC>(
+            &weights);
     test_support::SyntheticPipelineRun<FC> driver(
         *pipeline, nullptr, configured, {{0, 0}, {1, 1}, {2, 2}, {3, 3}});
     auto noise = [](int time, int salt) {
@@ -295,7 +306,8 @@ TEST_F(FineChannelizedPulsarFoldTest,
       x ^= x >> 13;
       return static_cast<int8_t>(static_cast<int>(x & 15u) - 8);
     };
-    auto sample = [&](size_t ch, size_t fpga, int packet, int tick, int r, int p) {
+    auto sample = [&](size_t ch, size_t fpga, int packet, int tick, int r,
+                      int p) {
       const int time = packet * 64 + tick - static_cast<int>(injected[fpga]);
       const int salt = static_cast<int>(ch) * 8 + r * 4 + p * 2;
       return std::complex<int8_t>{noise(time, salt), noise(time, salt + 1)};
@@ -304,7 +316,8 @@ TEST_F(FineChannelizedPulsarFoldTest,
       return static_cast<int16_t>(1 + ch + 2 * fpga + r + p);
     };
     driver.run(sample, scale);
-    std::vector<float> result(pipeline->beam_output_size_bytes() / sizeof(float));
+    std::vector<float> result(pipeline->beam_output_size_bytes() /
+                              sizeof(float));
     pipeline->copy_latest_beam_output_to_host(result.data());
     pipeline.reset(); // stop the reclaimer before destroying its ProcessorState
     return result;
@@ -317,7 +330,8 @@ TEST_F(FineChannelizedPulsarFoldTest,
   double signal_power = 0, wrong_delay_error = 0;
   for (size_t i = 0; i < reference.size(); ++i) {
     ASSERT_TRUE(std::isfinite(corrected[i])) << "sample=" << i;
-    EXPECT_NEAR(corrected[i], reference[i], 0.001f + 0.001f * std::abs(reference[i]))
+    EXPECT_NEAR(corrected[i], reference[i],
+                0.001f + 0.001f * std::abs(reference[i]))
         << "sample=" << i;
     signal_power += static_cast<double>(reference[i]) * reference[i];
     const double error = uncorrected[i] - reference[i];
@@ -332,19 +346,21 @@ TEST_F(FineChannelizedPulsarFoldTest,
   // Four FPGA input layouts and the production 32-bin PFB. One receptor
   // becomes 128 times stronger while the other polarization stays fixed.
   // Raw 100*128 samples fit in FP16; the unnormalised PFB tone does not.
-  using FC = LambdaConfig<2, 4, 64, 8, 2, 2, 32, 1, 32, 32, 1,
-                          false, 128, 32, 2>;
+  using FC =
+      LambdaConfig<2, 4, 64, 8, 2, 2, 32, 1, 32, 32, 1, false, 128, 32, 2>;
   auto run = [&](int strong_scale) {
     auto weights = test_support::make_unity_beam_weights<FC>();
     auto pipeline =
-        test_support::pipeline_factories::make_pulsar_fold_pipeline<FC>(&weights);
+        test_support::pipeline_factories::make_pulsar_fold_pipeline<FC>(
+            &weights);
     test_support::SyntheticPipelineRun<FC> driver(
         *pipeline, nullptr, {}, {{0, 0}, {1, 1}, {2, 2}, {3, 3}});
-    auto sample = [](size_t ch, size_t fpga, int packet, int tick, int r, int p) {
+    auto sample = [](size_t ch, size_t fpga, int packet, int tick, int r,
+                     int p) {
       if (p == 1 && (fpga != 1 || r != 0))
         return std::complex<int8_t>{0, 0};
-      const double phase = 6.283185307179586 * (3 + ch + p) *
-                           (packet * 64 + tick) / 32.0;
+      const double phase =
+          6.283185307179586 * (3 + ch + p) * (packet * 64 + tick) / 32.0;
       return std::complex<int8_t>{
           static_cast<int8_t>(std::lround(100 * std::cos(phase))),
           static_cast<int8_t>(std::lround(100 * std::sin(phase)))};
@@ -353,7 +369,8 @@ TEST_F(FineChannelizedPulsarFoldTest,
       return static_cast<int16_t>(p == 1 ? strong_scale : 1);
     };
     driver.run(sample, scale);
-    std::vector<float> result(pipeline->beam_output_size_bytes() / sizeof(float));
+    std::vector<float> result(pipeline->beam_output_size_bytes() /
+                              sizeof(float));
     pipeline->copy_latest_beam_output_to_host(result.data());
     pipeline.reset();
     return result;
@@ -372,7 +389,8 @@ TEST_F(FineChannelizedPulsarFoldTest,
     error_power += error * error;
     peak = std::max(peak, std::abs(strong[i]));
   }
-  EXPECT_GT(peak, 65504.0f) << "restored float output must retain over-range voltages";
+  EXPECT_GT(peak, 65504.0f)
+      << "restored float output must retain over-range voltages";
   ASSERT_GT(signal_power, 0);
   EXPECT_LT(error_power / signal_power, 1e-6)
       << "normalisation must preserve both polarization amplitudes";

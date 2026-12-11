@@ -1,9 +1,7 @@
-// Exercises pre-correlation fine channelization wired into LambdaBeamformedSpectraPipeline --
-// unlike LambdaAntennaSpectraPipeline (test_fine_channelized_antenna_spectra.cu), this pipeline
-// beamforms first and keeps its FFT/downsample output path (retargeted, not deleted): once
-// channelized, gpu-filter's fine channels replace the whole-band cuFFT's frequency decomposition,
-// so cufftXtExec is skipped and detect_and_downsample_fft_launch runs directly on the
-// (now per-fine-channel) beamformer output.
+// Tests LambdaBeamformedSpectraPipeline across both fine-channelized and
+// non-channelized configurations. When NR_FINE_CHANNELS > 1,
+// detect_and_downsample_fft_launch runs directly on the per-fine-channel
+// beamformer output instead of executing a whole-band cuFFT.
 #include "spatial/output.hpp"
 #include "spatial/packet_formats.hpp"
 #include "spatial/pipeline.hpp"
@@ -28,13 +26,15 @@ using Config = test_support::SmallFineChannelizedBeamformedSpectraConfig;
 
 static_assert(Config::NR_FPGA_CHANNELS == 1, "test assumes 1 coarse channel");
 static_assert(Config::NR_FINE_CHANNELS == 8, "test assumes 8 fine channels");
-static_assert(Config::NR_FINE_CHANNEL_EDGE_TRIM == 1, "test assumes a 1-per-side edge trim");
+static_assert(Config::NR_FINE_CHANNEL_EDGE_TRIM == 1,
+              "test assumes a 1-per-side edge trim");
 static_assert(Config::NR_CHANNELS == 6,
-             "widened channel count should be coarse * (fine - 2*edge_trim)");
+              "widened channel count should be coarse * (fine - 2*edge_trim)");
 
-// LambdaBeamformedSpectraPipeline's FFTOutputType is a private class member type, so this
-// mirrors its shape from public Config-level constants only (the same pattern
-// SingleHostMemoryOutput<T>::BeamOutput already uses for LambdaGPUPipeline's beam output) --
+// LambdaBeamformedSpectraPipeline's FFTOutputType is a private class member
+// type, so this mirrors its shape from public Config-level constants only (the
+// same pattern SingleHostMemoryOutput<T>::BeamOutput already uses for
+// LambdaGPUPipeline's beam output) --
 // float[NR_CHANNELS][NR_POLARIZATIONS][NR_BEAMS][NR_TIME_STEPS_PER_FINE_CHANNEL/FFT_DOWNSAMPLE_FACTOR].
 template <typename T> class BeamformedFFTHostOutput : public Output {
 public:
@@ -49,16 +49,26 @@ public:
   ~BeamformedFFTHostOutput() { CUDA_CHECK(cudaFreeHost(fft_output)); }
 
   size_t register_beam_data_block(size_t, size_t) override { return 1; }
-  size_t register_visibilities_block(size_t, size_t, int, int) override { return 1; }
-  size_t register_eigendecomposition_data_block(size_t, size_t) override { return 1; }
+  size_t register_visibilities_block(size_t, size_t, int, int) override {
+    return 1;
+  }
+  size_t register_eigendecomposition_data_block(size_t, size_t) override {
+    return 1;
+  }
   size_t register_fft_block(size_t, size_t) override { return 1; }
 
   void *get_beam_data_landing_pointer(size_t) override { return nullptr; }
   void *get_visibilities_landing_pointer(size_t) override { return nullptr; }
   void *get_arrivals_data_landing_pointer(size_t) override { return nullptr; }
-  void *get_eigenvalues_data_landing_pointer(size_t) override { return nullptr; }
-  void *get_eigenvectors_data_landing_pointer(size_t) override { return nullptr; }
-  void *get_nulled_eigenmode_counts_landing_pointer(size_t) override { return nullptr; }
+  void *get_eigenvalues_data_landing_pointer(size_t) override {
+    return nullptr;
+  }
+  void *get_eigenvectors_data_landing_pointer(size_t) override {
+    return nullptr;
+  }
+  void *get_nulled_eigenmode_counts_landing_pointer(size_t) override {
+    return nullptr;
+  }
   void *get_beam_counts_landing_pointer(size_t) override { return nullptr; }
   void *get_fft_landing_pointer(size_t) override { return (void *)fft_output; }
 
@@ -78,53 +88,98 @@ protected:
   }
 };
 
-std::complex<int8_t> constant_sample(size_t /*channel*/, size_t /*fpga*/,
-                                     int /*packet*/, int /*time*/,
-                                     int /*receiver*/, int /*polarization*/) {
-  return std::complex<int8_t>(2, -2);
+std::complex<int8_t> tagged_tone_sample(size_t /*channel*/, size_t /*fpga*/,
+                                        int /*packet*/, int time, int receiver,
+                                        int polarization) {
+  const int re[] = {4, 3, 0, -3, -4, -3, 0, 3};
+  const int im[] = {0, 3, 4, 3, 0, -3, -4, -3};
+  const int t = (receiver % 2 + 1) * time % 8;
+  const int amplitude = receiver + 1;
+  return {
+      static_cast<int8_t>(amplitude * re[t]),
+      static_cast<int8_t>(amplitude * im[t] * (polarization == 0 ? 1 : -1))};
 }
 
-int16_t constant_scale(size_t /*channel*/, size_t /*fpga*/, int /*packet*/,
-                       int /*receiver*/, int /*polarization*/) {
+int16_t unit_scale(size_t /*channel*/, size_t /*fpga*/, int /*packet*/,
+                   int /*receiver*/, int /*polarization*/) {
   return 1;
 }
 
-template <typename ConfigT> void run_and_check_physical_invariants() {
+template <typename ConfigT> void run_and_check_tagged_tones() {
   auto output = std::make_shared<BeamformedFFTHostOutput<ConfigT>>();
-  BeamWeightsT<ConfigT> weights = test_support::make_unity_beam_weights<ConfigT>();
+  BeamWeightsT<ConfigT> weights = {};
+  for (size_t c = 0; c < ConfigT::NR_CHANNELS; ++c)
+    for (size_t p = 0; p < ConfigT::NR_POLARIZATIONS; ++p)
+      for (size_t b = 0; b < ConfigT::NR_BEAMS; ++b)
+        weights.weights[c][p][b][b] = {__float2half(1), __float2half(0)};
   auto pipeline =
-      test_support::pipeline_factories::make_beamformed_spectra_pipeline<ConfigT>(
-          ConfigT::NR_PACKETS_FOR_CORRELATION, &weights);
+      test_support::pipeline_factories::make_beamformed_spectra_pipeline<
+          ConfigT>(ConfigT::NR_PACKETS_FOR_CORRELATION, &weights);
   test_support::SyntheticPipelineRun<ConfigT> driver(*pipeline, output);
 
-  driver.run(constant_sample, constant_scale);
+  driver.run(tagged_tone_sample, unit_scale);
   cudaDeviceSynchronize();
 
-  using Element =
-      std::remove_all_extents_t<typename BeamformedFFTHostOutput<ConfigT>::FFTOutput>;
+  using Element = std::remove_all_extents_t<
+      typename BeamformedFFTHostOutput<ConfigT>::FFTOutput>;
   constexpr size_t n =
-      sizeof(typename BeamformedFFTHostOutput<ConfigT>::FFTOutput) / sizeof(Element);
+      sizeof(typename BeamformedFFTHostOutput<ConfigT>::FFTOutput) /
+      sizeof(Element);
   const Element *flat = reinterpret_cast<const Element *>(output->fft_output);
   bool any_nonzero = false;
   for (size_t i = 0; i < n; ++i) {
     ASSERT_TRUE(std::isfinite(flat[i])) << "element " << i << " is not finite";
-    ASSERT_GE(flat[i], 0.0f) << "element " << i << ": power must be non-negative";
+    ASSERT_GE(flat[i], 0.0f)
+        << "element " << i << ": power must be non-negative";
     if (flat[i] > 0.0f)
       any_nonzero = true;
   }
-  EXPECT_TRUE(any_nonzero) << "constant input should produce some nonzero power somewhere";
+  EXPECT_TRUE(any_nonzero) << "tagged tones should produce nonzero power";
+  constexpr size_t lanes = ConfigT::NR_BEAMS;
+  constexpr size_t bins =
+      ConfigT::NR_TIME_STEPS_PER_FINE_CHANNEL / ConfigT::FFT_DOWNSAMPLE_FACTOR;
+  for (size_t p = 0; p < ConfigT::NR_POLARIZATIONS; ++p)
+    for (size_t lane = 0; lane < lanes; ++lane) {
+      const int tone = (lane % 2 + 1) * (p == 0 ? 1 : -1);
+      size_t peak = 0;
+      double maximum = -1, total = 0;
+      const size_t frequencies =
+          ConfigT::NR_FINE_CHANNELS > 1 ? ConfigT::NR_CHANNELS : bins;
+      for (size_t f = 0; f < frequencies; ++f) {
+        double power = 0;
+        if constexpr (ConfigT::NR_FINE_CHANNELS > 1) {
+          for (size_t t = 0; t < bins; ++t)
+            power += (*output->fft_output)[f][p][lane][t];
+        } else {
+          power = (*output->fft_output)[0][p][lane][f];
+        }
+        total += power;
+        if (power > maximum) {
+          maximum = power;
+          peak = f;
+        }
+      }
+      const size_t expected = ConfigT::NR_FINE_CHANNELS > 1
+                                  ? tone + ConfigT::NR_FINE_CHANNELS / 2 -
+                                        ConfigT::NR_FINE_CHANNEL_EDGE_TRIM
+                                  : (tone > 0 ? tone * 16 : 128 + tone * 16) /
+                                        ConfigT::FFT_DOWNSAMPLE_FACTOR;
+      EXPECT_EQ(peak, expected) << "pol=" << p << " lane=" << lane;
+      ASSERT_GT(total, 0);
+      EXPECT_GT(maximum / total, 0.5) << "pol=" << p << " lane=" << lane;
+    }
 }
 
 } // namespace
 
-TEST_F(FineChannelizedBeamformedSpectraTest, SatisfiesPhysicalInvariants) {
-  run_and_check_physical_invariants<Config>();
+TEST_F(FineChannelizedBeamformedSpectraTest, ResolvesTaggedTones) {
+  run_and_check_tagged_tones<Config>();
 }
 
-// Regression guard: the original whole-band-FFT path (NR_FINE_CHANNELS == 1) must keep working
-// unmodified alongside the new channelizer wiring added in the same pipeline.
-TEST_F(FineChannelizedBeamformedSpectraTest, DisabledConfigSatisfiesPhysicalInvariants) {
+// Verify the non-channelized whole-band-FFT path (NR_FINE_CHANNELS == 1).
+TEST_F(FineChannelizedBeamformedSpectraTest,
+       DisabledConfigResolvesTaggedTones) {
   using UnchannelizedConfig = test_support::SmallBeamformedSpectraConfig;
   static_assert(UnchannelizedConfig::NR_FINE_CHANNELS == 1);
-  run_and_check_physical_invariants<UnchannelizedConfig>();
+  run_and_check_tagged_tones<UnchannelizedConfig>();
 }

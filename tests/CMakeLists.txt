@@ -28,14 +28,6 @@ HighFive::HighFive CUDA::cufft CUDA::cusolver cutensor tcc filter psrdada ${CASA
 
 set_target_properties(test_app_common PROPERTIES CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
 add_executable(
-    CUDASpatialFilteringTests test_spatial.cpp
-)
-
-target_link_libraries(CUDASpatialFilteringTests
-        PRIVATE  test_app_common
-)
-
-add_executable(
     PipelineTests test_pipeline.cu
 )
 
@@ -109,31 +101,29 @@ target_compile_definitions(ProcessorDecoupledTests PRIVATE
     SPATIAL_DECOUPLED_COMPLETION=1 SPATIAL_TIMING_DIAGNOSTICS=1
     SPATIAL_INGEST_TRACE=1)
 
-add_executable(
-  IbverbsPlacementTests test_ibverbs_placement.cu
-)
-target_link_libraries(IbverbsPlacementTests PRIVATE test_app_common)
-
-
-# Built standalone (not linked against test_app_common) so pointing.cpp's
-# casacore calls are compiled/linked entirely by the system C++ compiler --
-# see the comment blocks in pointing.hpp and src/CMakeLists.txt for why mixing
-# casacore with the CUDA/conda toolchain produces ABI-mismatched link errors.
+# Built standalone with the host C++ compiler so pointing.cpp links directly
+# against the matched CasaCore libraries.
 add_executable(
   PointingTests test_pointing.cpp $<TARGET_OBJECTS:pointing>
 )
 target_include_directories(PointingTests PRIVATE ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(PointingTests PRIVATE GTest::gtest_main ${CASACORE_LIBRARIES})
 
-# Shared high-level pipeline-test harness (tests/support/*.hpp): synthetic
-# packet builders, canonical small LambdaConfigs, a SyntheticPipelineRun driver
-# that wires a real ProcessorState to a real GPUPipeline via the synchronous
-# pipeline seam, and property-based assertion helpers. Header-only -- this
-# INTERFACE library just adds the include path so `#include "support/..."`
-# resolves, and pulls in test_app_common's dependencies.
+# Shared header-only pipeline test harness (tests/support/*.hpp).
 add_library(test_support INTERFACE)
 target_include_directories(test_support INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_support INTERFACE test_app_common)
+
+add_executable(RuntimeTests test_runtime.cu)
+target_link_libraries(RuntimeTests PRIVATE test_support)
+if(IBVERBS_LIBRARY)
+  target_link_libraries(RuntimeTests PRIVATE ${IBVERBS_LIBRARY})
+endif()
+
+add_executable(OutputTransferTests test_output_transfer.cu)
+target_link_libraries(OutputTransferTests PRIVATE test_support)
+add_executable(SteeringSetupTests test_beam_steering.cu)
+target_link_libraries(SteeringSetupTests PRIVATE test_support)
 
 add_executable(
   PipelineHarnessSelfTest support/test_harness_selftest.cu
@@ -176,10 +166,6 @@ add_executable(AntennaOrderingTests test_antenna_ordering.cu)
 target_link_libraries(AntennaOrderingTests PRIVATE test_support)
 set_target_properties(AntennaOrderingTests PROPERTIES CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
 
-add_executable(GpuDirectScatterTests test_gpudirect_scatter.cu)
-target_link_libraries(GpuDirectScatterTests PRIVATE test_support)
-set_target_properties(GpuDirectScatterTests PROPERTIES CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
-
 add_executable(FineChannelizerTests test_fine_channelizer.cu)
 target_link_libraries(FineChannelizerTests PRIVATE test_support)
 set_target_properties(FineChannelizerTests PROPERTIES CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
@@ -216,27 +202,21 @@ add_executable(FineChannelizedStarspinTests test_fine_channelized_starspin.cu)
 target_link_libraries(FineChannelizedStarspinTests PRIVATE test_support)
 set_target_properties(FineChannelizedStarspinTests PROPERTIES CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
 
-# Standalone processor-path benchmark (not a gtest — run directly).
-# Measures process_all_available_packets() throughput plus hash-lookup,
-# gettimeofday, and pool-alloc microbenchmarks for the six hot-path fixes.
-add_executable(benchmark_processor benchmark_processor.cu)
-target_link_libraries(benchmark_processor PRIVATE test_app_common)
-set_target_properties(benchmark_processor PROPERTIES CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
-
 include(GoogleTest)
+gtest_discover_tests(RuntimeTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
+gtest_discover_tests(OutputTransferTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
+gtest_discover_tests(SteeringSetupTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
 gtest_discover_tests(IngestTraceTests)
 gtest_discover_tests(ProcessorDecoupledTests TEST_PREFIX "Decoupled.")
-gtest_discover_tests(CUDASpatialFilteringTests)
 gtest_discover_tests(CUDASpatialFilteringCPUTests)
 gtest_discover_tests(PipelineTests DISCOVERY_TIMEOUT 60)
-gtest_discover_tests(WriterTests)
+gtest_discover_tests(WriterTests PROPERTIES TIMEOUT 30)
 gtest_discover_tests(ProcessorTests)
 gtest_discover_tests(ProcessorDirectNicTests)
 gtest_discover_tests(ProcessorDirectNicBatchTests TEST_PREFIX "Batch.")
 gtest_discover_tests(ProcessorDirectNicBatchOptimizedTests TEST_PREFIX "Optimized.")
 gtest_discover_tests(ProcessorDirectNicBatchOptimizedBatchedTests TEST_PREFIX "OptimizedBatched.")
 gtest_discover_tests(ProcessorDirectNicTraceTests TEST_PREFIX "Trace.")
-gtest_discover_tests(IbverbsPlacementTests)
 gtest_discover_tests(PointingTests)
 gtest_discover_tests(PipelineHarnessSelfTest)
 gtest_discover_tests(PulsarFoldTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
@@ -256,7 +236,6 @@ gtest_discover_tests(AdaptivePipelineTests PROPERTIES ENVIRONMENT "${TEST_CUDA_E
 gtest_discover_tests(FineDelayTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
 gtest_discover_tests(StreamReorderTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
 gtest_discover_tests(AntennaOrderingTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
-gtest_discover_tests(GpuDirectScatterTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
 gtest_discover_tests(FineChannelizerTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
 gtest_discover_tests(FineChannelizedAntennaSpectraTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
 gtest_discover_tests(FineChannelizedBeamformedSpectraTests PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
@@ -276,16 +255,29 @@ gtest_discover_tests(FineChannelizedStarspinTests
 add_test(
   NAME AdaptiveDetectionReferencePythonTests
   COMMAND ${Python3_EXECUTABLE}
-          ${PROJECT_SOURCE_DIR}/scripts/adaptive_detection_reference.py
+          ${PROJECT_SOURCE_DIR}/tests/tools/adaptive_detection_reference.py
           --self-test)
 
 add_test(
   NAME AdaptiveDetectionParityPythonCheck
   COMMAND ${Python3_EXECUTABLE}
-          ${PROJECT_SOURCE_DIR}/scripts/check_adaptive_detection_parity.py
+          ${PROJECT_SOURCE_DIR}/tests/tools/check_adaptive_detection_parity.py
           --adaptive-test-bin $<TARGET_FILE:AdaptivePipelineTests>)
 if(TEST_CUDA_ENV)
   set_tests_properties(
     AdaptiveDetectionParityPythonCheck
     PROPERTIES ENVIRONMENT "${TEST_CUDA_ENV}")
 endif()
+
+add_executable(VoltageQuantizationTests test_voltage_quantization.cu)
+target_link_libraries(VoltageQuantizationTests PRIVATE GTest::gtest_main CUDA::cudart)
+gtest_discover_tests(VoltageQuantizationTests)
+
+# Build the optional GPU recorder before exercising its real PCAP-to-HDF5 path.
+add_custom_target(check_voltage_recorder
+  COMMAND $<TARGET_FILE:VoltageQuantizationTests>
+  COMMAND ${CMAKE_COMMAND} -E env
+          "STARSPIN_VOLTAGE_BINARY=$<TARGET_FILE:record_voltages_4_8>"
+          ${Python3_EXECUTABLE} -m pytest -q ${PROJECT_SOURCE_DIR}/tests/test_voltage_recorder.py
+  DEPENDS VoltageQuantizationTests record_voltages_4_8
+  USES_TERMINAL)
