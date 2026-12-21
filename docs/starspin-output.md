@@ -192,9 +192,15 @@ falling behind.
 | `max_block_ms` | Longest time from preparing the packet flags to committing that block, including any wait for the previous write. |
 | `overlap_blocks` | Number of committed blocks whose channelization ran during the previous block's HDF5 output. This can stay low when both stages finish before the next block arrives. |
 
+**Reading interrupted recordings.** Read only block indices below
+`blocks_written`. The recorder writes each I/Q chunk in full and disables
+HDF5 fill for `iq`. A failed write can leave an extra block with undefined
+values at the end of the dataset. Within committed blocks, invalid samples
+are still explicitly zeroed.
+
 On queue exhaustion, the recorder stops accepting new blocks, drains accepted
 blocks in order once I/O resumes, and exits nonzero (as it also does on write
-errors). Read only block indices below `blocks_written`. A normal close sets
+errors). A normal close sets
 `finished=1`, whereas queue overflow leaves `finished=0` and sets
 `writer_overflow=1`. Inspect `fine_valid` even after a normal close because
 network packet loss can occur during clean shutdown.

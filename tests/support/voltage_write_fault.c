@@ -12,10 +12,13 @@ herr_t H5Dwrite(hid_t dataset, hid_t type, hid_t memory, hid_t file,
   char name[64];
   H5Iget_name(dataset, name, sizeof(name));
   const char *fault = getenv("VOLTAGE_WRITE_FAULT");
-  if (fault && strcmp(name, "/iq") == 0 && ++iq_calls == 1) {
-    if (strcmp(fault, "pause") == 0)
+  if (fault && strcmp(name, "/iq") == 0) {
+    ++iq_calls;
+    if (iq_calls == 2 && strcmp(fault, "iq") == 0)
+      return -1;
+    if (iq_calls == 1 && strcmp(fault, "pause") == 0)
       usleep(50000);
-    if (strcmp(fault, "overflow") == 0) {
+    if (iq_calls == 1 && strcmp(fault, "overflow") == 0) {
       char release;
       if (read(atoi(getenv("VOLTAGE_RELEASE_FD")), &release, 1) != 1)
         return -1;

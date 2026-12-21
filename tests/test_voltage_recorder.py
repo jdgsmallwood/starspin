@@ -192,6 +192,12 @@ def test_voltage_recorder(recording):
             atol=1e-6,
         )
         assert f["iq"].dtype == np.dtype("i1")
+        assert f["iq"].id.get_create_plist().get_fill_time() == h5py.h5d.FILL_TIME_NEVER
+        for name in ("scale", "fine_valid", "arrived", "packet_time", "first_sample"):
+            assert (
+                f[name].id.get_create_plist().get_fill_time()
+                != h5py.h5d.FILL_TIME_NEVER
+            )
         assert f["scale"].dtype == np.dtype("float32")
         assert f["iq"].shape == (2, 8, 512, len(streams), 27, 2)
         assert f["scale"].shape == (2, 8, 32, len(streams))
@@ -293,7 +299,7 @@ def hdf5_fault_library(tmp_path_factory):
 
 
 @pytest.mark.parametrize("recording", ["codif"], indirect=True)
-@pytest.mark.parametrize("fault", ["pause", "overflow", "error", "metadata"])
+@pytest.mark.parametrize("fault", ["pause", "overflow", "error", "metadata", "iq"])
 def test_disk_write_preserves_committed_data(recording, fault, hdf5_fault_library):
     directory, args, _, _, first_count, first_ns, _ = recording
     args = args.copy()
@@ -359,7 +365,7 @@ def test_disk_write_preserves_committed_data(recording, fault, hdf5_fault_librar
         assert out.attrs["writer_overflow"] == (fault == "overflow")
         blocks = int(out.attrs["blocks_written"])
         assert int(stats["blocks"]) == blocks
-        if fault in ("error", "metadata"):
+        if fault in ("error", "metadata", "iq"):
             assert blocks == 1 and out["iq"].shape[0] == 2
         elif fault == "overflow":
             # The first write was held until intake stopped. Every available

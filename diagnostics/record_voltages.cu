@@ -4,6 +4,7 @@
 #include "spatial/pinned_vector.hpp"
 #include <chrono>
 #include <deque>
+#include <string_view>
 
 namespace {
 using Geometry =
@@ -68,6 +69,11 @@ HighFive::DataSet make_dataset(HighFive::File &file, const char *name,
   HighFive::DataSetCreateProps props;
   props.add(
       HighFive::Chunking(std::vector<hsize_t>(chunk.begin(), chunk.end())));
+  // Every committed block overwrites all I/Q chunks, including invalid
+  // samples. Readers must ignore any unfinished tail beyond blocks_written.
+  if (std::string_view(name) == "iq" &&
+      H5Pset_fill_time(props.getId(), H5D_FILL_TIME_NEVER) < 0)
+    throw std::runtime_error("Cannot disable HDF5 fill for voltage I/Q");
   HighFive::DataSet dataset =
       file.createDataSet<T>(name, HighFive::DataSpace(dims, limits), props);
   dataset.createAttribute<std::string>("axes", std::string(axes));
