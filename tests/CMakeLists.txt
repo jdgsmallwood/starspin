@@ -278,6 +278,7 @@ add_custom_target(check_voltage_recorder
   COMMAND $<TARGET_FILE:VoltageQuantizationTests>
   COMMAND ${CMAKE_COMMAND} -E env
           "STARSPIN_VOLTAGE_BINARY=$<TARGET_FILE:record_voltages_4_8>"
+          "STARSPIN_VOLTAGE_BUFFERS=${NR_VOLTAGE_PACKET_BUFFERS}"
           ${Python3_EXECUTABLE} -m pytest -q ${PROJECT_SOURCE_DIR}/tests/test_voltage_recorder.py
   DEPENDS VoltageQuantizationTests record_voltages_4_8
   USES_TERMINAL)

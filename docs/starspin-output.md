@@ -158,11 +158,24 @@ times never enter either calculation.
 **Disk capacity and stalls.** Each saved polarization stream writes 12.5 MB/s of
 fine-channel I/Q (900 MB/s for 36 dual-polarization antennas, or ~0.913 TB per
 1,000 s including scales and flags; ~1.013 TB for all 80 streams, plus HDF5
-overhead). A dedicated writer thread retains ownership of each assembly buffer
-until its write finishes. With the default eight assembly buffers and 256
-packets per block, the queue buffers up to six blocks (~106 ms of signal from an
-empty queue); `NR_OBSERVING_PACKET_BUFFERS` configures this capacity at build
-time.
+overhead). A dedicated writer thread retains each assembly buffer until it
+finishes channelization and writing. The voltage recorder defaults to 64 host
+buffers, including two reserved for assembly and handoff. At 256 packets per
+block, the writer can hold 62 blocks, or about 1.10 s of signal from an empty
+queue. The assembly buffers use about 1.28 GiB of pinned host memory. Set
+`-DNR_VOLTAGE_PACKET_BUFFERS=N` at CMake configure time to change this count
+for the voltage recorder alone. The minimum is four. Rebuild
+`record_voltages_4_8` after changing it.
+
+The log reports the current and peak number of outstanding blocks, including
+the block being written. The HDF5 attribute `writer_capacity` gives the limit.
+`MB/s` measures the payload committed from the start of the first block to
+the end of the latest completed block. It includes time between blocks and
+excludes the final file flush. The log also reports the longest complete block
+time (`max_block_ms`), channelization including transfers (`max_channelize_ms`)
+and output from I/Q through the commit marker (`max_output_ms`). These maxima
+can come from different blocks. A growing queue indicates that the writer is
+falling behind. At the default block size, a new block arrives every 17.7 ms.
 
 On queue exhaustion, the recorder stops accepting new blocks, drains accepted
 blocks in order once I/O resumes, and exits nonzero (as it also does on write

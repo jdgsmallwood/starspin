@@ -1,6 +1,7 @@
 // Direct-to-disk diagnostic for eight LAMBDA coarse channels.
 #include "pack_fine.cuh"
 #include "spatial/observing_run.hpp"
+#include <chrono>
 
 namespace {
 using Geometry =
@@ -8,6 +9,11 @@ using Geometry =
                  40, 16, 1, true, 256, 32, 2, 40, 1>;
 constexpr uint64_t sample_interval_ns = 1080;
 constexpr size_t packets = Geometry::NR_PACKETS_FOR_CORRELATION;
+constexpr size_t packet_buffers = NR_VOLTAGE_PACKET_BUFFERS;
+static_assert(NR_VOLTAGE_PACKET_BUFFERS >= 4);
+// Reserve the active assembly slot and a spare so the next handoff can
+// detect overflow without first waiting for a buffer to be recycled.
+constexpr size_t writer_capacity = packet_buffers - 2;
 
 // The assembler window is nominal. Preserve the actual counter on every
 // packet, including the fractional-sample epoch phase of CODIF headers.
@@ -90,9 +96,7 @@ public:
     if (dummy)
       return;
     std::lock_guard<std::mutex> lock(mutex);
-    // Leave one assembler slot free so the capture thread can observe a full
-    // writer queue without first blocking while waiting for a recycled slot.
-    if (outstanding >= NR_OBSERVING_PACKET_BUFFERS - 2 || stopping) {
+    if (outstanding >= writer_capacity || stopping) {
       if (!stopping) {
         std::cerr << "Voltage writer queue full; stopping input and waiting "
                      "for accepted writes.\n";
@@ -107,6 +111,7 @@ public:
     }
     pending.push(static_cast<Config::PacketFinalDataType *>(data));
     ++outstanding;
+    peak = std::max(peak, outstanding);
     ready.notify_one();
   }
 
@@ -117,6 +122,27 @@ public:
   ~VoltageRecorder() { finish_writer(); }
 
   bool queue_overflow() const { return overflow; }
+
+  void report() {
+    std::unique_lock<std::mutex> lock(mutex);
+    const auto queued = outstanding;
+    const auto high = peak;
+    const auto saved = blocks;
+    const auto totals = timing_stats;
+    lock.unlock();
+    const double bytes =
+        channelizer.iq.size() * sizeof(char2) +
+        channelizer.scales.size() * sizeof(float) + 8 * ticks * 4 +
+        8 * packets * 4 * (1 + 2 * sizeof(uint64_t)) + sizeof(uint64_t);
+    const double seconds =
+        std::chrono::duration<double>(totals.last - totals.first).count();
+    std::cout << "Voltage writer: queue=" << queued << "/" << writer_capacity
+              << " peak=" << high << " blocks=" << saved
+              << " MB/s=" << (seconds > 0 ? saved * bytes / 1e6 / seconds : 0)
+              << " max_block_ms=" << totals.max_block_ms
+              << " max_channelize_ms=" << totals.max_channelize_ms
+              << " max_output_ms=" << totals.max_output_ms << std::endl;
+  }
 
   void check() const {
     if (error)
@@ -130,11 +156,15 @@ public:
   }
 
 private:
-  static_assert(NR_OBSERVING_PACKET_BUFFERS >= 4);
+  using Clock = std::chrono::steady_clock;
+  struct WriterTiming {
+    Clock::time_point first{}, last{};
+    double max_block_ms = 0, max_channelize_ms = 0, max_output_ms = 0;
+  } timing_stats;
   std::mutex mutex;
   std::condition_variable ready;
   std::queue<Config::PacketFinalDataType *> pending;
-  size_t outstanding = 0;
+  size_t outstanding = 0, peak = 0;
   bool stopping = false, overflow = false;
   std::thread writer;
 
@@ -183,6 +213,7 @@ private:
 
   void append(Config::PacketFinalDataType &data) {
     static_assert(sizeof(Config::Sample) == 2);
+    const auto start = Clock::now();
     extend(iq, blocks + 1);
     extend(scales, blocks + 1);
     extend(arrivals, blocks + 1);
@@ -219,7 +250,9 @@ private:
       arrivals.select({blocks, ch, 0, 0}, {1, 1, packets, 4})
           .write_raw(mask.data());
     }
+    const auto gpu_start = Clock::now();
     channelizer.process(data, valid.data());
+    const auto output_start = Clock::now();
     iq.select({blocks, 0, 0, 0, 0, 0}, {1, 8, ticks, columns, bins, 2})
         .write_raw(reinterpret_cast<const int8_t *>(channelizer.iq.data()));
     scales.select({blocks, 0, 0, 0}, {1, 8, ticks / scale_ticks, columns})
@@ -229,6 +262,19 @@ private:
     extend(seq, blocks + 1);
     seq.select({blocks}, {1}).write_raw(&data.start_seq_id);
     committed.write(uint64_t(blocks + 1));
+    const auto end = Clock::now();
+    using Milliseconds = std::chrono::duration<double, std::milli>;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!blocks)
+      timing_stats.first = start;
+    timing_stats.last = end;
+    timing_stats.max_block_ms =
+        std::max(timing_stats.max_block_ms, Milliseconds(end - start).count());
+    timing_stats.max_channelize_ms =
+        std::max(timing_stats.max_channelize_ms,
+                 Milliseconds(output_start - gpu_start).count());
+    timing_stats.max_output_ms = std::max(
+        timing_stats.max_output_ms, Milliseconds(end - output_start).count());
     ++blocks;
   }
 
@@ -272,8 +318,7 @@ int main(int argc, char **argv) {
     const auto streams = connected_streams(args);
     std::signal(SIGINT, signal_handler);
     auto logger = setup_logger(args.debug_logging);
-    ProcessorState<Config, NR_OBSERVING_PACKET_BUFFERS,
-                   DEFAULT_PACKET_RING_BUFFER_SIZE,
+    ProcessorState<Config, packet_buffers, DEFAULT_PACKET_RING_BUFFER_SIZE,
                    NR_OBSERVING_PACKET_WORKER_THREADS>
         state(packets, 64, args.min_freq_channel, delays, args.fpga_ids,
               args.packet_format);
@@ -282,6 +327,7 @@ int main(int argc, char **argv) {
     if (!anchor.is_null())
       file.createAttribute<std::string>("utc_anchor_json", anchor.dump());
     auto finished = file.createAttribute<int>("finished", 0);
+    file.createAttribute<uint64_t>("writer_capacity", writer_capacity);
     file.createAttribute<int>("first_coarse_channel", args.min_freq_channel);
     file.createAttribute<std::string>("format",
                                       std::string("lambda-fine-iq-v1"));
@@ -323,8 +369,9 @@ int main(int argc, char **argv) {
     ObservingRun run(state, recorder, output, capture, args);
     recorder.start_writer();
     run.start();
-    monitor_app_stats(state, capture, args);
+    monitor_app_stats(state, capture, args, [&] { recorder.report(); });
     run.finish();
+    recorder.report();
     file.createAttribute<uint64_t>("packets_received",
                                    state.packets_received.load());
     file.createAttribute<uint64_t>("nic_drops",
