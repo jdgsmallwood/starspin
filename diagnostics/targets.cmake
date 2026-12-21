@@ -24,7 +24,9 @@ install(TARGETS pointing_enu capture_delay_samples fft_antenna_spectra udp_sende
     RUNTIME DESTINATION bin COMPONENT diagnostics OPTIONAL EXCLUDE_FROM_ALL)
 install(TARGETS delay_correlation LIBRARY DESTINATION lib COMPONENT diagnostics OPTIONAL EXCLUDE_FROM_ALL)
 
+set(NR_VOLTAGE_PACKET_BUFFERS "64" CACHE STRING "Host assembly buffers for the eight-channel voltage recorder")
 add_executable(record_voltages_4_8 EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/diagnostics/record_voltages.cu)
+target_compile_definitions(record_voltages_4_8 PRIVATE NR_VOLTAGE_PACKET_BUFFERS=${NR_VOLTAGE_PACKET_BUFFERS})
 target_link_libraries(record_voltages_4_8 PRIVATE gpu_app_common)
 set_target_properties(record_voltages_4_8 PROPERTIES BUILD_RPATH "${SPATIAL_APP_BUILD_RPATH}")
 install(TARGETS record_voltages_4_8 RUNTIME DESTINATION bin COMPONENT diagnostics OPTIONAL EXCLUDE_FROM_ALL)

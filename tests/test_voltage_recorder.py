@@ -342,17 +342,23 @@ def test_disk_write_preserves_committed_data(recording, fault, hdf5_fault_librar
         os.close(write_fd)
 
     assert rc == (0 if fault == "pause" else 1), log.read_text()
+    capacity = int(os.environ.get("STARSPIN_VOLTAGE_BUFFERS", "64")) - 2
+    assert f"Voltage writer: queue=0/{capacity}" in log.read_text()
     with (
         h5py.File(directory / (fault + ".h5")) as out,
         h5py.File(directory / "out.h5") as ref,
     ):
+        assert out.attrs["writer_capacity"] == capacity
         assert out.attrs["finished"] == (fault == "pause")
         assert out.attrs["writer_overflow"] == (fault == "overflow")
         blocks = int(out.attrs["blocks_written"])
         if fault == "error":
             assert blocks == 1 and out["iq"].shape[0] == 2
         elif fault == "overflow":
-            assert blocks >= 2
+            # The first write was held until intake stopped. Every available
+            # slot must have been filled and then committed in order.
+            assert blocks == capacity
+            assert f"peak={capacity}" in log.read_text()
         else:
             assert blocks == ref.attrs["blocks_written"]
         # Compare every committed block covered by the finite reference,
