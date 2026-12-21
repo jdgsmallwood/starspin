@@ -1,7 +1,9 @@
 // Direct-to-disk diagnostic for eight LAMBDA coarse channels.
 #include "pack_fine.cuh"
 #include "spatial/observing_run.hpp"
+#include "spatial/pinned_vector.hpp"
 #include <chrono>
+#include <deque>
 
 namespace {
 using Geometry =
@@ -75,7 +77,8 @@ HighFive::DataSet make_dataset(HighFive::File &file, const char *name,
 class VoltageRecorder final : public GPUPipeline {
 public:
   VoltageRecorder(HighFive::File &file, const std::vector<int> &streams)
-      : channelizer(streams), columns(streams.size()),
+      : columns(streams.size()), slots{Slot(columns), Slot(columns)},
+        channelizer(streams, slots[0].output),
         iq(make_dataset<int8_t>(file, "iq", {1, 1, ticks, columns, bins, 2},
                                 "block,coarse,fine_time,stream,fine_bin,iq")),
         scales(make_dataset<float>(file, "scale",
@@ -96,7 +99,7 @@ public:
     if (dummy)
       return;
     std::lock_guard<std::mutex> lock(mutex);
-    if (outstanding >= writer_capacity || stopping) {
+    if (pending.size() >= writer_capacity || stopping) {
       if (!stopping) {
         std::cerr << "Voltage writer queue full; stopping input and waiting "
                      "for accepted writes.\n";
@@ -106,17 +109,19 @@ public:
         state_->running = false;
       }
       state_->release_buffer(data->buffer_index);
-      ready.notify_one();
+      changed.notify_all();
       return;
     }
-    pending.push(static_cast<Config::PacketFinalDataType *>(data));
-    ++outstanding;
-    peak = std::max(peak, outstanding);
-    ready.notify_one();
+    pending.push_back(static_cast<Config::PacketFinalDataType *>(data));
+    peak = std::max(peak, pending.size());
+    changed.notify_all();
   }
 
   void start_writer() {
-    writer = std::thread([this] { write_loop(); });
+    writer = std::thread(&VoltageRecorder::run_stage, this,
+                         &VoltageRecorder::write_loop);
+    producer = std::thread(&VoltageRecorder::run_stage, this,
+                           &VoltageRecorder::channelize_loop);
   }
   void dump_visibilities(uint64_t = 0) override { finish_writer(); }
   ~VoltageRecorder() { finish_writer(); }
@@ -125,14 +130,14 @@ public:
 
   void report() {
     std::unique_lock<std::mutex> lock(mutex);
-    const auto queued = outstanding;
+    const auto queued = pending.size();
     const auto high = peak;
     const auto saved = blocks;
     const auto totals = timing_stats;
     lock.unlock();
     const double bytes =
-        channelizer.iq.size() * sizeof(char2) +
-        channelizer.scales.size() * sizeof(float) + 8 * ticks * 4 +
+        slots[0].output.iq.size() * sizeof(char2) +
+        slots[0].output.scales.size() * sizeof(float) + 8 * ticks * 4 +
         8 * packets * 4 * (1 + 2 * sizeof(uint64_t)) + sizeof(uint64_t);
     const double seconds =
         std::chrono::duration<double>(totals.last - totals.first).count();
@@ -141,7 +146,12 @@ public:
               << " MB/s=" << (seconds > 0 ? saved * bytes / 1e6 / seconds : 0)
               << " max_block_ms=" << totals.max_block_ms
               << " max_channelize_ms=" << totals.max_channelize_ms
-              << " max_output_ms=" << totals.max_output_ms << std::endl;
+              << " max_output_ms=" << totals.max_output_ms
+              << " avg_channelize_ms="
+              << (saved ? totals.channelize_ms / saved : 0)
+              << " avg_output_ms=" << (saved ? totals.output_ms / saved : 0)
+              << " avg_iq_ms=" << (saved ? totals.iq_ms / saved : 0)
+              << " overlap_blocks=" << totals.overlap_blocks << std::endl;
   }
 
   void check() const {
@@ -157,51 +167,102 @@ public:
 
 private:
   using Clock = std::chrono::steady_clock;
+  using Milliseconds = std::chrono::duration<double, std::milli>;
+  struct Slot {
+    explicit Slot(size_t columns) : output(columns) {}
+    ChannelizedBlock output;
+    std::array<uint8_t, 8 * packets * 4> arrived;
+    std::array<uint64_t, 8 * packets * 4 * 2> packet_time;
+    uint64_t first_sample;
+    Clock::time_point start, gpu_start, gpu_end;
+  };
   struct WriterTiming {
-    Clock::time_point first{}, last{};
+    Clock::time_point first{}, last{}, last_output_start{};
     double max_block_ms = 0, max_channelize_ms = 0, max_output_ms = 0;
+    double channelize_ms = 0, output_ms = 0, iq_ms = 0;
+    size_t overlap_blocks = 0;
   } timing_stats;
+  const size_t columns;
+  std::array<Slot, 2> slots;
+  VoltageChannelizer channelizer;
   std::mutex mutex;
-  std::condition_variable ready;
-  std::queue<Config::PacketFinalDataType *> pending;
-  size_t outstanding = 0, peak = 0;
+  std::condition_variable changed;
+  // Keep every accepted input in order until commit. The first 'staged'
+  // entries have completed GPU transfers, including any being written.
+  std::deque<Config::PacketFinalDataType *> pending;
+  size_t staged = 0, peak = 0;
   bool stopping = false, overflow = false;
-  std::thread writer;
+  std::thread producer, writer;
 
   void finish_writer() {
     {
       std::lock_guard<std::mutex> lock(mutex);
       stopping = true;
     }
-    ready.notify_one();
+    changed.notify_all();
+    if (producer.joinable())
+      producer.join();
     if (writer.joinable())
       writer.join();
+    // On a stage error neither thread may reuse an in-flight buffer.
+    for (auto *data : pending)
+      state_->release_buffer(data->buffer_index);
+    pending.clear();
+  }
+
+  void run_stage(void (VoltageRecorder::*loop)()) {
+    try {
+      (this->*loop)();
+    } catch (...) {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (!error)
+        error = std::current_exception();
+      stopping = true;
+      running = false;
+      state_->running = false;
+      changed.notify_all();
+    }
+  }
+
+  void channelize_loop() {
+    for (;;) {
+      std::unique_lock<std::mutex> lock(mutex);
+      changed.wait(lock, [&] {
+        return error || (stopping && staged == pending.size()) ||
+               (staged < slots.size() && staged < pending.size());
+      });
+      if (error || staged == pending.size())
+        return;
+      auto *data = pending[staged];
+      auto &slot = slots[(blocks + staged) % slots.size()];
+      lock.unlock();
+      prepare(*data, slot);
+      lock.lock();
+      ++staged;
+      changed.notify_all();
+    }
   }
 
   void write_loop() {
     for (;;) {
       std::unique_lock<std::mutex> lock(mutex);
-      ready.wait(lock, [&] { return stopping || !pending.empty(); });
-      if (pending.empty())
+      changed.wait(lock, [&] {
+        return error || staged || (stopping && pending.empty());
+      });
+      if (error || pending.empty())
         return;
-      auto *data = pending.front();
-      pending.pop();
+      const auto &slot = slots[blocks % slots.size()];
       lock.unlock();
-      if (!error) {
-        try {
-          append(*data);
-        } catch (...) {
-          error = std::current_exception();
-          lock.lock();
-          stopping = true;
-          running = false;
-          state_->running = false;
-          lock.unlock();
-        }
-      }
+      const auto start = Clock::now();
+      const double iq_ms = append(slot);
+      const auto end = Clock::now();
       lock.lock();
-      --outstanding;
-      state_->release_buffer(data->buffer_index);
+      record_timing(slot, start, end, iq_ms);
+      ++blocks;
+      --staged;
+      state_->release_buffer(pending.front()->buffer_index);
+      pending.pop_front();
+      changed.notify_all();
     }
   }
 
@@ -211,27 +272,21 @@ private:
     dataset.resize(dims);
   }
 
-  void append(Config::PacketFinalDataType &data) {
+  void prepare(const Config::PacketFinalDataType &data, Slot &slot) {
     static_assert(sizeof(Config::Sample) == 2);
-    const auto start = Clock::now();
-    extend(iq, blocks + 1);
-    extend(scales, blocks + 1);
-    extend(arrivals, blocks + 1);
-    extend(timing, blocks + 1);
-    extend(fine_valid, blocks + 1);
-    std::array<uint8_t, 8 * ticks * 4> valid;
+    slot.start = Clock::now();
+    slot.first_sample = data.start_seq_id;
     for (size_t ch = 0; ch < 8; ++ch) {
-      std::array<uint8_t, packets * 4> mask;
       for (size_t p = 0; p < packets; ++p) {
         for (size_t f = 0; f < 4; ++f) {
+          const size_t index = (ch * packets + p) * 4 + f;
           const bool arrived = (*data.arrivals)[ch][p + 1][f];
-          mask[p * 4 + f] = arrived;
-          auto &stamp = data.timing[ch][p + 1][f];
+          slot.arrived[index] = arrived;
+          auto *stamp = &slot.packet_time[index * 2];
+          stamp[0] = arrived ? data.timing[ch][p + 1][f][0] : UINT64_MAX;
+          stamp[1] = arrived ? data.timing[ch][p + 1][f][1] : UINT64_MAX;
           auto &last = previous[ch][f];
           auto &run = consecutive[ch][f];
-          if (!arrived) {
-            stamp[0] = stamp[1] = UINT64_MAX;
-          }
           if (!arrived || stamp[0] != last[0] + 64 ||
               ((stamp[1] != UINT64_MAX || last[1] != UINT64_MAX) &&
                (last[1] == UINT64_MAX ||
@@ -240,46 +295,64 @@ private:
           for (size_t half = 0; half < 2; ++half) {
             if (arrived && run < Filter::NR_TAPS)
               ++run;
-            valid[(ch * ticks + p * 2 + half) * 4 + f] = run == Filter::NR_TAPS;
+            slot.output.valid[(ch * ticks + p * 2 + half) * 4 + f] =
+                run == Filter::NR_TAPS;
           }
           last = {stamp[0], stamp[1]};
         }
       }
-      timing.select({blocks, ch, 0, 0, 0}, {1, 1, packets, 4, 2})
-          .write_raw(&data.timing[ch][1][0][0]);
-      arrivals.select({blocks, ch, 0, 0}, {1, 1, packets, 4})
-          .write_raw(mask.data());
     }
-    const auto gpu_start = Clock::now();
-    channelizer.process(data, valid.data());
-    const auto output_start = Clock::now();
-    iq.select({blocks, 0, 0, 0, 0, 0}, {1, 8, ticks, columns, bins, 2})
-        .write_raw(reinterpret_cast<const int8_t *>(channelizer.iq.data()));
-    scales.select({blocks, 0, 0, 0}, {1, 8, ticks / scale_ticks, columns})
-        .write_raw(channelizer.scales.data());
-    fine_valid.select({blocks, 0, 0, 0}, {1, 8, ticks, 4})
-        .write_raw(valid.data());
-    extend(seq, blocks + 1);
-    seq.select({blocks}, {1}).write_raw(&data.start_seq_id);
-    committed.write(uint64_t(blocks + 1));
-    const auto end = Clock::now();
-    using Milliseconds = std::chrono::duration<double, std::milli>;
-    std::lock_guard<std::mutex> lock(mutex);
-    if (!blocks)
-      timing_stats.first = start;
-    timing_stats.last = end;
-    timing_stats.max_block_ms =
-        std::max(timing_stats.max_block_ms, Milliseconds(end - start).count());
-    timing_stats.max_channelize_ms =
-        std::max(timing_stats.max_channelize_ms,
-                 Milliseconds(output_start - gpu_start).count());
-    timing_stats.max_output_ms = std::max(
-        timing_stats.max_output_ms, Milliseconds(end - output_start).count());
-    ++blocks;
+    slot.gpu_start = Clock::now();
+    channelizer.process(data, slot.output);
+    slot.gpu_end = Clock::now();
   }
 
-  VoltageChannelizer channelizer;
-  size_t columns;
+  double append(const Slot &slot) {
+    extend(iq, blocks + 1);
+    extend(scales, blocks + 1);
+    extend(arrivals, blocks + 1);
+    extend(timing, blocks + 1);
+    extend(fine_valid, blocks + 1);
+    timing.select({blocks, 0, 0, 0, 0}, {1, 8, packets, 4, 2})
+        .write_raw(slot.packet_time.data());
+    arrivals.select({blocks, 0, 0, 0}, {1, 8, packets, 4})
+        .write_raw(slot.arrived.data());
+    const auto iq_start = Clock::now();
+    iq.select({blocks, 0, 0, 0, 0, 0}, {1, 8, ticks, columns, bins, 2})
+        .write_raw(reinterpret_cast<const int8_t *>(slot.output.iq.data()));
+    const auto iq_end = Clock::now();
+    scales.select({blocks, 0, 0, 0}, {1, 8, ticks / scale_ticks, columns})
+        .write_raw(slot.output.scales.data());
+    fine_valid.select({blocks, 0, 0, 0}, {1, 8, ticks, 4})
+        .write_raw(slot.output.valid.data());
+    extend(seq, blocks + 1);
+    seq.select({blocks}, {1}).write_raw(&slot.first_sample);
+    committed.write(uint64_t(blocks + 1));
+    return Milliseconds(iq_end - iq_start).count();
+  }
+
+  void record_timing(const Slot &slot, Clock::time_point output_start,
+                     Clock::time_point end, double iq_ms) {
+    if (!blocks)
+      timing_stats.first = slot.start;
+    else if (slot.gpu_start < timing_stats.last &&
+             slot.gpu_end > timing_stats.last_output_start)
+      ++timing_stats.overlap_blocks;
+    timing_stats.last_output_start = output_start;
+    timing_stats.last = end;
+    const double gpu_ms = Milliseconds(slot.gpu_end - slot.gpu_start).count();
+    const double output_ms = Milliseconds(end - output_start).count();
+    timing_stats.channelize_ms += gpu_ms;
+    timing_stats.output_ms += output_ms;
+    timing_stats.iq_ms += iq_ms;
+    timing_stats.max_block_ms = std::max(
+        timing_stats.max_block_ms, Milliseconds(end - slot.start).count());
+    timing_stats.max_channelize_ms =
+        std::max(timing_stats.max_channelize_ms, gpu_ms);
+    timing_stats.max_output_ms =
+        std::max(timing_stats.max_output_ms, output_ms);
+  }
+
   std::array<uint64_t, 2> previous[8][4]{};
   unsigned consecutive[8][4]{};
   HighFive::DataSet iq, scales, fine_valid, arrivals, timing, seq;

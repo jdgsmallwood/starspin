@@ -293,7 +293,7 @@ def hdf5_fault_library(tmp_path_factory):
 
 
 @pytest.mark.parametrize("recording", ["codif"], indirect=True)
-@pytest.mark.parametrize("fault", ["pause", "overflow", "error"])
+@pytest.mark.parametrize("fault", ["pause", "overflow", "error", "metadata"])
 def test_disk_write_preserves_committed_data(recording, fault, hdf5_fault_library):
     directory, args, _, _, first_count, first_ns, _ = recording
     args = args.copy()
@@ -343,7 +343,13 @@ def test_disk_write_preserves_committed_data(recording, fault, hdf5_fault_librar
 
     assert rc == (0 if fault == "pause" else 1), log.read_text()
     capacity = int(os.environ.get("STARSPIN_VOLTAGE_BUFFERS", "64")) - 2
-    assert f"Voltage writer: queue=0/{capacity}" in log.read_text()
+    _, marker, summary = log.read_text().rpartition(
+        f"Voltage writer: queue=0/{capacity} "
+    )
+    assert marker, log.read_text()
+    stats = dict(field.split("=") for field in summary.splitlines()[0].split())
+    assert float(stats["avg_output_ms"]) >= float(stats["avg_iq_ms"]) > 0
+    assert float(stats["avg_channelize_ms"]) > 0
     with (
         h5py.File(directory / (fault + ".h5")) as out,
         h5py.File(directory / "out.h5") as ref,
@@ -352,13 +358,27 @@ def test_disk_write_preserves_committed_data(recording, fault, hdf5_fault_librar
         assert out.attrs["finished"] == (fault == "pause")
         assert out.attrs["writer_overflow"] == (fault == "overflow")
         blocks = int(out.attrs["blocks_written"])
-        if fault == "error":
+        assert int(stats["blocks"]) == blocks
+        if fault in ("error", "metadata"):
             assert blocks == 1 and out["iq"].shape[0] == 2
         elif fault == "overflow":
             # The first write was held until intake stopped. Every available
             # slot must have been filled and then committed in order.
             assert blocks == capacity
-            assert f"peak={capacity}" in log.read_text()
+            assert int(stats["peak"]) == capacity
+            if capacity > 2:
+                # The blocked write and subsequent backlog exercise both slots.
+                assert 0 < int(stats["overlap_blocks"]) < blocks
+                # Block 2 reuses slot 0. The 520-packet replay restarts 16
+                # fine ticks into that block. Skip one scale group for FIR
+                # startup, then compare the repeated data with the reference.
+                for name in ("iq", "fine_valid"):
+                    np.testing.assert_array_equal(
+                        out[name][2, :, 32:], ref[name][0, :, 16:496]
+                    )
+                np.testing.assert_array_equal(
+                    out["scale"][2, :, 2:], ref["scale"][0, :, 1:31]
+                )
         else:
             assert blocks == ref.attrs["blocks_written"]
         # Compare every committed block covered by the finite reference,
