@@ -406,3 +406,93 @@ def test_disk_write_preserves_committed_data(recording, fault, hdf5_fault_librar
             offsets = np.broadcast_to(offsets, arrived.shape)[arrived]
             np.testing.assert_array_equal(measured[:, 0], first_count + offsets)
             np.testing.assert_array_equal(measured[:, 1], first_ns + 1080 * offsets)
+
+
+@pytest.mark.parametrize("recording", ["codif"], indirect=True)
+def test_direct_raw(recording):
+    directory, original, *_ = recording
+    args = original.copy()
+    args[args.index("-v") + 1] = "direct.hdf5"
+    subprocess.run(args + ["--direct-raw"], cwd=directory, check=True, timeout=120)
+    raw = directory / "direct.raw"
+    with (
+        h5py.File(directory / "direct.hdf5") as meta,
+        h5py.File(directory / "out.h5") as ref,
+    ):
+        attrs = meta.attrs
+        assert attrs["format"] == "lambda-fine-raw-v1"
+        assert attrs["finished"] == 1 and attrs["writer_overflow"] == 0
+        assert attrs["output_huge_pages"] in (0, 1)
+        assert "iq" not in meta
+        stride = int(attrs["raw_block_bytes"])
+        assert raw.stat().st_size == stride * int(attrs["blocks_written"]) == stride * 2
+        offset = 0
+        arrays = {}
+        for name in (
+            "packet_time",
+            "arrived",
+            "iq",
+            "scale",
+            "fine_valid",
+            "first_sample",
+        ):
+            assert attrs["raw_offset_" + name] == offset
+            ds = ref[name]
+            count = int(np.prod(ds.shape[1:]))
+            arrays[name] = np.stack(
+                [
+                    np.fromfile(
+                        raw, dtype=ds.dtype, count=count, offset=block * stride + offset
+                    ).reshape(ds.shape[1:])
+                    for block in range(2)
+                ]
+            )
+            offset += (count * ds.dtype.itemsize + 4095) // 4096 * 4096
+        assert offset == stride
+        # Independent unpaced replays can start a few packet frames apart.
+        first = arrays["first_sample"]
+        assert int(first[1]) - int(first[0]) == 256 * 64
+        np.testing.assert_array_equal(arrays["packet_time"][:, 0, 0, 0, 0], first)
+        assert np.all(arrays["arrived"][:, 0])
+        assert np.all(arrays["fine_valid"][1, 0])
+        assert np.any(arrays["iq"]) and np.all(np.isfinite(arrays["scale"]))
+        compare_replays(arrays, ref)
+
+
+def compare_replays(arrays, ref):
+    # Different start packets move the 16-tick scale boundaries. Compare
+    # dequantised I/Q to within the sum of the two half-step uncertainties.
+    delta = int(ref["first_sample"][0]) - int(arrays["first_sample"][0])
+    if not delta:
+        for name, actual in arrays.items():
+            np.testing.assert_array_equal(actual, ref[name][:])
+        return
+    assert delta % 64 == 0 and abs(delta) <= 8 * 64
+    left, right = max(0, delta // 64), max(0, -delta // 64)
+    packets = 512 - max(left, right)
+
+    def series(source, name, ch):
+        ds = source[name]
+        return ds[:, ch].reshape(-1, *ds.shape[3:])
+
+    def volts(source, start, ch):
+        # Skip startup filter history in both streams.
+        span = slice(2 * start + 15, 2 * (start + packets))
+        scale = series(source, "scale", ch).repeat(16, axis=0)[span, :, None, None]
+        return series(source, "iq", ch)[span] * scale, scale
+
+    for ch in range(8):
+        for name in ("packet_time", "arrived", "fine_valid"):
+            factor = 2 if name == "fine_valid" else 1
+            skip = 15 if factor == 2 else 0
+            np.testing.assert_array_equal(
+                series(arrays, name, ch)[
+                    left * factor + skip : (left + packets) * factor
+                ],
+                series(ref, name, ch)[
+                    right * factor + skip : (right + packets) * factor
+                ],
+            )
+        x, dx = volts(arrays, left, ch)
+        y, dy = volts(ref, right, ch)
+        assert np.all(np.abs(x - y) <= 0.501 * (dx + dy) + 1e-3)

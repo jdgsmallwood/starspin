@@ -21,24 +21,27 @@ __global__ void prepare_filter(const char2 *raw, const int16_t *scale,
       make_float2(v.x * gain, v.y * gain);
 }
 
+constexpr size_t iq_count(size_t columns) { return 8 * ticks * columns * bins; }
+constexpr size_t scale_count(size_t columns) {
+  return 8 * (ticks / scale_ticks) * columns;
+}
+
 // Each block owns its transfer destinations until the disk writer is done.
 struct ChannelizedBlock {
   explicit ChannelizedBlock(size_t columns)
-      : iq(8 * ticks * columns * bins),
-        scales(8 * (ticks / scale_ticks) * columns) {}
+      : iq(iq_count(columns)), scales(scale_count(columns)) {}
 
-  cuda_util::PinnedVector<char2> iq;
-  cuda_util::PinnedVector<float> scales;
+  cuda_util::TransferBuffer<char2> iq;
+  cuda_util::TransferBuffer<float> scales;
   std::array<uint8_t, 8 * ticks * 4> valid;
 };
 
 class VoltageChannelizer {
 public:
-  VoltageChannelizer(const std::vector<int> &streams,
-                     const ChannelizedBlock &layout)
+  explicit VoltageChannelizer(const std::vector<int> &streams)
       : columns(streams.size()), filter(0),
-        d_iq(make_device_ptr<char2>(layout.iq.size() * sizeof(char2))),
-        d_scales(make_device_ptr<float>(layout.scales.size() * sizeof(float))),
+        d_iq(make_device_ptr<char2>(iq_count(columns) * sizeof(char2))),
+        d_scales(make_device_ptr<float>(scale_count(columns) * sizeof(float))),
         d_streams(make_device_ptr<int>(columns * sizeof(int))) {
     CUDA_CHECK(cudaMemset(input.get(), 0, sizeof(Filter::FilterInputType)));
     CUDA_CHECK(cudaMemcpy(d_streams.get(), streams.data(),

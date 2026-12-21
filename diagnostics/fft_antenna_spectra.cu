@@ -1,3 +1,4 @@
+#include "spatial/stream_file.hpp"
 #include "spatial/common.hpp"
 #include "spatial/observing_run.hpp"
 
@@ -61,7 +62,8 @@ int main(int argc, char *argv[]) {
         make_default_filename("antenna_fft", args.min_freq_channel,
                               num_lambda_channels, args.fpga_id_vec);
   }
-  HighFive::File output_file(args.output_filename, HighFive::File::Truncate);
+  HighFive::File output_file(args.output_filename, HighFive::File::Truncate,
+                             spatial::stream_file_access(args.output_filename));
 
   auto fft_writer =
       std::make_unique<HDF5FFTWriter<Config::MultiChannelAntennaFFTOutputType>>(

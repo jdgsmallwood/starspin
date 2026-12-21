@@ -120,6 +120,35 @@ calibrated beams, selecting the coarse or fine gain loader and receiver order
 required by the caller. `BeamSteering` owns an immutable calibration snapshot
 copied at construction so moving it into a pipeline keeps the gains valid.
 
+### Disk output and buffer ownership
+
+`BufferedOutput` sends GPU transfers into slots owned by each writer's
+fixed-size ring. The HDF5 beam, visibility, FFT, beam FFT, eigenvalue
+and projection writers request transparent huge pages for the ring in
+`include/spatial/transfer_buffer.hpp`. The allocator first touches an aligned
+mapping before registering it with CUDA. If the mapping or registration
+fails it uses CUDA-allocated pinned memory. The kernel can also back an
+advised mapping with regular pages. The allocation log reports the observed
+backing at registration. Other writers keep ordinary CUDA pinning.
+The writer drains ready slots before releasing the ring and its CUDA pins.
+
+HDF5 file creation selects the driver through `stream_file_access`.
+The default uses the HDF5 direct driver on Linux ext4 and XFS when built
+with that driver. Set `STARSPIN_HDF5_IO=buffered` to disable it or
+`STARSPIN_HDF5_IO=direct` to require it. This choice is independent of
+host memory backing. A failed write stops the operation without recreating
+the file.
+
+The voltage recorder has a separate two-slot queue after the channelizer.
+Each slot owns its pinned I/Q and scale buffers until the disk thread
+finishes writing that block. With `--direct-raw` the six per-block arrays
+go to a new sibling raw file via direct writes with 4 KiB padding. A
+buffered HDF5 sidecar holds the layout, stream mapping, counters and audit.
+The writer advances `blocks_written` after the last field and sets
+`finished` only after syncing and closing the payload and checking for
+errors. Without that option the native recorder keeps all datasets in HDF5.
+See [voltage layout and completion checks](starspin-output.md#eight-channel-antenna-voltage-recorder).
+
 ### CPU worker handoff
 
 `ProcessorState` splits each producer packet range across the coordinator thread

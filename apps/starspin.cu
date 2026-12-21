@@ -14,6 +14,7 @@
 #define NR_OBSERVING_FINE_CHANNEL_EDGE_TRIM 0
 #endif
 
+#include "spatial/stream_file.hpp"
 #include "spatial/common.hpp"
 #include "spatial/observing_run.hpp"
 #include "spatial/starspin_monitor.hpp"
@@ -240,8 +241,9 @@ int main(int argc, char *argv[]) {
     write_stream_mapping_csv(args, audit_sidecar_filename(args.output_filename),
                              nr_lambda_receivers_per_packet,
                              nr_lambda_polarizations);
-    hdf5 = std::make_unique<HighFive::File>(args.output_filename,
-                                            HighFive::File::Truncate);
+    hdf5 = std::make_unique<HighFive::File>(
+        args.output_filename, HighFive::File::Truncate,
+        spatial::stream_file_access(args.output_filename));
     auto &vis_file = *hdf5;
     vis_file.createAttribute<int>("correlation_blocks_per_integration",
                                   nr_correlation_blocks_to_integrate);

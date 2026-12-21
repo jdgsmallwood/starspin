@@ -115,8 +115,32 @@ filename:
 build/apps/record_voltages_4_8 -i 0,1,2,3 --capture-backend ibverbs \
   -c "$STATION_CONFIG" --stream-antenna-map "$STREAM_MAP" \
   -y "$BOOT_DELAYS" -f "$FIRST_COARSE" --obs-length 1000 \
-  -v "$CAPTURE_DIR/fine-iq.h5"
+  --direct-raw -v "$CAPTURE_DIR/fine-iq.hdf5"
 ```
+
+The commissioning runner supplies the delay file, generating zero offsets
+when omitted. The standalone binary still looks for `alveo_delays.json`
+unless you pass `-y`. Use measured offsets for coherent work.
+
+With `--direct-raw`, keep `fine-iq.raw` alongside `fine-iq.hdf5`. The HDF5
+metadata file identifies `lambda-fine-raw-v1`, the stream map and calibration.
+Its `raw_ticks` and `raw_streams` give the time and stream dimensions.
+The raw file contains fixed-length blocks of `raw_block_bytes` bytes. Each
+block contains `packet_time`, `arrived`, `iq`, `scale`, `fine_valid` and
+`first_sample` in that order, in C order with little-endian numbers.
+Each array starts at its `raw_offset_<field>` and ends with zero padding
+to a 4096-byte boundary. Packet times and counters are uint64, flags uint8.
+The shapes match one block of the datasets below. Use the commissioning
+reader `starspin_voltage.open_raw` for a checked read-only NumPy mapping.
+Direct writes require O_DIRECT support. Check `output_huge_pages=1` to
+confirm huge pages for both CUDA-registered I/Q and scale buffer pairs.
+Ordinary pinned pages are usable if huge pages are unavailable.
+
+Omit `--direct-raw` for single-file HDF5 output. Streaming HDF5 writers use
+`STARSPIN_HDF5_IO=auto` by default. A Linux build with HDF5 direct support
+uses the direct driver on ext4 and XFS and buffered I/O elsewhere.
+Use `buffered` or `direct` to force a driver. Direct mode fails if unavailable.
+The choice is logged and has no effect on the HDF5 reader API.
 
 The recorder applies packet scale factors, runs the 16-tap, 32-bin polyphase
 filter on each coarse channel, and retains FFT-shifted bins 3–29. Eight coarse
@@ -126,7 +150,7 @@ antenna voltages for offline calibration and delay correction. With a stream
 map, the file stores the connected raw inputs in hardware order; without one, it
 stores all 80 polarization streams.
 
-| HDF5 field | Interpretation |
+| Field | Interpretation |
 | --- | --- |
 | `iq` | Signed 8-bit I/Q indexed by block, coarse channel, fine time, saved stream, retained bin, and I/Q. |
 | `scale` | Float32 factor indexed by block, coarse channel, group of 16 fine times, and saved stream. Multiply I and Q by this factor to recover channelized voltages in native units to the nearest quantization step. |
@@ -159,7 +183,7 @@ times never enter either calculation.
 fine-channel I/Q (900 MB/s for 36 dual-polarization antennas, or ~0.913 TB per
 1,000 s including scales and flags; ~1.013 TB for all 80 streams, plus HDF5
 overhead). One thread channelizes blocks in order so the fine filter retains
-its history. A second thread writes the previous block to HDF5. Two reusable
+its history. A second thread writes the previous block to disk. Two reusable
 output buffers hold I/Q and scales in pinned host memory (about 31 MiB total
 for 72 streams). The writer saves packet times and arrival flags in one write
 per dataset across all eight channels. It releases each assembly buffer after
@@ -187,10 +211,10 @@ falling behind.
 | Log field | Meaning |
 | --- | --- |
 | `avg_channelize_ms`, `max_channelize_ms` | GPU channelization including transfers. |
-| `avg_output_ms`, `max_output_ms` | All HDF5 work per block, from extending the datasets through updating `blocks_written`. |
+| `avg_output_ms`, `max_output_ms` | All output work per block through updating `blocks_written`. |
 | `avg_iq_ms` | Portion of the output time spent writing I/Q. |
 | `max_block_ms` | Longest time from preparing the packet flags to committing that block, including any wait for the previous write. |
-| `overlap_blocks` | Number of committed blocks whose channelization ran during the previous block's HDF5 output. This can stay low when both stages finish before the next block arrives. |
+| `overlap_blocks` | Number of committed blocks whose channelization ran during the previous block's output. This can stay low when both stages finish before the next block arrives. |
 
 **Reading interrupted recordings.** Read only block indices below
 `blocks_written`. The recorder writes each I/Q chunk in full and disables

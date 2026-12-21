@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "spatial/writers.hpp"
+#include "spatial/stream_file.hpp"
 
 namespace {
 struct RingTestBlock {
@@ -31,6 +32,27 @@ public:
   int flushes = 0;
 };
 } // namespace
+
+TEST(WriterRingTest, PinnedOutputPreservesSlotConstruction) {
+  struct Slot {
+    int value = 42;
+    bool ready = false;
+  };
+  for (bool prefer_thp : {false, true}) {
+    cuda_util::TransferBuffer<Slot> slots(16, prefer_thp);
+    EXPECT_EQ(slots[15].value, 42);
+    EXPECT_FALSE(slots[0].ready);
+    cudaPointerAttributes attributes{};
+    ASSERT_EQ(cudaPointerGetAttributes(&attributes, slots.data()), cudaSuccess);
+    EXPECT_EQ(attributes.type, cudaMemoryTypeHost);
+    if (slots.huge_pages())
+      EXPECT_EQ(reinterpret_cast<uintptr_t>(slots.data()) % (2 * 1024 * 1024),
+                0u);
+  }
+  EXPECT_THROW(
+      cuda_util::TransferBuffer<Slot>(std::numeric_limits<size_t>::max()),
+      std::bad_array_new_length);
+}
 
 TEST(WriterRingTest, RejectsSizesWithoutUsableCapacity) {
   EXPECT_THROW(RingTestWriter(-1), std::invalid_argument);
@@ -155,7 +177,8 @@ template <typename T> void fill_arrivals_data(T &arrivals_data, bool seed) {
 TEST(HDF5BeamWriterTest, WritesBeamAndArrivalsAndSeq) {
   TempHdf5File temp;
   const std::string &filename = temp.path;
-  HighFive::File file(filename, HighFive::File::Truncate);
+  HighFive::File file(filename, HighFive::File::Truncate,
+                      spatial::stream_file_access(filename));
 
   HDF5BeamWriter<MockT::BeamOutputType, MockT::ArrivalOutputType> writer(file);
 
@@ -176,7 +199,8 @@ TEST(HDF5BeamWriterTest, WritesBeamAndArrivalsAndSeq) {
   writer.flush();
 
   // Reopen and verify
-  HighFive::File verify_file(filename, HighFive::File::ReadOnly);
+  HighFive::File verify_file(filename, HighFive::File::ReadOnly,
+                             spatial::stream_file_access(filename));
 
   auto beam_ds = verify_file.getDataSet("beam_data");
   auto beam_dims = beam_ds.getDimensions();
@@ -205,7 +229,8 @@ TEST(HDF5BeamWriterTest, WritesBeamAndArrivalsAndSeq) {
 TEST(HDF5BeamWriterTest, WritesAdaptiveComplexHalfBeamDataWithExpectedLayout) {
   TempHdf5File temp;
   const std::string &filename = temp.path;
-  HighFive::File file(filename, HighFive::File::Truncate);
+  HighFive::File file(filename, HighFive::File::Truncate,
+                      spatial::stream_file_access(filename));
 
   using BeamT = AdaptiveWriterMockT::BeamOutputType;
   using ArrivalsT = AdaptiveWriterMockT::ArrivalOutputType;
@@ -226,7 +251,8 @@ TEST(HDF5BeamWriterTest, WritesAdaptiveComplexHalfBeamDataWithExpectedLayout) {
   writer.drain_ready_blocks();
   writer.flush();
 
-  HighFive::File verify_file(filename, HighFive::File::ReadOnly);
+  HighFive::File verify_file(filename, HighFive::File::ReadOnly,
+                             spatial::stream_file_access(filename));
   auto beam_ds = verify_file.getDataSet("beam_data");
   const auto dims = beam_ds.getDimensions();
   ASSERT_EQ(dims.size(), 6u);
@@ -253,7 +279,8 @@ TEST(HDF5BeamWriterTest, WritesAdaptiveComplexHalfBeamDataWithExpectedLayout) {
 TEST(HDF5BeamWriterTest, BatchesAdaptiveComplexHalfBeamBlocksInOrder) {
   TempHdf5File temp;
   const std::string &filename = temp.path;
-  HighFive::File file(filename, HighFive::File::Truncate);
+  HighFive::File file(filename, HighFive::File::Truncate,
+                      spatial::stream_file_access(filename));
 
   using BeamT = AdaptiveWriterMockT::BeamOutputType;
   using ArrivalsT = AdaptiveWriterMockT::ArrivalOutputType;
@@ -287,7 +314,8 @@ TEST(HDF5BeamWriterTest, BatchesAdaptiveComplexHalfBeamBlocksInOrder) {
   writer.drain_ready_blocks();
   writer.flush();
 
-  HighFive::File verify_file(filename, HighFive::File::ReadOnly);
+  HighFive::File verify_file(filename, HighFive::File::ReadOnly,
+                             spatial::stream_file_access(filename));
   auto beam_ds = verify_file.getDataSet("beam_data");
   const auto dims = beam_ds.getDimensions();
   ASSERT_EQ(dims[0], 2u);
@@ -330,7 +358,8 @@ TEST(HDF5BeamWriterTest, BatchesAdaptiveComplexHalfBeamBlocksInOrder) {
 TEST(HDF5BeamWriterTest, WritesArrivalsValuesCorrectly) {
   TempHdf5File temp;
   const std::string &filename = temp.path;
-  HighFive::File file(filename, HighFive::File::Truncate);
+  HighFive::File file(filename, HighFive::File::Truncate,
+                      spatial::stream_file_access(filename));
 
   using BeamT = AdaptiveWriterMockT::BeamOutputType;
   using ArrivalsT = AdaptiveWriterMockT::ArrivalOutputType;
@@ -351,7 +380,8 @@ TEST(HDF5BeamWriterTest, WritesArrivalsValuesCorrectly) {
   writer.drain_ready_blocks();
   writer.flush();
 
-  HighFive::File verify_file(filename, HighFive::File::ReadOnly);
+  HighFive::File verify_file(filename, HighFive::File::ReadOnly,
+                             spatial::stream_file_access(filename));
   auto arrivals_ds = verify_file.getDataSet("arrivals");
 
   constexpr size_t n = sizeof(ArrivalsT) / sizeof(bool);
@@ -365,7 +395,8 @@ TEST(HDF5BeamWriterTest, WritesArrivalsValuesCorrectly) {
 TEST(HDF5VisibilitiesWriterTest, WritesVisibilities) {
   TempHdf5File temp;
   const std::string &filename = temp.path;
-  HighFive::File file(filename, HighFive::File::Truncate);
+  HighFive::File file(filename, HighFive::File::Truncate,
+                      spatial::stream_file_access(filename));
 
   const int min_channel = 98;
   const int max_channel = 105;
@@ -392,7 +423,8 @@ TEST(HDF5VisibilitiesWriterTest, WritesVisibilities) {
   writer.flush();
 
   // Reopen and verify
-  HighFive::File verify_file(filename, HighFive::File::ReadOnly);
+  HighFive::File verify_file(filename, HighFive::File::ReadOnly,
+                             spatial::stream_file_access(filename));
 
   auto vis_ds = verify_file.getDataSet("visibilities");
   auto vis_dims = vis_ds.getDimensions();
@@ -472,7 +504,8 @@ TEST(HDF5VisibilitiesWriterTest, WritesVisibilities) {
 TEST(HDF5VisibilitiesWriterTest, WritesVisibilitiesMultiBlock) {
   TempHdf5File temp;
   const std::string &filename = temp.path;
-  HighFive::File file(filename, HighFive::File::Truncate);
+  HighFive::File file(filename, HighFive::File::Truncate,
+                      spatial::stream_file_access(filename));
 
   const std::unordered_map<int, int> antenna_map = {
       {0, 35}, {1, 7}, {2, -1}, {3, -1}};
@@ -499,7 +532,8 @@ TEST(HDF5VisibilitiesWriterTest, WritesVisibilitiesMultiBlock) {
   write_block(vis_b, 20, 28);
   writer.flush();
 
-  HighFive::File verify_file(filename, HighFive::File::ReadOnly);
+  HighFive::File verify_file(filename, HighFive::File::ReadOnly,
+                             spatial::stream_file_access(filename));
 
   auto vis_ds = verify_file.getDataSet("visibilities");
   auto dims = vis_ds.getDimensions();
@@ -569,7 +603,8 @@ TEST(HDF5VisibilitiesWriterTest,
      OptionalMonitoringObservesCompletedAndWrittenBlocks) {
   TempHdf5File temp;
   const std::string &filename = temp.path;
-  HighFive::File file(filename, HighFive::File::Truncate);
+  HighFive::File file(filename, HighFive::File::Truncate,
+                      spatial::stream_file_access(filename));
   HDF5VisibilitiesWriter<MockT::VisibilitiesOutputType> writer(file, 0, 0,
                                                                nullptr, 2);
   int observed = 0;
@@ -593,7 +628,8 @@ TEST(HDF5VisibilitiesWriterTest,
 TEST(HDF5EigenWriterTest, DimensionLabelsAreCommaSeparated) {
   const auto filename = make_temp_hdf5_file();
   {
-    HighFive::File file(filename, HighFive::File::Truncate);
+    HighFive::File file(filename, HighFive::File::Truncate,
+                        spatial::stream_file_access(filename));
     using Values = float[2][2][4];
     using Vectors = std::complex<float>[2][2][4][4];
     HDF5EigenWriter<Values, Vectors> writer(file, /*deflate_level=*/0,
@@ -612,7 +648,8 @@ TEST(HDF5EigenWriterTest, DimensionLabelsAreCommaSeparated) {
 TEST(HDF5BeamFFTWriterTest, FlushOnEmptyBufferSucceeds) {
   const auto filename = make_temp_hdf5_file();
   {
-    HighFive::File file(filename, HighFive::File::Truncate);
+    HighFive::File file(filename, HighFive::File::Truncate,
+                        spatial::stream_file_access(filename));
     using FFT = float[2][2][1][4];
     HDF5BeamFFTWriter<FFT> writer(file, 0, 2, nullptr, /*num_blocks=*/2);
     EXPECT_NO_THROW(writer.flush());

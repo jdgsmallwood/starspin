@@ -1,3 +1,4 @@
+#include "spatial/stream_file.hpp"
 #include "spatial/common.hpp"
 #include <chrono>
 #include <cstring>
@@ -53,7 +54,8 @@ WriterBenchResult run_writers_bench(double duration_s, int num_blocks,
   {
     const std::string filename =
         output_dir + "/bench_writers_vis_" + tag + ".h5";
-    HighFive::File file(filename, HighFive::File::Truncate);
+    HighFive::File file(filename, HighFive::File::Truncate,
+                        spatial::stream_file_access(filename));
     HDF5VisibilitiesWriter<typename Config::VisibilitiesOutputType> writer(
         file, 0, static_cast<int>(Config::NR_CHANNELS) - 1, nullptr,
         num_blocks);
@@ -91,7 +93,8 @@ WriterBenchResult run_writers_bench(double duration_s, int num_blocks,
   {
     const std::string filename =
         output_dir + "/bench_writers_eigen_" + tag + ".h5";
-    HighFive::File file(filename, HighFive::File::Truncate);
+    HighFive::File file(filename, HighFive::File::Truncate,
+                        spatial::stream_file_access(filename));
     HDF5EigenWriter<typename Config::EigenvalueOutputType,
                     typename Config::EigenvectorOutputType>
         writer(file, 0, num_blocks);
