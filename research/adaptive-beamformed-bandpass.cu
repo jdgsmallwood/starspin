@@ -1,3 +1,4 @@
+#include "spatial/stream_file.hpp"
 #include "spatial/beam_steering.hpp"
 #include "spatial/observing_run.hpp"
 
@@ -80,7 +81,8 @@ int main(int argc, char *argv[]) {
         make_default_filename("beam_fft", args.min_freq_channel,
                               num_lambda_channels, args.fpga_id_vec);
     fft_beam_file =
-        std::make_unique<HighFive::File>(filename, HighFive::File::Truncate);
+        std::make_unique<HighFive::File>(filename, HighFive::File::Truncate,
+                                         spatial::stream_file_access(filename));
     fft_writer = std::make_unique<HDF5BeamFFTWriter<FFTOutputType>>(
         *fft_beam_file, args.min_freq_channel,
         args.min_freq_channel + Config::NR_CHANNELS - 1);
@@ -106,7 +108,8 @@ int main(int argc, char *argv[]) {
           ? make_default_filename("beam", args.min_freq_channel,
                                   num_lambda_channels, args.fpga_id_vec)
           : args.beam_output_filename;
-  HighFive::File beam_file(beam_filename, HighFive::File::Truncate);
+  HighFive::File beam_file(beam_filename, HighFive::File::Truncate,
+                           spatial::stream_file_access(beam_filename));
   auto beam_writer = std::make_unique<HDF5BeamWriter<
       BeamOutputType, Config::ArrivalsOutputType, EigenmodeCounts>>(beam_file);
 

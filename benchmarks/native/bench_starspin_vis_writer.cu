@@ -1,5 +1,6 @@
 // Measure the HDF5 visibility writer with 28- and 27-bin starspin output
 // layouts without packet capture or GPU processing.
+#include "spatial/stream_file.hpp"
 #include "spatial/common.hpp"
 #include <chrono>
 #include <cstring>
@@ -18,7 +19,8 @@ void run(int blocks, const std::filesystem::path &directory) {
   constexpr size_t bytes = sizeof(typename T::VisibilitiesOutputType);
   const auto begin = std::chrono::steady_clock::now();
   {
-    HighFive::File file(file_path.string(), HighFive::File::Truncate);
+    HighFive::File file(file_path.string(), HighFive::File::Truncate,
+                        spatial::stream_file_access(file_path.string()));
     HDF5VisibilitiesWriter<typename T::VisibilitiesOutputType> writer(
         file, 0, 39, nullptr, 100, 0);
     writer.start();

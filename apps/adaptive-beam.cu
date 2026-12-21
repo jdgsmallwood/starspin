@@ -1,3 +1,4 @@
+#include "spatial/stream_file.hpp"
 #include "spatial/common.hpp"
 #include "spatial/observing_run.hpp"
 #include "spatial/run_audit.hpp"
@@ -129,7 +130,8 @@ int run_beam(CommonArgs args, const std::string &calibration, bool protect_sun,
           ? make_default_filename("beam", args.min_freq_channel,
                                   num_lambda_channels, args.fpga_id_vec)
           : args.beam_output_filename;
-  HighFive::File beam_file(beam_filename, HighFive::File::Excl);
+  HighFive::File beam_file(beam_filename, HighFive::File::Excl,
+                           spatial::stream_file_access(beam_filename));
   beam_file.createAttribute<std::string>(
       "decomposition", Mode == BeamformingMode::WeightsOnly ? "weights-only"
                        : Mode == BeamformingMode::Coarse    ? "coarse"
@@ -173,7 +175,8 @@ int run_beam(CommonArgs args, const std::string &calibration, bool protect_sun,
             ? make_default_filename("vis", args.min_freq_channel,
                                     num_lambda_channels, args.fpga_id_vec)
             : args.output_filename;
-    vis_file = std::make_unique<HighFive::File>(filename, HighFive::File::Excl);
+    vis_file = std::make_unique<HighFive::File>(
+        filename, HighFive::File::Excl, spatial::stream_file_access(filename));
     vis_file->createAttribute<std::string>(
         "decomposition", Mode == BeamformingMode::Coarse ? "coarse" : "fine");
     vis_file->createAttribute<std::string>("covariance_stage",

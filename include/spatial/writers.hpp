@@ -2,6 +2,7 @@
 
 #include "spatial/logging.hpp"
 #include "spatial/pinned_vector.hpp"
+#include "spatial/transfer_buffer.hpp"
 #include <array>
 #include <atomic>
 #include <charconv>
@@ -119,16 +120,19 @@ template <typename FFTOutputType> struct FFTBlock {
 };
 
 template <typename T> class Writer {
-public:
-  Writer(const std::ptrdiff_t buffer_size)
-      : buffer_size_(buffer_size), read_idx_(0), write_idx_(0) {
+  static size_t checked_slots(std::ptrdiff_t buffer_size) {
     // One slot stays empty to distinguish a full ring from an empty ring.
     if (buffer_size < 2) {
       throw std::invalid_argument(
           "Writer ring buffer requires at least 2 slots");
     }
-    blocks_.resize(buffer_size);
+    return static_cast<size_t>(buffer_size);
   }
+
+public:
+  explicit Writer(std::ptrdiff_t buffer_size, bool request_thp = false)
+      : buffer_size_(checked_slots(buffer_size)), read_idx_(0), write_idx_(0),
+        blocks_(buffer_size_, request_thp) {}
 
   virtual ~Writer() { stop(); }
 
@@ -201,7 +205,7 @@ protected:
   size_t buffer_size_;
   std::atomic<size_t> read_idx_;
   std::atomic<size_t> write_idx_;
-  cuda_util::PinnedVector<T> blocks_;
+  cuda_util::TransferBuffer<T> blocks_;
 
 private:
   void drain_loop() {
@@ -235,7 +239,8 @@ template <typename BeamT, typename ArrivalsT, typename TCount = std::nullptr_t>
 class BeamWriter : public Writer<BeamBlock<BeamT, ArrivalsT, TCount>> {
 public:
   using BlockType = BeamBlock<BeamT, ArrivalsT, TCount>;
-  BeamWriter(const int num_blocks = 100) : Writer<BlockType>(num_blocks){};
+  BeamWriter(const int num_blocks = 100, bool request_thp = false)
+      : Writer<BlockType>(num_blocks, request_thp){};
   virtual ~BeamWriter() = default;
   virtual const char *writer_name() const override { return "BeamWriter"; };
   using Writer<BlockType>::register_block;
@@ -282,8 +287,8 @@ template <typename VisibilitiesOutputType>
 class VisibilitiesWriter : public Writer<VisBlock<VisibilitiesOutputType>> {
 public:
   using BlockType = VisBlock<VisibilitiesOutputType>;
-  VisibilitiesWriter(const int num_blocks = 100)
-      : Writer<BlockType>(num_blocks){};
+  VisibilitiesWriter(const int num_blocks = 100, bool request_thp = false)
+      : Writer<BlockType>(num_blocks, request_thp){};
   virtual ~VisibilitiesWriter() = default;
   virtual const char *writer_name() const override { return "VisWriter"; };
   using Writer<BlockType>::register_block;
@@ -312,7 +317,8 @@ template <typename TVal, typename TVec, typename TCount = std::nullptr_t>
 class EigenWriter : public Writer<EigenBlock<TVal, TVec, TCount>> {
 public:
   using BlockType = EigenBlock<TVal, TVec, TCount>;
-  EigenWriter(const int num_blocks = 100) : Writer<BlockType>(num_blocks){};
+  EigenWriter(const int num_blocks = 100, bool request_thp = false)
+      : Writer<BlockType>(num_blocks, request_thp){};
   virtual ~EigenWriter() = default;
   virtual const char *writer_name() const override { return "EigenWriter"; };
   using Writer<BlockType>::register_block;
@@ -352,7 +358,8 @@ public:
 template <typename T> class FFTWriter : public Writer<FFTBlock<T>> {
 public:
   using BlockType = FFTBlock<T>;
-  FFTWriter(const int num_blocks = 100) : Writer<BlockType>(num_blocks){};
+  FFTWriter(const int num_blocks = 100, bool request_thp = false)
+      : Writer<BlockType>(num_blocks, request_thp){};
   virtual ~FFTWriter() = default;
   virtual const char *writer_name() const override { return "FFTWriter"; };
   using Writer<BlockType>::register_block;
@@ -396,8 +403,8 @@ class HDF5BeamWriter : public BeamWriter<BeamT, ArrivalsT, TCount> {
 public:
   HDF5BeamWriter(HighFive::File &file, const int num_blocks = 100,
                  const int deflate_level = 0)
-      : BeamWriter<BeamT, ArrivalsT, TCount>(num_blocks), file_(file),
-        batch_size_(num_blocks) {
+      : BeamWriter<BeamT, ArrivalsT, TCount>(num_blocks, /*request_thp=*/true),
+        file_(file), batch_size_(num_blocks) {
     using namespace HighFive;
     arrivals_element_count_ = sizeof(ArrivalsT) / sizeof(bool);
     beam_storage_element_count_ = sizeof(BeamT) / sizeof(beam_storage_type);
@@ -594,7 +601,7 @@ public:
                 const int max_channel,
                 const std::unordered_map<int, int> *antenna_map = nullptr,
                 const int num_blocks = 100)
-      : FFTWriter<T>(num_blocks), file_(file),
+      : FFTWriter<T>(num_blocks, /*request_thp=*/true), file_(file),
         element_count_(sizeof(T) /
                        sizeof(typename std::remove_all_extents<T>::type)) {
     using namespace HighFive;
@@ -671,7 +678,7 @@ public:
       const std::unordered_map<int, int> *antenna_map = nullptr,
       const int num_blocks = 100, const int deflate_level = 0,
       const bool zero_negative_antenna_slots = true)
-      : VisibilitiesWriter<T>(num_blocks), file_(file),
+      : VisibilitiesWriter<T>(num_blocks, /*request_thp=*/true), file_(file),
         // HDF5 chunks must be smaller than 4 GiB. A bounded chunk also keeps
         // large-channel Starspin output writes and staging memory manageable.
         batch_size_(std::min<size_t>(
@@ -1435,7 +1442,8 @@ class HDF5ProjectionEigenWriter : public EigenWriter<TVal, TVec, TCount> {
 public:
   explicit HDF5ProjectionEigenWriter(HighFive::File &file,
                                      const int num_blocks = 100)
-      : EigenWriter<TVal, TVec, TCount>(num_blocks), file_(file) {
+      : EigenWriter<TVal, TVec, TCount>(num_blocks, /*request_thp=*/true),
+        file_(file) {
     using namespace HighFive;
 
     vec_dims_ = get_array_dims<TVec>();
@@ -1539,7 +1547,8 @@ public:
                     const int max_channel,
                     const std::unordered_map<int, int> *antenna_map = nullptr,
                     const int num_blocks = 100)
-      : FFTWriter<T>(num_blocks), file_(file), batch_size_(num_blocks),
+      : FFTWriter<T>(num_blocks, /*request_thp=*/true), file_(file),
+        batch_size_(num_blocks),
         element_count_(sizeof(T) /
                        sizeof(typename std::remove_all_extents<T>::type)) {
     using namespace HighFive;
@@ -1652,8 +1661,8 @@ public:
   //               1-9 = zlib level (smaller files, slower).
   explicit HDF5EigenWriter(HighFive::File &file, int deflate_level = 0,
                            const int num_blocks = 100)
-      : EigenWriter<TVal, TVec, TCount>(num_blocks), file_(file),
-        batch_size_(num_blocks) {
+      : EigenWriter<TVal, TVec, TCount>(num_blocks, /*request_thp=*/true),
+        file_(file), batch_size_(num_blocks) {
     using namespace HighFive;
 
     val_dims_ = get_array_dims<TVal>();

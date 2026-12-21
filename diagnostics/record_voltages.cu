@@ -1,7 +1,9 @@
 // Direct-to-disk diagnostic for eight LAMBDA coarse channels.
 #include "pack_fine.cuh"
 #include "spatial/observing_run.hpp"
-#include "spatial/pinned_vector.hpp"
+#include "spatial/stream_file.hpp"
+#include "spatial/transfer_buffer.hpp"
+#include "voltage_raw.hpp"
 #include <chrono>
 #include <deque>
 #include <string_view>
@@ -82,24 +84,43 @@ HighFive::DataSet make_dataset(HighFive::File &file, const char *name,
 
 class VoltageRecorder final : public GPUPipeline {
 public:
-  VoltageRecorder(HighFive::File &file, const std::vector<int> &streams)
-      : columns(streams.size()), slots{Slot(columns), Slot(columns)},
-        channelizer(streams, slots[0].output),
-        iq(make_dataset<int8_t>(file, "iq", {1, 1, ticks, columns, bins, 2},
-                                "block,coarse,fine_time,stream,fine_bin,iq")),
-        scales(make_dataset<float>(file, "scale",
-                                   {1, 1, ticks / scale_ticks, columns},
-                                   "block,coarse,fine_time_group,stream")),
-        fine_valid(make_dataset<uint8_t>(file, "fine_valid", {1, 1, ticks, 4},
-                                         "block,coarse,fine_time,fpga")),
-        arrivals(make_dataset<uint8_t>(file, "arrived", {1, 1, packets, 4},
-                                       "block,coarse,packet,fpga")),
-        timing(make_dataset<uint64_t>(
-            file, "packet_time", {1, 1, packets, 4, 2},
-            "block,coarse,packet,fpga,counter_or_codif_ns")),
-        seq(make_dataset<uint64_t>(file, "first_sample", {1}, "block")),
+  VoltageRecorder(HighFive::File &file, const std::vector<int> &streams,
+                  const std::string &raw_metadata)
+      : columns(streams.size()),
+        channelizer(streams), slots{Slot(columns), Slot(columns)},
         committed(
-            file.createAttribute<uint64_t>("blocks_written", uint64_t{0})) {}
+            file.createAttribute<uint64_t>("blocks_written", uint64_t{0})) {
+    const bool thp = std::all_of(slots.begin(), slots.end(), [](const auto &s) {
+      return s.output.iq.huge_pages() && s.output.scales.huge_pages();
+    });
+    file.createAttribute<int>("output_huge_pages", int(thp));
+    std::cout << "Voltage output buffers: "
+              << (thp ? "CUDA registered THP" : "CUDA pinned, THP unconfirmed")
+              << std::endl;
+    if (!raw_metadata.empty()) {
+      raw = std::make_unique<voltage_recording::RawOutput>(raw_metadata, file,
+                                                           ticks, columns);
+      return;
+    }
+    iq = make_dataset<int8_t>(file, "iq", {1, 1, ticks, columns, bins, 2},
+                              "block,coarse,fine_time,stream,fine_bin,iq");
+    scales =
+        make_dataset<float>(file, "scale", {1, 1, ticks / scale_ticks, columns},
+                            "block,coarse,fine_time_group,stream");
+    fine_valid = make_dataset<uint8_t>(file, "fine_valid", {1, 1, ticks, 4},
+                                       "block,coarse,fine_time,fpga");
+    arrivals = make_dataset<uint8_t>(file, "arrived", {1, 1, packets, 4},
+                                     "block,coarse,packet,fpga");
+    timing =
+        make_dataset<uint64_t>(file, "packet_time", {1, 1, packets, 4, 2},
+                               "block,coarse,packet,fpga,counter_or_codif_ns");
+    seq = make_dataset<uint64_t>(file, "first_sample", {1}, "block");
+  }
+
+  void sync_output() {
+    if (raw)
+      raw->finish();
+  }
 
   void execute_pipeline(FinalPacketData *data, bool dummy = false) override {
     if (dummy)
@@ -189,8 +210,9 @@ private:
     size_t overlap_blocks = 0;
   } timing_stats;
   const size_t columns;
-  std::array<Slot, 2> slots;
+  // Finish GPU/filter initialization before pinning the output mappings.
   VoltageChannelizer channelizer;
+  std::array<Slot, 2> slots;
   std::mutex mutex;
   std::condition_variable changed;
   // Keep every accepted input in order until commit. The first 'staged'
@@ -314,6 +336,12 @@ private:
   }
 
   double append(const Slot &slot) {
+    const auto elapsed = raw ? raw->append(slot) : append_hdf5(slot);
+    committed.write(uint64_t(blocks + 1));
+    return elapsed;
+  }
+
+  double append_hdf5(const Slot &slot) {
     extend(iq, blocks + 1);
     extend(scales, blocks + 1);
     extend(arrivals, blocks + 1);
@@ -333,7 +361,6 @@ private:
         .write_raw(slot.output.valid.data());
     extend(seq, blocks + 1);
     seq.select({blocks}, {1}).write_raw(&slot.first_sample);
-    committed.write(uint64_t(blocks + 1));
     return Milliseconds(iq_end - iq_start).count();
   }
 
@@ -363,6 +390,7 @@ private:
   unsigned consecutive[8][4]{};
   HighFive::DataSet iq, scales, fine_valid, arrivals, timing, seq;
   HighFive::Attribute committed;
+  std::unique_ptr<voltage_recording::RawOutput> raw;
   size_t blocks = 0;
   std::exception_ptr error;
 };
@@ -371,6 +399,9 @@ private:
 int main(int argc, char **argv) {
   try {
     argparse::ArgumentParser program("record_voltages_4_8");
+    program.add_argument("--direct-raw")
+        .help("Write direct raw voltage blocks beside the -v HDF5 metadata")
+        .flag();
     std::string anchor_path;
     program.add_argument("--utc-anchor")
         .help("Legacy FPGA clock reference JSON for this boot: fpga_id, "
@@ -401,15 +432,20 @@ int main(int argc, char **argv) {
                    NR_OBSERVING_PACKET_WORKER_THREADS>
         state(packets, 64, args.min_freq_channel, delays, args.fpga_ids,
               args.packet_format);
-    HighFive::File file(args.output_filename, HighFive::File::Excl);
+    const bool direct_raw = program.is_used("--direct-raw");
+    HighFive::File file(
+        args.output_filename, HighFive::File::Excl,
+        direct_raw ? HighFive::FileAccessProps::Empty()
+                   : spatial::stream_file_access(args.output_filename));
     write_hdf5_run_audit(file, args, argc, argv, 10, 2);
     if (!anchor.is_null())
       file.createAttribute<std::string>("utc_anchor_json", anchor.dump());
     auto finished = file.createAttribute<int>("finished", 0);
     file.createAttribute<uint64_t>("writer_capacity", writer_capacity);
     file.createAttribute<int>("first_coarse_channel", args.min_freq_channel);
-    file.createAttribute<std::string>("format",
-                                      std::string("lambda-fine-iq-v1"));
+    file.createAttribute<std::string>(
+        "format",
+        std::string(direct_raw ? "lambda-fine-raw-v1" : "lambda-fine-iq-v1"));
     std::vector<int64_t> whole, residual;
     for (auto delay : delays) {
       const auto split = nearest_multiple(delay, 64);
@@ -438,7 +474,8 @@ int main(int argc, char **argv) {
     }
     file.createDataSet("raw_fine_bin", raw_bins);
     file.createDataSet("frequency_hz", frequencies);
-    VoltageRecorder recorder(file, streams);
+    VoltageRecorder recorder(file, streams,
+                             direct_raw ? args.output_filename : "");
     state.synchronous_pipeline = true;
     state.set_pipeline(&recorder);
     recorder.set_state(&state);
@@ -457,6 +494,7 @@ int main(int argc, char **argv) {
                                    get_total_capture_drops(capture));
     file.createAttribute<int>("writer_overflow", recorder.queue_overflow());
     file.flush();
+    recorder.sync_output();
     recorder.check();
     finished.write(1);
     file.flush();

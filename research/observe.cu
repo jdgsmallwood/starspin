@@ -1,3 +1,4 @@
+#include "spatial/stream_file.hpp"
 #include "spatial/beam_steering.hpp"
 #include "spatial/observing_run.hpp"
 
@@ -96,7 +97,8 @@ int main(int argc, char *argv[]) {
   write_stream_mapping_csv(args, audit_sidecar_filename(args.output_filename),
                            nr_lambda_receivers_per_packet,
                            nr_lambda_polarizations);
-  HighFive::File vis_file(args.output_filename, HighFive::File::Truncate);
+  HighFive::File vis_file(args.output_filename, HighFive::File::Truncate,
+                          spatial::stream_file_access(args.output_filename));
   write_hdf5_run_audit(vis_file, args, argc, argv,
                        nr_lambda_receivers_per_packet, nr_lambda_polarizations);
   auto beam_writer = nullptr;
