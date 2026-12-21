@@ -21,26 +21,37 @@ __global__ void prepare_filter(const char2 *raw, const int16_t *scale,
       make_float2(v.x * gain, v.y * gain);
 }
 
+// Each block owns its transfer destinations until the disk writer is done.
+struct ChannelizedBlock {
+  explicit ChannelizedBlock(size_t columns)
+      : iq(8 * ticks * columns * bins),
+        scales(8 * (ticks / scale_ticks) * columns) {}
+
+  cuda_util::PinnedVector<char2> iq;
+  cuda_util::PinnedVector<float> scales;
+  std::array<uint8_t, 8 * ticks * 4> valid;
+};
+
 class VoltageChannelizer {
 public:
-  explicit VoltageChannelizer(const std::vector<int> &streams)
-      : iq(8 * ticks * streams.size() * bins),
-        scales(8 * (ticks / scale_ticks) * streams.size()),
-        columns(streams.size()), filter(0),
-        d_iq(make_device_ptr<char2>(iq.size() * sizeof(char2))),
-        d_scales(make_device_ptr<float>(scales.size() * sizeof(float))),
+  VoltageChannelizer(const std::vector<int> &streams,
+                     const ChannelizedBlock &layout)
+      : columns(streams.size()), filter(0),
+        d_iq(make_device_ptr<char2>(layout.iq.size() * sizeof(char2))),
+        d_scales(make_device_ptr<float>(layout.scales.size() * sizeof(float))),
         d_streams(make_device_ptr<int>(columns * sizeof(int))) {
     CUDA_CHECK(cudaMemset(input.get(), 0, sizeof(Filter::FilterInputType)));
     CUDA_CHECK(cudaMemcpy(d_streams.get(), streams.data(),
                           columns * sizeof(int), cudaMemcpyHostToDevice));
   }
 
-  void process(Config::PacketFinalDataType &data, const uint8_t *valid) {
+  void process(const Config::PacketFinalDataType &data,
+               ChannelizedBlock &block) {
     CUDA_CHECK(cudaMemcpy(raw.get(), data.samples, sizeof(*data.samples),
                           cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(scale.get(), data.scales, sizeof(*data.scales),
                           cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_valid.get(), valid, 8 * ticks * 4,
+    CUDA_CHECK(cudaMemcpy(d_valid.get(), block.valid.data(), block.valid.size(),
                           cudaMemcpyHostToDevice));
     prepare_filter<<<dim3((samples + 127) / 128, 80, 8), 128>>>(
         reinterpret_cast<const char2 *>(raw.get()),
@@ -62,14 +73,13 @@ public:
     CUDA_CHECK(cudaMemcpy2D(series, pitch, tail.get(), history * sizeof(float2),
                             history * sizeof(float2), 8 * 80,
                             cudaMemcpyDeviceToDevice));
-    CUDA_CHECK(cudaMemcpy(iq.data(), d_iq.get(), iq.size() * sizeof(char2),
+    CUDA_CHECK(cudaMemcpy(block.iq.data(), d_iq.get(),
+                          block.iq.size() * sizeof(char2),
                           cudaMemcpyDeviceToHost));
-    CUDA_CHECK(cudaMemcpy(scales.data(), d_scales.get(),
-                          scales.size() * sizeof(float),
+    CUDA_CHECK(cudaMemcpy(block.scales.data(), d_scales.get(),
+                          block.scales.size() * sizeof(float),
                           cudaMemcpyDeviceToHost));
   }
-  std::vector<char2> iq;
-  std::vector<float> scales;
 
 private:
   size_t columns;
